@@ -185,6 +185,7 @@ export class AchievementsService {
             .createForUser({
               userId,
               type: 'success',
+              category: 'REWARD',
               title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
               message: `Bạn đã đạt "${ach.description}" và nhận +${ach.reward_diamonds} Ngọc Tri Thức!`,
               link: '/student/achievements',

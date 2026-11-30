@@ -494,6 +494,9 @@ export class ForumPostsService {
             role: post.author.role,
             role_label: authorRoleLabel,
             grade: authorGradeLabel,
+            grade_level: post.author.student_profile?.grade_level || authorGradeLabel,
+            school_name: post.author.student_profile?.school_name || null,
+            equipped_frame: post.author.student_profile?.equipped_frame || null,
           }
         : null,
     };
@@ -631,7 +634,9 @@ export class ForumPostsService {
           author: {
             select: {
               ...AUTHOR_SELECT,
-              student_profile: { select: { grade_level: true } },
+              student_profile: {
+                select: { grade_level: true, school_name: true, equipped_frame: true },
+              },
             },
           },
         },
@@ -1329,7 +1334,9 @@ export class ForumPostsService {
             author: {
               select: {
                 ...AUTHOR_SELECT,
-                student_profile: { select: { grade_level: true } },
+                student_profile: {
+                select: { grade_level: true, school_name: true, equipped_frame: true },
+              },
               },
             },
           },

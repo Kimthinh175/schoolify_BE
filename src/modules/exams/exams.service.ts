@@ -2965,34 +2965,19 @@ export class ExamsService {
       };
     }
 
-    // Kiểm tra nếu sang ngày mới -> Reset điểm Free theo gói và cấp Điểm Xịn nếu có gói
-    if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
+    // Tia Sáng (exam_points) tích lũy vô hạn — KHÔNG reset về 9 lúc 00:00 mỗi ngày.
+    // Chỉ cấp thêm Điểm Xịn hàng ngày nếu tài khoản đang có gói trả phí.
+    if (profile && !(profile as any).isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
-      const freeBefore = Number(profile.exam_points ?? 0);
-      const xinBefore = Number(profile.points ?? 0);
-      const newXinPoints = Number((xinBefore + pkgInfo.dailyXinPoints).toFixed(2));
-
-      profile = await this.prisma.studentProfile.update({
-        where: { id: profile.id },
-        data: {
-          exam_points: pkgInfo.dailyFreeAllowance,
-          points: newXinPoints,
-          last_daily_grant_date: today,
-        },
-      });
-
-      await this.prisma.examPointLog.create({
-        data: {
-          student_id: profile.id,
-          action_type: 'DAILY_GRANT_FREE',
-          points_before: freeBefore,
-          points_delta: pkgInfo.dailyFreeAllowance - freeBefore,
-          points_after: pkgInfo.dailyFreeAllowance,
-          note: `Reset & phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today}) cho gói ${pkgInfo.activePackage}`,
-        },
-      });
-
       if (pkgInfo.dailyXinPoints > 0) {
+        const xinBefore = Number(profile.points ?? 0);
+        const newXinPoints = Number((xinBefore + pkgInfo.dailyXinPoints).toFixed(2));
+        profile = await this.prisma.studentProfile.update({
+          where: { id: profile.id },
+          data: {
+            points: newXinPoints,
+          },
+        });
         await this.prisma.examPointLog.create({
           data: {
             student_id: profile.id,
@@ -3000,7 +2985,7 @@ export class ExamsService {
             points_before: xinBefore,
             points_delta: pkgInfo.dailyXinPoints,
             points_after: newXinPoints,
-            note: `Cấp +${pkgInfo.dailyXinPoints} Điểm Xịn (💎) tích lũy mỗi ngày từ gói ${pkgInfo.activePackage} (${today})`,
+            note: `Cấp +${pkgInfo.dailyXinPoints} Ngọc Tri Thức (💎) tích lũy từ gói ${pkgInfo.activePackage} (${today})`,
           },
         });
       }
@@ -3154,35 +3139,41 @@ export class ExamsService {
     const today = this.getTodayDateStringVN();
     const effectiveUserId = userId || dto?.userId || null;
     const profile = await this.getOrInitStudentProfile(effectiveUserId);
-    const before = Number(profile.exam_points ?? DAILY_EXAM_POINT_ALLOWANCE);
+    const before = Number(profile.exam_points ?? 0);
+    const allowance = DAILY_EXAM_POINT_ALLOWANCE;
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
-    const existingCheckinToday = await this.prisma.examPointLog.findFirst({
-      where: {
-        student_id: profile.id,
-        action_type: 'DAILY_CHECKIN',
-        created_at: { gte: startOfToday },
-      },
-    });
+    const existingCheckinToday =
+      profile.last_daily_grant_date === today ||
+      Boolean(
+        await this.prisma.examPointLog.findFirst({
+          where: {
+            student_id: profile.id,
+            action_type: 'DAILY_CHECKIN',
+            created_at: { gte: startOfToday },
+          },
+          select: { id: true },
+        }),
+      );
 
     if (existingCheckinToday) {
       return {
         claimed: false,
         alreadyClaimedToday: true,
         grantDate: today,
-        dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+        dailyAllowance: allowance,
         previousPoints: before,
         currentPoints: before,
         diamonds: Number(profile.points ?? 0),
         quotaByLevel: this.computeQuotaByLevel(before, Number(profile.points ?? 0)),
-        message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
+        message: `Hôm nay (${today}) bạn đã điểm danh nhận Tia Sáng rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
       };
     }
 
     const updated = await this.prisma.studentProfile.update({
       where: { id: profile.id },
       data: {
-        points: { increment: 1 },
+        exam_points: { increment: allowance },
         last_daily_grant_date: today,
       },
     });
@@ -3191,24 +3182,36 @@ export class ExamsService {
       data: {
         student_id: profile.id,
         action_type: 'DAILY_CHECKIN',
-        points_before: Number(profile.points ?? 0),
-        points_delta: 1,
-        points_after: Number(updated.points ?? 0),
-        note: `Điểm danh chuyên cần (${today}): Nhận +1 Kim Cương (💎)`,
+        points_before: before,
+        points_delta: allowance,
+        points_after: Number(updated.exam_points ?? before + allowance),
+        note: `Điểm danh hàng ngày (${today}): Cộng dồn +${allowance} Tia Sáng (⚡)`,
       },
     });
+
+    if (effectiveUserId && effectiveUserId !== 'guest') {
+      await this.prisma.notification
+        .deleteMany({
+          where: {
+            user_id: effectiveUserId,
+            link: '/student/rewards',
+            created_at: { gte: startOfToday },
+          },
+        })
+        .catch(() => {});
+    }
 
     return {
       claimed: true,
       alreadyClaimedToday: true,
       grantDate: today,
-      dailyAllowance: 9,
-      pointsDelta: 1,
+      dailyAllowance: allowance,
+      pointsDelta: allowance,
       previousPoints: before,
       currentPoints: updated.exam_points,
       diamonds: Number(updated.points ?? 0),
       quotaByLevel: this.computeQuotaByLevel(updated.exam_points, Number(updated.points ?? 0)),
-      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
+      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận thêm +${allowance} Tia Sáng (⚡), tổng hiện có ${updated.exam_points} ⚡.`,
     };
   }
 
@@ -3444,31 +3447,61 @@ export class ExamsService {
       }
     }
 
-    // Nếu điểm >= 8.5 -> Thưởng Điểm Xịn (💎) tích lũy vĩnh viễn theo chuẩn 5 cấp độ!
-    let rewardXinPoints = 0;
-    if (score >= 8.5) {
-      rewardXinPoints = levelInfo.rewardPoints; // +2 Cơ bản, +3 Trung bình, +5 Giỏi, +10 Tỉnh, +20 Quốc gia
-    }
+    // Quy tắc thưởng/phạt theo cấp độ đề:
+    // - Cơ bản / Trung bình: >= 8.5..9.9đ: +1 Tia Sáng | 10đ: +2 Tia Sáng
+    // - Cấp khó (ADVANCED / PROVINCIAL / NATIONAL): >= 8.5..9.9đ: +1 Ngọc Tri Thức | 10đ: +2 Ngọc Tri Thức
+    // - Dưới 5.0đ: -1 Tia Sáng (trừ bài luyện khắc phục deductEntryCost === false)
+    const isHardLevel =
+      levelInfo.code === 'ADVANCED' ||
+      levelInfo.code === 'PROVINCIAL' ||
+      levelInfo.code === 'NATIONAL';
 
-    let scoreFreeDelta = 0;
+    let scoreSparkDelta = 0;
+    let rewardDiamonds = 0;
     let actionType = 'SCORE_NEUTRAL_5_TO_8_5';
-    let tierLabel = 'Từ 5.0 - 8.5 điểm (Không thay đổi)';
-    let explanation = `Bạn đạt ${score}/10 điểm. Điểm làm đề Free giữ nguyên.`;
+    let tierLabel = 'Từ 5.0 - 8.5 điểm (Không đổi)';
+    let explanation = `Bạn đạt ${score}/10 điểm. Số dư Tia Sáng và Ngọc Tri Thức giữ nguyên.`;
 
-    if (score < 5.0) {
-      scoreFreeDelta = -1;
-      actionType = 'SCORE_PENALTY_UNDER_5';
-      tierLabel = 'Dưới 5.0 điểm (-1đ Free)';
-      explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 điểm Free (-1đ). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+    if (score >= 10.0) {
+      if (isHardLevel) {
+        rewardDiamonds = 2;
+        actionType = 'SCORE_REWARD_10_DIAMONDS';
+        tierLabel = 'Đạt 10/10đ cấp Khó (+2 Ngọc Tri Thức)';
+        explanation = `Xuất sắc! Bạn đạt 10/10 điểm đề cấp ${levelInfo.label} và được thưởng +2 Ngọc Tri Thức (💎)!`;
+      } else {
+        scoreSparkDelta = 2;
+        actionType = 'SCORE_REWARD_10';
+        tierLabel = 'Đạt 10/10đ (+2 Tia Sáng)';
+        explanation = `Xuất sắc! Bạn đạt 10/10 điểm và được thưởng +2 Tia Sáng (⚡)!`;
+      }
     } else if (score >= 8.5) {
-      actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
-      tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} 💎 Điểm Xịn)`;
-      explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Điểm Xịn (💎 tích lũy vĩnh viễn)!`;
+      if (isHardLevel) {
+        rewardDiamonds = 1;
+        actionType = 'SCORE_REWARD_8_5_TO_9_9_DIAMONDS';
+        tierLabel = `Đạt ${score}/10đ cấp Khó (+1 Ngọc Tri Thức)`;
+        explanation = `Tuyệt vời! Bạn đạt ${score}/10 điểm đề cấp ${levelInfo.label} và được thưởng +1 Ngọc Tri Thức (💎)!`;
+      } else {
+        scoreSparkDelta = 1;
+        actionType = 'SCORE_REWARD_8_5_TO_9_9';
+        tierLabel = `Đạt ${score}/10đ (+1 Tia Sáng)`;
+        explanation = `Tuyệt vời! Bạn đạt ${score}/10 điểm và được thưởng +1 Tia Sáng (⚡)!`;
+      }
+    } else if (score < 5.0) {
+      if (dto.deductEntryCost === false) {
+        scoreSparkDelta = 0;
+        actionType = 'SCORE_REMEDIATION_UNDER_5';
+        tierLabel = 'Bài luyện khắc phục dưới 5.0đ (0 Tia Sáng)';
+        explanation = `Bài luyện khắc phục đạt ${score}/10 điểm. Không bị trừ Tia Sáng, hãy thử lại nhé!`;
+      } else {
+        scoreSparkDelta = -1;
+        actionType = 'SCORE_PENALTY_UNDER_5';
+        tierLabel = 'Dưới 5.0 điểm (-1 Tia Sáng)';
+        explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 Tia Sáng (-1 Tia Sáng). Hãy ôn kỹ lại lời giải để gỡ lại ở bài sau nhé!`;
+      }
     }
 
-    const finalFreePoints = Math.max(0, workingFreePoints + scoreFreeDelta);
-    const xinBefore = workingDiamonds;
-    const finalXinPoints = Number((xinBefore + rewardXinPoints).toFixed(2));
+    const finalFreePoints = Math.max(0, workingFreePoints + scoreSparkDelta);
+    const finalXinPoints = Number((workingDiamonds + rewardDiamonds).toFixed(2));
 
     const updatedProfile = await this.prisma.studentProfile.update({
       where: { id: profile.id },
@@ -3478,22 +3511,22 @@ export class ExamsService {
       },
     });
 
-    if (rewardXinPoints > 0) {
+    if (rewardDiamonds > 0) {
       await this.prisma.examPointLog.create({
         data: {
           student_id: profile.id,
           action_type: actionType,
           exam_level: levelInfo.code,
-          exam_title: dto.examTitle || `Thưởng Điểm Xịn bài thi (${score}/10)`,
+          exam_title: dto.examTitle || `Thưởng Ngọc Tri Thức (${score}/10)`,
           submission_id: dto.submissionId || null,
           exam_score: score,
-          points_before: xinBefore,
-          points_delta: rewardXinPoints,
+          points_before: workingDiamonds,
+          points_delta: rewardDiamonds,
           points_after: finalXinPoints,
           note: explanation,
         },
       });
-    } else if (scoreFreeDelta !== 0) {
+    } else if (scoreSparkDelta !== 0) {
       await this.prisma.examPointLog.create({
         data: {
           student_id: profile.id,
@@ -3503,7 +3536,7 @@ export class ExamsService {
           submission_id: dto.submissionId || null,
           exam_score: score,
           points_before: workingFreePoints,
-          points_delta: scoreFreeDelta,
+          points_delta: scoreSparkDelta,
           points_after: finalFreePoints,
           note: explanation,
         },
@@ -3520,13 +3553,13 @@ export class ExamsService {
       tierLabel,
       pointsBefore: initialFreePoints,
       entryCostDeducted,
-      scorePointDelta: scoreFreeDelta,
-      rewardXinPoints,
+      scorePointDelta: scoreSparkDelta,
+      rewardXinPoints: rewardDiamonds,
       netPointDelta: finalFreePoints - initialFreePoints,
       currentPoints: updatedProfile.exam_points,
       diamonds: updatedProfile.points,
       currentXinPoints: updatedProfile.points,
-      quotaByLevel: this.computeQuotaByLevel(updatedProfile.exam_points),
+      quotaByLevel: this.computeQuotaByLevel(updatedProfile.exam_points, Number(updatedProfile.points ?? 0)),
       message: explanation,
     };
   }
