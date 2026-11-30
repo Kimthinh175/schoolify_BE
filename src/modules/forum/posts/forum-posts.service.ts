@@ -28,6 +28,7 @@ try {
   // Fallback sang lưu file tĩnh local
 }
 import { createHmac, randomBytes } from 'crypto';
+import { AchievementsService } from '../../achievements/achievements.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
@@ -131,7 +132,10 @@ export class ForumPostsService {
   private readonly viewDedupeCache = new Map<string, number>();
   private readonly VIEW_COOLDOWN_MS = 15 * 60 * 1000;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly achievementsService?: AchievementsService,
+  ) {}
 
   // =========================================================================
   // 1. HELPER: XÁC THỰC NGƯỜI DÙNG, SLUG TIẾNG VIỆT & XỬ LÝ CÔNG THỨC LATEX
@@ -548,6 +552,7 @@ export class ForumPostsService {
             role: authorRoleCode,
             role_label: authorRoleLabel,
             grade: authorGradeLabel,
+            badge_title: post.author.student_profile?.equipped_frame || null,
           }
         : null,
     };
@@ -705,7 +710,7 @@ export class ForumPostsService {
             author: {
               select: {
                 ...AUTHOR_SELECT,
-                student_profile: { select: { grade_level: true } },
+                student_profile: { select: { grade_level: true, equipped_frame: true } },
               },
             },
           },
@@ -848,7 +853,7 @@ export class ForumPostsService {
           author: {
             select: {
               ...AUTHOR_SELECT,
-              student_profile: { select: { grade_level: true } },
+              student_profile: { select: { grade_level: true, equipped_frame: true } },
             },
           },
           reactions: {
@@ -1092,11 +1097,15 @@ export class ForumPostsService {
           author: {
             select: {
               ...AUTHOR_SELECT,
-              student_profile: { select: { grade_level: true } },
+              student_profile: { select: { grade_level: true, equipped_frame: true } },
             },
           },
         },
       });
+
+      if (created.author_id) {
+        this.achievementsService?.evaluateForUser(created.author_id).catch(() => {});
+      }
 
       const formatted = this.formatPostResponse(created, new Set(), new Map());
       return {
@@ -1177,6 +1186,10 @@ export class ForumPostsService {
 
     this.mockPostsStore.set(mockPost.id, mockPost);
     this.mockPostsStore.set(mockPost.slug, mockPost);
+
+    if (requesterId) {
+      this.achievementsService?.evaluateForUser(requesterId).catch(() => {});
+    }
 
     const formatted = this.formatPostResponse(mockPost, new Set(), new Map());
     return {
@@ -1295,7 +1308,7 @@ export class ForumPostsService {
         author: {
           select: {
             ...AUTHOR_SELECT,
-            student_profile: { select: { grade_level: true } },
+            student_profile: { select: { grade_level: true, equipped_frame: true } },
           },
         },
       },
@@ -1834,7 +1847,7 @@ export class ForumPostsService {
             author: {
               select: {
                 ...AUTHOR_SELECT,
-                student_profile: { select: { grade_level: true } },
+                student_profile: { select: { grade_level: true, equipped_frame: true } },
               },
             },
           },

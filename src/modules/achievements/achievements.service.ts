@@ -2,7 +2,137 @@ import { Injectable, Logger, NotFoundException, BadRequestException } from '@nes
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
+export interface TierTaskConfig {
+  id: string;
+  label: string;
+  target: number;
+}
+
+export interface TierConfig {
+  code: string;
+  title: string;
+  description: string;
+  icon: string;
+  category: string;
+  rule_type: string;
+  threshold: number;
+  reward_diamonds: number;
+  reward_type: 'LIGHTNING' | 'GEM';
+  reward_amount: number;
+  badge_title: string;
+  order: number;
+  tasks: TierTaskConfig[];
+}
+
+export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
+  TIER_BRONZE: {
+    code: 'TIER_BRONZE',
+    title: 'Thành Tựu Đồng',
+    description: 'Đăng nhập lần đầu, hoàn thành bài học đầu tiên và đăng bài viết diễn đàn đầu tiên.',
+    icon: '🥉',
+    category: 'TIER',
+    rule_type: 'TIER_BRONZE',
+    threshold: 3,
+    reward_diamonds: 0,
+    reward_type: 'LIGHTNING',
+    reward_amount: 2,
+    badge_title: 'Tân Binh Học Đường',
+    order: 1,
+    tasks: [
+      { id: 'LOGIN', label: 'Đăng nhập lần đầu', target: 1 },
+      { id: 'LESSON', label: 'Hoàn thành bài học đầu tiên', target: 1 },
+      { id: 'FORUM_POST', label: 'Đăng bài trên diễn đàn đầu tiên', target: 1 },
+    ],
+  },
+  TIER_SILVER: {
+    code: 'TIER_SILVER',
+    title: 'Thành Tựu Bạc',
+    description: 'Hoàn thành 7 bài giải, đăng 2 bài viết diễn đàn và học liên tục 3 ngày.',
+    icon: '🥈',
+    category: 'TIER',
+    rule_type: 'TIER_SILVER',
+    threshold: 3,
+    reward_diamonds: 0,
+    reward_type: 'LIGHTNING',
+    reward_amount: 5,
+    badge_title: 'Học Sinh Chuyên Cần',
+    order: 2,
+    tasks: [
+      { id: 'SOLUTIONS', label: 'Hoàn thành 7 bài giải', target: 7 },
+      { id: 'FORUM_POSTS', label: 'Đăng 2 bài viết diễn đàn', target: 2 },
+      { id: 'STREAK', label: 'Học liên tục 3 ngày', target: 3 },
+    ],
+  },
+  TIER_GOLD: {
+    code: 'TIER_GOLD',
+    title: 'Thành Tựu Vàng',
+    description: 'Hoàn thành 15 bài giải, đạt điểm 8 bài kiểm tra và học liên tục 7 ngày.',
+    icon: '🥇',
+    category: 'TIER',
+    rule_type: 'TIER_GOLD',
+    threshold: 3,
+    reward_diamonds: 2,
+    reward_type: 'GEM',
+    reward_amount: 2,
+    badge_title: 'Chiến Binh Xuất Sắc',
+    order: 3,
+    tasks: [
+      { id: 'SOLUTIONS', label: 'Hoàn thành 15 bài giải', target: 15 },
+      { id: 'HIGH_SCORE_8', label: 'Đạt điểm ≥ 8 bài kiểm tra', target: 1 },
+      { id: 'STREAK', label: 'Học liên tục 7 ngày', target: 7 },
+    ],
+  },
+  TIER_PLATINUM: {
+    code: 'TIER_PLATINUM',
+    title: 'Thành Tựu Bạch Kim',
+    description: 'Hoàn thành 20 bài giải, đăng 7 bài viết diễn đàn và học liên tục 20 ngày.',
+    icon: '💠',
+    category: 'TIER',
+    rule_type: 'TIER_PLATINUM',
+    threshold: 3,
+    reward_diamonds: 2,
+    reward_type: 'GEM',
+    reward_amount: 2,
+    badge_title: 'Bậc Thầy Tri Thức',
+    order: 4,
+    tasks: [
+      { id: 'SOLUTIONS', label: 'Hoàn thành 20 bài giải', target: 20 },
+      { id: 'FORUM_POSTS', label: 'Đăng 7 bài viết diễn đàn', target: 7 },
+      { id: 'STREAK', label: 'Học liên tục 20 ngày', target: 20 },
+    ],
+  },
+  TIER_LEGENDARY: {
+    code: 'TIER_LEGENDARY',
+    title: 'Thành Tựu Huyền Thoại',
+    description: 'Hoàn thành 30 bài giải, học liên tục 30 ngày và đạt Top 1 bảng xếp hạng đầu tiên.',
+    icon: '👑',
+    category: 'TIER',
+    rule_type: 'TIER_LEGENDARY',
+    threshold: 3,
+    reward_diamonds: 3,
+    reward_type: 'GEM',
+    reward_amount: 3,
+    badge_title: 'Huyền Thoại Schoolify',
+    order: 5,
+    tasks: [
+      { id: 'SOLUTIONS', label: 'Hoàn thành 30 bài giải', target: 30 },
+      { id: 'STREAK', label: 'Học liên tục 30 ngày', target: 30 },
+      { id: 'TOP1_LEADERBOARD', label: 'Đạt Top 1 bảng xếp hạng đầu tiên', target: 1 },
+    ],
+  },
+};
+
 export const DEFAULT_ACHIEVEMENT_CATALOG = [
+  ...Object.values(FIVE_TIERS_CONFIG).map((t) => ({
+    code: t.code,
+    title: t.title,
+    description: t.description,
+    icon: t.icon,
+    category: t.category,
+    rule_type: t.rule_type,
+    threshold: t.threshold,
+    reward_diamonds: t.reward_diamonds,
+  })),
   {
     code: 'FIRST_EXAM',
     title: 'Bước Chân Đầu Tiên',
@@ -95,58 +225,313 @@ export class AchievementsService {
   ) {}
 
   async ensureSeedCatalog() {
-    const count = await this.prisma.achievement.count();
-    if (count > 0) return;
-
     for (const item of DEFAULT_ACHIEVEMENT_CATALOG) {
       await this.prisma.achievement.upsert({
         where: { code: item.code },
-        update: {},
-        create: item,
+        update: {
+          title: item.title,
+          description: item.description,
+          icon: item.icon,
+          category: item.category,
+          rule_type: item.rule_type,
+          threshold: item.threshold,
+          reward_diamonds: item.reward_diamonds,
+        },
+        create: {
+          code: item.code,
+          title: item.title,
+          description: item.description,
+          icon: item.icon,
+          category: item.category,
+          rule_type: item.rule_type,
+          threshold: item.threshold,
+          reward_diamonds: item.reward_diamonds,
+          is_active: true,
+        },
       });
     }
   }
 
   private async getUserMetrics(userId: string) {
-    const studentProfile = await this.prisma.studentProfile.findUnique({
-      where: { user_id: userId },
-      select: { id: true },
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        created_at: true,
+        last_login_at: true,
+        student_profile: {
+          select: {
+            id: true,
+            points: true,
+            exam_points: true,
+            equipped_frame: true,
+          },
+        },
+      },
     });
 
-    const [examCount, highScoreCount, perfectScoreCount, dailyClaimCount, forumCommentCount] =
-      await Promise.all([
-        studentProfile
-          ? this.prisma.examSubmission.count({ where: { student_id: studentProfile.id } })
-          : Promise.resolve(0),
-        studentProfile
-          ? this.prisma.examSubmission.count({
-              where: { student_id: studentProfile.id, score: { gte: 8.5 } },
-            })
-          : Promise.resolve(0),
-        studentProfile
-          ? this.prisma.examSubmission.count({
-              where: { student_id: studentProfile.id, score: { gte: 10 } },
-            })
-          : Promise.resolve(0),
-        studentProfile
-          ? this.prisma.examPointLog.count({
-              where: {
-                student_id: studentProfile.id,
-                action_type: { in: ['DAILY_CHECKIN', 'DAILY_GRANT'] },
-              },
-            })
-          : Promise.resolve(0),
-        this.prisma.forumComment.count({ where: { author_id: userId } }),
-      ]);
+    const studentProfile = user?.student_profile || null;
+    const studentProfileId = studentProfile?.id || null;
+
+    const [
+      forumPostsCount,
+      forumCommentCount,
+      examCount,
+      chapterProgressCount,
+      highScoreCount,
+      highScore8Count,
+      perfectScoreCount,
+      dailyClaimCount,
+      examSubmissions,
+      pointLogs,
+      topPointProfile,
+    ] = await Promise.all([
+      this.prisma.forumPost.count({
+        where: { author_id: userId, status: { not: 'DELETED' } },
+      }),
+      this.prisma.forumComment.count({
+        where: { author_id: userId, status: 'ACTIVE' },
+      }),
+      studentProfileId
+        ? this.prisma.examSubmission.count({ where: { student_id: studentProfileId } })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.studentChapterProgress.count({ where: { student_id: studentProfileId } })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.examSubmission.count({
+            where: { student_id: studentProfileId, score: { gte: 8.5 } },
+          })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.examSubmission.count({
+            where: { student_id: studentProfileId, score: { gte: 8.0 } },
+          })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.examSubmission.count({
+            where: { student_id: studentProfileId, score: { gte: 10 } },
+          })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.examPointLog.count({
+            where: {
+              student_id: studentProfileId,
+              action_type: { in: ['DAILY_CHECKIN', 'DAILY_GRANT'] },
+            },
+          })
+        : Promise.resolve(0),
+      studentProfileId
+        ? this.prisma.examSubmission.findMany({
+            where: { student_id: studentProfileId },
+            select: { submitted_at: true, started_at: true },
+          })
+        : Promise.resolve([]),
+      studentProfileId
+        ? this.prisma.examPointLog.findMany({
+            where: { student_id: studentProfileId },
+            select: { created_at: true },
+          })
+        : Promise.resolve([]),
+      studentProfileId
+        ? this.prisma.studentProfile.findFirst({
+            orderBy: { points: 'desc' },
+            select: { id: true, points: true, user_id: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    // Calculate learning streak
+    const activityDates = new Set<string>();
+    for (const s of examSubmissions) {
+      const subDate = s.submitted_at || s.started_at;
+      if (subDate) activityDates.add(subDate.toISOString().slice(0, 10));
+    }
+    for (const p of pointLogs) {
+      activityDates.add(p.created_at.toISOString().slice(0, 10));
+    }
+    if (user?.last_login_at) {
+      activityDates.add(user.last_login_at.toISOString().slice(0, 10));
+    }
+
+    let streakDays = activityDates.size > 0 ? 1 : 0;
+    if (activityDates.size > 1) {
+      const sortedDates = Array.from(activityDates).sort();
+      let maxStreak = 1;
+      let currRun = 1;
+      for (let i = 1; i < sortedDates.length; i++) {
+        const prev = new Date(sortedDates[i - 1]).getTime();
+        const curr = new Date(sortedDates[i]).getTime();
+        const diffDays = Math.round((curr - prev) / (1000 * 60 * 60 * 24));
+        if (diffDays === 1) {
+          currRun++;
+          if (currRun > maxStreak) maxStreak = currRun;
+        } else if (diffDays > 1) {
+          currRun = 1;
+        }
+      }
+      streakDays = Math.max(1, maxStreak);
+    }
+
+    const hasLoggedIn = Boolean(user?.last_login_at || user?.created_at);
+    const solutionsCount = Math.max(examCount, chapterProgressCount);
+    const isTop1Leaderboard = Boolean(
+      (topPointProfile && topPointProfile.user_id === userId && topPointProfile.points > 0) ||
+        studentProfile?.equipped_frame?.toUpperCase().includes('TOP1') ||
+        studentProfile?.equipped_frame?.toUpperCase().includes('LEGENDARY')
+    );
 
     return {
-      studentProfileId: studentProfile?.id || null,
-      EXAM_COUNT: examCount,
+      studentProfile,
+      studentProfileId,
+      hasLoggedIn,
+      forumPostsCount,
+      forumCommentCount,
+      solutionsCount,
+      highScoreCount,
+      highScore8Count,
+      perfectScoreCount,
+      dailyClaimCount,
+      streakDays,
+      isTop1Leaderboard,
+      EXAM_COUNT: solutionsCount,
       HIGH_SCORE_COUNT: highScoreCount,
       PERFECT_SCORE: perfectScoreCount,
       DAILY_CLAIM: dailyClaimCount,
       FORUM_COMMENT_COUNT: forumCommentCount,
-    } as Record<string, any>;
+    };
+  }
+
+  private computeTierTasks(tierCode: string, metrics: any) {
+    switch (tierCode) {
+      case 'TIER_BRONZE':
+        return [
+          {
+            id: 'LOGIN',
+            label: 'Đăng nhập lần đầu',
+            current: metrics.hasLoggedIn ? 1 : 0,
+            target: 1,
+            completed: Boolean(metrics.hasLoggedIn),
+          },
+          {
+            id: 'LESSON',
+            label: 'Hoàn thành bài học đầu tiên',
+            current: Math.min(1, metrics.solutionsCount || 0),
+            target: 1,
+            completed: (metrics.solutionsCount || 0) >= 1,
+          },
+          {
+            id: 'FORUM_POST',
+            label: 'Đăng bài trên diễn đàn đầu tiên',
+            current: Math.min(1, metrics.forumPostsCount || 0),
+            target: 1,
+            completed: (metrics.forumPostsCount || 0) >= 1,
+          },
+        ];
+
+      case 'TIER_SILVER':
+        return [
+          {
+            id: 'SOLUTIONS',
+            label: 'Hoàn thành 7 bài giải',
+            current: metrics.solutionsCount || 0,
+            target: 7,
+            completed: (metrics.solutionsCount || 0) >= 7,
+          },
+          {
+            id: 'FORUM_POSTS',
+            label: 'Đăng 2 bài viết diễn đàn',
+            current: metrics.forumPostsCount || 0,
+            target: 2,
+            completed: (metrics.forumPostsCount || 0) >= 2,
+          },
+          {
+            id: 'STREAK',
+            label: 'Học liên tục 3 ngày',
+            current: metrics.streakDays || 0,
+            target: 3,
+            completed: (metrics.streakDays || 0) >= 3,
+          },
+        ];
+
+      case 'TIER_GOLD':
+        return [
+          {
+            id: 'SOLUTIONS',
+            label: 'Hoàn thành 15 bài giải',
+            current: metrics.solutionsCount || 0,
+            target: 15,
+            completed: (metrics.solutionsCount || 0) >= 15,
+          },
+          {
+            id: 'HIGH_SCORE_8',
+            label: 'Đạt điểm ≥ 8 bài kiểm tra',
+            current: Math.min(1, metrics.highScore8Count || 0),
+            target: 1,
+            completed: (metrics.highScore8Count || 0) >= 1,
+          },
+          {
+            id: 'STREAK',
+            label: 'Học liên tục 7 ngày',
+            current: metrics.streakDays || 0,
+            target: 7,
+            completed: (metrics.streakDays || 0) >= 7,
+          },
+        ];
+
+      case 'TIER_PLATINUM':
+        return [
+          {
+            id: 'SOLUTIONS',
+            label: 'Hoàn thành 20 bài giải',
+            current: metrics.solutionsCount || 0,
+            target: 20,
+            completed: (metrics.solutionsCount || 0) >= 20,
+          },
+          {
+            id: 'FORUM_POSTS',
+            label: 'Đăng 7 bài viết diễn đàn',
+            current: metrics.forumPostsCount || 0,
+            target: 7,
+            completed: (metrics.forumPostsCount || 0) >= 7,
+          },
+          {
+            id: 'STREAK',
+            label: 'Học liên tục 20 ngày',
+            current: metrics.streakDays || 0,
+            target: 20,
+            completed: (metrics.streakDays || 0) >= 20,
+          },
+        ];
+
+      case 'TIER_LEGENDARY':
+        return [
+          {
+            id: 'SOLUTIONS',
+            label: 'Hoàn thành 30 bài giải',
+            current: metrics.solutionsCount || 0,
+            target: 30,
+            completed: (metrics.solutionsCount || 0) >= 30,
+          },
+          {
+            id: 'STREAK',
+            label: 'Học liên tục 30 ngày',
+            current: metrics.streakDays || 0,
+            target: 30,
+            completed: (metrics.streakDays || 0) >= 30,
+          },
+          {
+            id: 'TOP1_LEADERBOARD',
+            label: 'Đạt Top 1 bảng xếp hạng đầu tiên',
+            current: metrics.isTop1Leaderboard ? 1 : 0,
+            target: 1,
+            completed: Boolean(metrics.isTop1Leaderboard),
+          },
+        ];
+
+      default:
+        return [];
+    }
   }
 
   async evaluateForUser(userId: string) {
@@ -162,40 +547,105 @@ export class AchievementsService {
 
       const unlockedSet = new Set(existingUnlocked.map((u) => u.achievement_id));
       const newlyUnlocked: any[] = [];
+      let highestTitleToEquip: string | null = null;
 
       for (const ach of achievements) {
-        const progress = Number(metrics[ach.rule_type] || 0);
-        if (!unlockedSet.has(ach.id) && progress >= ach.threshold) {
+        const tierConfig = FIVE_TIERS_CONFIG[ach.code];
+        let isEligible = false;
+        let progressVal = 0;
+
+        if (tierConfig) {
+          const tasks = this.computeTierTasks(ach.code, metrics);
+          const completedCount = tasks.filter((t) => t.completed).length;
+          isEligible = completedCount === tasks.length;
+          progressVal = Math.round((completedCount / tasks.length) * 100);
+        } else {
+          const progress = Number(metrics[ach.rule_type as keyof typeof metrics] || 0);
+          isEligible = progress >= ach.threshold;
+          progressVal = Math.min(100, Math.round((progress / ach.threshold) * 100));
+        }
+
+        if (!unlockedSet.has(ach.id) && isEligible) {
           const created = await this.prisma.userAchievement.create({
             data: {
               user_id: userId,
               achievement_id: ach.id,
-              progress,
+              progress: 100,
             },
           });
 
-          if (ach.reward_diamonds > 0 && metrics.studentProfileId) {
-            await this.prisma.studentProfile.update({
-              where: { id: metrics.studentProfileId },
-              data: { points: { increment: ach.reward_diamonds } },
-            });
-          }
+          // Award Rewards (Sét ⚡ or Ngọc 💎)
+          if (tierConfig) {
+            highestTitleToEquip = tierConfig.badge_title;
 
-          await this.notificationsService
-            .createForUser({
-              userId,
-              type: 'success',
-              title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
-              message: `Bạn đã đạt "${ach.description}" và nhận +${ach.reward_diamonds} Ngọc Tri Thức!`,
-              link: '/student/achievements',
-            })
-            .catch(() => {});
+            if (tierConfig.reward_type === 'LIGHTNING' && metrics.studentProfileId) {
+              const beforePoints = metrics.studentProfile?.exam_points ?? 0;
+              const delta = tierConfig.reward_amount;
+              await this.prisma.studentProfile.update({
+                where: { id: metrics.studentProfileId },
+                data: { exam_points: { increment: delta } },
+              });
+              await this.prisma.examPointLog.create({
+                data: {
+                  student_id: metrics.studentProfileId,
+                  action_type: 'ACHIEVEMENT_REWARD',
+                  points_before: beforePoints,
+                  points_delta: delta,
+                  points_after: beforePoints + delta,
+                  note: `Thưởng mở khóa ${ach.title} (+${delta} Sét ⚡)`,
+                },
+              });
+            } else if (tierConfig.reward_type === 'GEM' && metrics.studentProfileId) {
+              await this.prisma.studentProfile.update({
+                where: { id: metrics.studentProfileId },
+                data: { points: { increment: tierConfig.reward_amount } },
+              });
+            }
+
+            await this.notificationsService
+              .createForUser({
+                userId,
+                type: 'success',
+                title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
+                message: `Chúc mừng bạn đã đạt "${ach.title}" và nhận +${tierConfig.reward_amount} ${
+                  tierConfig.reward_type === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
+                }! Danh hiệu: "${tierConfig.badge_title}".`,
+                link: '/student/achievements',
+              })
+              .catch(() => {});
+          } else {
+            // Standard achievements
+            if (ach.reward_diamonds > 0 && metrics.studentProfileId) {
+              await this.prisma.studentProfile.update({
+                where: { id: metrics.studentProfileId },
+                data: { points: { increment: ach.reward_diamonds } },
+              });
+            }
+
+            await this.notificationsService
+              .createForUser({
+                userId,
+                type: 'success',
+                title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
+                message: `Bạn đã đạt "${ach.description}" và nhận +${ach.reward_diamonds} Ngọc Tri Thức!`,
+                link: '/student/achievements',
+              })
+              .catch(() => {});
+          }
 
           newlyUnlocked.push({
             ...ach,
             unlockedAt: created.unlocked_at,
           });
         }
+      }
+
+      // If user unlocked a new tier title, equip it to studentProfile.equipped_frame
+      if (highestTitleToEquip && metrics.studentProfileId) {
+        await this.prisma.studentProfile.update({
+          where: { id: metrics.studentProfileId },
+          data: { equipped_frame: highestTitleToEquip },
+        }).catch(() => {});
       }
 
       return { newlyUnlocked };
@@ -213,7 +663,7 @@ export class AchievementsService {
     });
 
     let unlockedMap = new Map<string, { progress: number; unlocked_at: Date }>();
-    let metrics: Record<string, any> = {};
+    let metrics: any = null;
 
     if (userId) {
       await this.evaluateForUser(userId);
@@ -227,26 +677,63 @@ export class AchievementsService {
       );
     }
 
-    const items = achievements.map((ach) => {
-      const unlockInfo = unlockedMap.get(ach.id);
-      const currentProgress = userId
-        ? Math.min(ach.threshold, Number(metrics[ach.rule_type] || unlockInfo?.progress || 0))
-        : 0;
-      return {
-        id: ach.id,
-        code: ach.code,
-        title: ach.title,
-        description: ach.description,
-        icon: ach.icon,
-        category: ach.category,
-        ruleType: ach.rule_type,
-        threshold: ach.threshold,
-        rewardDiamonds: ach.reward_diamonds,
-        progress: unlockInfo ? ach.threshold : currentProgress,
-        unlocked: Boolean(unlockInfo),
-        unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
-      };
-    });
+    const tierPriority: Record<string, number> = {
+      TIER_BRONZE: 1,
+      TIER_SILVER: 2,
+      TIER_GOLD: 3,
+      TIER_PLATINUM: 4,
+      TIER_LEGENDARY: 5,
+    };
+
+    const items = achievements
+      .map((ach) => {
+        const unlockInfo = unlockedMap.get(ach.id);
+        const tierDef = FIVE_TIERS_CONFIG[ach.code];
+        const isTier = Boolean(tierDef);
+
+        let tasks: any[] = [];
+        let completedTasksCount = 0;
+        let progressPct = 0;
+
+        if (isTier) {
+          tasks = metrics ? this.computeTierTasks(ach.code, metrics) : tierDef.tasks.map((t) => ({ ...t, current: 0, completed: false }));
+          completedTasksCount = tasks.filter((t) => t.completed).length;
+          progressPct = unlockInfo ? 100 : Math.round((completedTasksCount / tasks.length) * 100);
+        } else {
+          const rawProgress = metrics ? Number(metrics[ach.rule_type] || 0) : 0;
+          progressPct = unlockInfo ? 100 : Math.min(100, Math.round((rawProgress / ach.threshold) * 100));
+        }
+
+        return {
+          id: ach.id,
+          code: ach.code,
+          title: ach.title,
+          description: ach.description,
+          icon: ach.icon,
+          category: ach.category,
+          ruleType: ach.rule_type,
+          threshold: ach.threshold,
+          badgeTitle: tierDef?.badge_title || null,
+          rewardType: tierDef?.reward_type || 'GEM',
+          rewardAmount: tierDef?.reward_amount || ach.reward_diamonds,
+          rewardDiamonds: ach.reward_diamonds,
+          progress: unlockInfo ? 100 : progressPct,
+          completedTasksCount: unlockInfo ? (tasks.length || 1) : completedTasksCount,
+          totalTasksCount: tasks.length || 1,
+          tasks,
+          unlocked: Boolean(unlockInfo),
+          unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
+          order: tierPriority[ach.code] || 99,
+        };
+      })
+      .sort((a, b) => {
+        if (a.category === 'TIER' && b.category !== 'TIER') return -1;
+        if (a.category !== 'TIER' && b.category === 'TIER') return 1;
+        return (a.order || 99) - (b.order || 99);
+      });
+
+    const unlockedTiers = items.filter((i) => i.unlocked && i.badgeTitle);
+    const highestTitle = unlockedTiers.length > 0 ? unlockedTiers[unlockedTiers.length - 1].badgeTitle : null;
 
     return {
       items,
@@ -254,8 +741,12 @@ export class AchievementsService {
         total: items.length,
         unlockedCount: items.filter((i) => i.unlocked).length,
         totalRewardDiamonds: items
-          .filter((i) => i.unlocked)
-          .reduce((sum, i) => sum + i.rewardDiamonds, 0),
+          .filter((i) => i.unlocked && i.rewardType === 'GEM')
+          .reduce((sum, i) => sum + i.rewardAmount, 0),
+        totalRewardLightning: items
+          .filter((i) => i.unlocked && i.rewardType === 'LIGHTNING')
+          .reduce((sum, i) => sum + i.rewardAmount, 0),
+        highestTitle,
       },
     };
   }

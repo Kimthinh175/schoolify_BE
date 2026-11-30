@@ -33,6 +33,11 @@ const AUTHOR_SELECT = {
   fullname: true,
   avatar_url: true,
   role: true,
+  student_profile: {
+    select: {
+      equipped_frame: true,
+    },
+  },
 } satisfies Prisma.UserSelect;
 
 const REACTION_SELECT = {
