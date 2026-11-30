@@ -625,17 +625,18 @@ export class ForumPostsService {
       | undefined;
     const isSolvedVal = query.isSolved ?? query.is_solved;
 
+    const timeVal = Math.max(1, Number(query.timeValue ?? query.time_value ?? 1));
     if (isSolvedVal !== undefined) {
       andConditions.push({ is_solved: isSolvedVal });
     } else if (tab === 'DAY') {
-      const oneDayAgo = new Date(Date.now() - 24 * 3600 * 1000);
-      andConditions.push({ created_at: { gte: oneDayAgo } });
+      const dayAgo = new Date(Date.now() - timeVal * 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: dayAgo } });
     } else if (tab === 'WEEK') {
-      const oneWeekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-      andConditions.push({ created_at: { gte: oneWeekAgo } });
+      const weekAgo = new Date(Date.now() - timeVal * 7 * 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: weekAgo } });
     } else if (tab === 'MONTH') {
-      const oneMonthAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
-      andConditions.push({ created_at: { gte: oneMonthAgo } });
+      const monthAgo = new Date(Date.now() - timeVal * 30 * 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: monthAgo } });
     } else if (tab === 'SOLVED') {
       andConditions.push({ is_solved: true });
     } else if (tab === 'UNSOLVED') {
@@ -758,19 +759,19 @@ export class ForumPostsService {
       );
       let mockList = Array.from(new Set(this.mockPostsStore.values()));
       if (tab === 'DAY') {
-        const oneDayAgo = Date.now() - 24 * 3600 * 1000;
+        const dayAgo = Date.now() - timeVal * 24 * 3600 * 1000;
         mockList = mockList.filter(
-          (p) => new Date(p.created_at || Date.now()).getTime() >= oneDayAgo,
+          (p) => new Date(p.created_at || Date.now()).getTime() >= dayAgo,
         );
       } else if (tab === 'WEEK') {
-        const oneWeekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+        const weekAgo = Date.now() - timeVal * 7 * 24 * 3600 * 1000;
         mockList = mockList.filter(
-          (p) => new Date(p.created_at || Date.now()).getTime() >= oneWeekAgo,
+          (p) => new Date(p.created_at || Date.now()).getTime() >= weekAgo,
         );
       } else if (tab === 'MONTH') {
-        const oneMonthAgo = Date.now() - 30 * 24 * 3600 * 1000;
+        const monthAgo = Date.now() - timeVal * 30 * 24 * 3600 * 1000;
         mockList = mockList.filter(
-          (p) => new Date(p.created_at || Date.now()).getTime() >= oneMonthAgo,
+          (p) => new Date(p.created_at || Date.now()).getTime() >= monthAgo,
         );
       }
       totalItems = mockList.length;

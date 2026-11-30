@@ -174,12 +174,32 @@ export class GetForumPostsQueryDto {
 
   @ApiPropertyOptional({
     description:
-      'Alias status từ Frontend: ALL | HOT | UNSOLVED | SOLVED | SAVED | BOOKMARKED',
-    enum: ['ALL', 'HOT', 'UNSOLVED', 'SOLVED', 'SAVED', 'BOOKMARKED'],
+      'Alias status từ Frontend: ALL | DAY | WEEK | MONTH | SAVED | BOOKMARKED | HOT | UNSOLVED | SOLVED',
+    enum: ['ALL', 'DAY', 'WEEK', 'MONTH', 'SAVED', 'BOOKMARKED', 'HOT', 'UNSOLVED', 'SOLVED'],
   })
   @IsOptional()
   @IsString()
   status?: ForumPostTabOption;
+
+  @ApiPropertyOptional({
+    description: 'Số lượng ngày / tuần / tháng khi lọc theo thời gian (mặc định 1)',
+    example: 3,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  timeValue?: number;
+
+  @ApiPropertyOptional({
+    description: 'Alias snake_case của timeValue',
+    example: 3,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  time_value?: number;
 
   @ApiPropertyOptional({
     description: 'Alias bookmarked từ Frontend (khi lọc tab Đã lưu SAVED)',
