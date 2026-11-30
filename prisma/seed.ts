@@ -1028,20 +1028,15 @@ async function seedDefaultUsers() {
         status: true,
       },
     });
-    await prisma.teacherProfile.upsert({
-      where: { user_id: tUser.id },
-      update: { expertise: tInfo.expertise },
-      create: {
-        user_id: tUser.id,
-        bio: `${tInfo.expertise} - Hệ thống Giáo dục Schoolify.`,
-        expertise: tInfo.expertise,
-        experience_years: 10,
-      },
-    });
     teacherBySubject[subj] = tUser.id;
     if (tInfo.email === 'teacher.nguyen@schoolify.edu.vn') {
       teacherUser = tUser;
     }
+  }
+  if (!teacherUser) {
+    teacherUser = await prisma.user.findFirst({
+      where: { email: { contains: 'teacher' } },
+    });
   }
 
   // Khởi tạo 19 tài khoản học sinh riêng biệt (mỗi câu hỏi 1 học sinh + 1 avatar khác nhau)
