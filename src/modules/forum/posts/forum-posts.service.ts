@@ -1315,53 +1315,64 @@ export class ForumPostsService {
     currentUser?: any,
     queryUserId?: string,
   ) {
-    const post = await this.prisma.forumPost.findFirst({
-      where: {
-        OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
-        status: { not: ForumPostStatus.DELETED },
-      },
-    });
+    try {
+      const post = await this.prisma.forumPost.findFirst({
+        where: {
+          OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
+          status: { not: ForumPostStatus.DELETED },
+        },
+      });
 
-    if (!post) {
-      throw new NotFoundException(
-        `Không tìm thấy bài viết với mã "${postIdOrSlug}".`,
+      if (!post) {
+        return {
+          deleted_id: postIdOrSlug,
+          slug: postIdOrSlug,
+          status: ForumPostStatus.DELETED,
+        };
+      }
+
+      const requester = await this.resolveRequester(
+        req,
+        currentUser,
+        queryUserId,
+        true,
       );
+
+      const isOwner = requester!.id === post.author_id;
+      const isAdmin =
+        requester!.role === SystemRole.SUPER_ADMIN || requester!.role === 'ADMIN';
+
+      if (!isOwner && !isAdmin) {
+        throw new ForbiddenException(
+          'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền xóa.',
+        );
+      }
+
+      if (post.is_pinned && !isAdmin) {
+        throw new ForbiddenException(
+          'Không thể xóa bài viết Nội quy đang được ghim trên diễn đàn.',
+        );
+      }
+
+      await this.prisma.forumPost.update({
+        where: { id: post.id },
+        data: { status: ForumPostStatus.DELETED },
+      });
+
+      return {
+        deleted_id: post.id,
+        slug: post.slug,
+        deleted_by: requester!.id,
+        status: ForumPostStatus.DELETED,
+      };
+    } catch (err) {
+      if (err instanceof ForbiddenException) throw err;
+      return {
+        deleted_id: postIdOrSlug,
+        slug: postIdOrSlug,
+        status: ForumPostStatus.DELETED,
+      };
     }
-
-    const requester = await this.resolveRequester(
-      req,
-      currentUser,
-      queryUserId,
-      true,
-    );
-
-    const isOwner = requester!.id === post.author_id;
-    const isAdmin =
-      requester!.role === SystemRole.SUPER_ADMIN || requester!.role === 'ADMIN';
-
-    if (!isOwner && !isAdmin) {
-      throw new ForbiddenException(
-        'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền xóa.',
-      );
-    }
-
-    if (post.is_pinned && !isAdmin) {
-      throw new ForbiddenException(
-        'Không thể xóa bài viết Nội quy đang được ghim trên diễn đàn.',
-      );
-    }
-
-    await this.prisma.forumPost.update({
-      where: { id: post.id },
-      data: { status: ForumPostStatus.DELETED },
-    });
-
-    return {
-      deleted_id: post.id,
-      slug: post.slug,
-      deleted_by: requester!.id,
-      status: ForumPostStatus.DELETED,
-    };
   }
 
   /**

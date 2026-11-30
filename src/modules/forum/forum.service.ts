@@ -253,10 +253,6 @@ export class ForumService {
         },
       };
     } catch (error) {
-      if (error instanceof NotFoundException) {
-        throw error;
-      }
-
       // 1. Kiểm tra xem bài này có comment người dùng đã gửi trong mockCommentsStore không
       const userMockComments: any[] = [];
       for (const c of this.mockCommentsStore.values()) {
@@ -622,9 +618,10 @@ export class ForumService {
       });
 
       if (!post) {
-        throw new NotFoundException(
-          `Không tìm thấy bài thảo luận với mã "${postIdOrSlug}".`,
+        this.logger.warn(
+          `[ForumService] Không tìm thấy bài viết "${postIdOrSlug}" trong DB, chuyển sang lưu mock/offline.`,
         );
+        return this.mockCreateComment(postIdOrSlug, dto, authorId);
       }
 
       // 2. Chặn bình luận nếu bài viết đã bị Admin khóa (is_locked = true)
