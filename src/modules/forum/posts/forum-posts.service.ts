@@ -823,12 +823,7 @@ export class ForumPostsService {
     }
 
     // Kiểm tra tăng view thông minh (Smart View Counter)
-    const isAuthorSelfImmediateView =
-      Boolean(options.viewerId) &&
-      options.viewerId === post.author_id &&
-      Date.now() - new Date(post.created_at).getTime() < 5 * 60 * 1000;
-    const shouldAttemptView =
-      options.trackView !== false && !isAuthorSelfImmediateView;
+    const shouldAttemptView = options.trackView !== false;
     let viewIncremented = false;
     let currentViewsCount = post.views_count;
 
@@ -1006,7 +1001,7 @@ export class ForumPostsService {
         tags,
         thumbnail_url: thumbnailUrl,
         attachments: dto.attachments ?? [],
-        views_count: 1,
+        views_count: 0,
         likes_count: 0,
         comments_count: 0,
         bookmarks_count: 0,
@@ -1209,6 +1204,29 @@ export class ForumPostsService {
       deleted_by: requester!.id,
       status: ForumPostStatus.DELETED,
     };
+  }
+
+  /**
+   * Tăng 1 lượt xem khi người dùng bấm vào xem bài viết
+   */
+  async incrementView(idOrSlug: string): Promise<{ views_count: number }> {
+    const clean = idOrSlug.trim();
+    const post = await this.prisma.forumPost.findFirst({
+      where: {
+        OR: [{ id: clean }, { slug: clean }],
+        status: { not: ForumPostStatus.DELETED },
+      },
+      select: { id: true, views_count: true },
+    });
+    if (!post) {
+      throw new NotFoundException(`Không tìm thấy bài viết với mã "${clean}".`);
+    }
+    const updated = await this.prisma.forumPost.update({
+      where: { id: post.id },
+      data: { views_count: { increment: 1 } },
+      select: { views_count: true },
+    });
+    return { views_count: updated.views_count };
   }
 
   // =========================================================================

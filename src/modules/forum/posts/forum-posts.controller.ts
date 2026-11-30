@@ -208,6 +208,25 @@ export class ForumPostsController {
     };
   }
 
+  @Post('posts/:idOrSlug/view')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Tăng 1 lượt xem khi người dùng bấm vào xem bài viết',
+    description: 'Tăng trường views_count của câu hỏi thêm 1 mỗi khi người dùng bấm vào xem chi tiết/thảo luận.',
+  })
+  @ApiParam({
+    name: 'idOrSlug',
+    description: 'UUID id hoặc slug của bài viết',
+  })
+  async incrementPostView(@Param('idOrSlug') idOrSlug: string) {
+    const data = await this.forumPostsService.incrementView(idOrSlug);
+    return {
+      success: true,
+      message: 'Tăng lượt xem bài viết thành công',
+      data,
+    };
+  }
+
   @Post('posts')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth()
