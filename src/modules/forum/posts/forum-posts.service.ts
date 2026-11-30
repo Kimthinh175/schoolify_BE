@@ -15,9 +15,9 @@ import {
   SystemRole,
 } from '@prisma/client';
 // Tải động Cloudinary & Streamifier nếu có trong node_modules
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+
 let cloudinary: any = null;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+
 let streamifier: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -506,7 +506,8 @@ export class ForumPostsService {
     const authorGradeLabel =
       post.author?.role === SystemRole.SUPER_ADMIN
         ? 'Hệ Thống'
-        : post.author?.student_profile?.grade_level || `Lớp ${post.grade || 12}`;
+        : post.author?.student_profile?.grade_level ||
+          `Lớp ${post.grade || 12}`;
 
     return {
       id: post.id,
@@ -710,7 +711,9 @@ export class ForumPostsService {
             author: {
               select: {
                 ...AUTHOR_SELECT,
-                student_profile: { select: { grade_level: true, equipped_frame: true } },
+                student_profile: {
+                  select: { grade_level: true, equipped_frame: true },
+                },
               },
             },
           },
@@ -853,7 +856,9 @@ export class ForumPostsService {
           author: {
             select: {
               ...AUTHOR_SELECT,
-              student_profile: { select: { grade_level: true, equipped_frame: true } },
+              student_profile: {
+                select: { grade_level: true, equipped_frame: true },
+              },
             },
           },
           reactions: {
@@ -1097,14 +1102,18 @@ export class ForumPostsService {
           author: {
             select: {
               ...AUTHOR_SELECT,
-              student_profile: { select: { grade_level: true, equipped_frame: true } },
+              student_profile: {
+                select: { grade_level: true, equipped_frame: true },
+              },
             },
           },
         },
       });
 
       if (created.author_id) {
-        this.achievementsService?.evaluateForUser(created.author_id).catch(() => {});
+        this.achievementsService
+          ?.evaluateForUser(created.author_id)
+          .catch(() => {});
       }
 
       const formatted = this.formatPostResponse(created, new Set(), new Map());
@@ -1119,7 +1128,11 @@ export class ForumPostsService {
     }
   }
 
-  private mockCreatePost(dto: CreateForumPostDto, req?: any, currentUser?: any) {
+  private mockCreatePost(
+    dto: CreateForumPostDto,
+    req?: any,
+    currentUser?: any,
+  ) {
     const title = dto.title.trim();
     const content = dto.content.trim();
     const baseSlug = this.slugifyVietnamese(title) || 'cau-hoi-thao-luan';
@@ -1143,7 +1156,9 @@ export class ForumPostsService {
         : [subjectDisplay, `Lớp ${grade}`];
 
     const requesterName =
-      currentUser?.fullname || currentUser?.name || 'Nguyễn Hoàng Minh (Học Sinh 12A1)';
+      currentUser?.fullname ||
+      currentUser?.name ||
+      'Nguyễn Hoàng Minh (Học Sinh 12A1)';
     const requesterId = currentUser?.id || 'seed-student-01';
 
     const mockPost = {
@@ -1308,7 +1323,9 @@ export class ForumPostsService {
         author: {
           select: {
             ...AUTHOR_SELECT,
-            student_profile: { select: { grade_level: true, equipped_frame: true } },
+            student_profile: {
+              select: { grade_level: true, equipped_frame: true },
+            },
           },
         },
       },
@@ -1353,7 +1370,8 @@ export class ForumPostsService {
 
       const isOwner = requester!.id === post.author_id;
       const isAdmin =
-        requester!.role === SystemRole.SUPER_ADMIN || requester!.role === 'ADMIN';
+        requester!.role === SystemRole.SUPER_ADMIN ||
+        requester!.role === 'ADMIN';
 
       if (!isOwner && !isAdmin) {
         throw new ForbiddenException(
@@ -1733,29 +1751,26 @@ export class ForumPostsService {
           .slice(0, 40);
         const publicIdShort = `${rawBaseName || 'de-bai'}-${Date.now()}`;
 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const uploadResult = await new Promise<any>(
-          (resolve, reject) => {
-            const uploadStream = cloudinary.uploader.upload_stream(
-              {
-                folder,
-                public_id: publicIdShort,
-                resource_type: 'image',
-              },
-              (error, result) => {
-                if (error || !result) {
-                  return reject(
-                    error instanceof Error
-                      ? error
-                      : new Error(error?.message || 'Cloudinary upload failed'),
-                  );
-                }
-                resolve(result);
-              },
-            );
-            streamifier.createReadStream(file.buffer).pipe(uploadStream);
-          },
-        );
+        const uploadResult = await new Promise<any>((resolve, reject) => {
+          const uploadStream = cloudinary.uploader.upload_stream(
+            {
+              folder,
+              public_id: publicIdShort,
+              resource_type: 'image',
+            },
+            (error, result) => {
+              if (error || !result) {
+                return reject(
+                  error instanceof Error
+                    ? error
+                    : new Error(error?.message || 'Cloudinary upload failed'),
+                );
+              }
+              resolve(result);
+            },
+          );
+          streamifier.createReadStream(file.buffer).pipe(uploadStream);
+        });
 
         return {
           url: uploadResult.secure_url || uploadResult.url,
@@ -1847,7 +1862,9 @@ export class ForumPostsService {
             author: {
               select: {
                 ...AUTHOR_SELECT,
-                student_profile: { select: { grade_level: true, equipped_frame: true } },
+                student_profile: {
+                  select: { grade_level: true, equipped_frame: true },
+                },
               },
             },
           },

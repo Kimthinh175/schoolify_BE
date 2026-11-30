@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-argument */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unused-vars */
 import {
   BadRequestException,
   ForbiddenException,
@@ -638,7 +638,9 @@ export class ForumService {
 
       // 2.1. Lọc chất lượng nội dung lời giải & chống bình luận tào lao / spam
       const trimmedContent = (dto.content || '').trim();
-      const hasAttachments = Boolean(dto.attachments && dto.attachments.length > 0);
+      const hasAttachments = Boolean(
+        dto.attachments && dto.attachments.length > 0,
+      );
 
       if (!dto.parentId) {
         // Lời giải bài tập Cấp 1
@@ -786,7 +788,9 @@ export class ForumService {
         }
       }
 
-      await this.achievementsService?.evaluateForUser(authorId).catch(() => null);
+      await this.achievementsService
+        ?.evaluateForUser(authorId)
+        .catch(() => null);
 
       return {
         comment,
@@ -1158,7 +1162,9 @@ export class ForumService {
         });
 
         if (!post) {
-          throw new NotFoundException(`Không tìm thấy bài viết "${dto.targetId}".`);
+          throw new NotFoundException(
+            `Không tìm thấy bài viết "${dto.targetId}".`,
+          );
         }
         resolvedPostId = post.id;
       } else {
@@ -1167,8 +1173,13 @@ export class ForumService {
           select: { id: true },
         });
 
-        if (!comment || (comment as any).status === ForumCommentStatus.DELETED) {
-          throw new NotFoundException(`Không tìm thấy bình luận "${dto.targetId}".`);
+        if (
+          !comment ||
+          (comment as any).status === ForumCommentStatus.DELETED
+        ) {
+          throw new NotFoundException(
+            `Không tìm thấy bình luận "${dto.targetId}".`,
+          );
         }
         resolvedCommentId = comment.id;
       }
@@ -1181,7 +1192,9 @@ export class ForumService {
           comment_id: resolvedCommentId,
           reason: dto.reason || ForumReportReason.OTHER,
           description: dto.description || null,
-          evidence_urls: dto.evidenceUrls ? (dto.evidenceUrls as any) : Prisma.JsonNull,
+          evidence_urls: dto.evidenceUrls
+            ? (dto.evidenceUrls as any)
+            : Prisma.JsonNull,
           status: ForumReportStatus.PENDING,
         },
       });
@@ -1198,7 +1211,9 @@ export class ForumService {
       ) {
         throw error;
       }
-      this.logger.warn(`[ForumService] DB offline fallback createReport: ${error}`);
+      this.logger.warn(
+        `[ForumService] DB offline fallback createReport: ${error}`,
+      );
       return this.mockCreateReport(dto, reporterId);
     }
   }
@@ -1418,7 +1433,8 @@ export class ForumService {
       reporter_id: reporterId,
       target_type: dto.targetType,
       post_id: dto.targetType === ForumTargetType.POST ? dto.targetId : null,
-      comment_id: dto.targetType === ForumTargetType.COMMENT ? dto.targetId : null,
+      comment_id:
+        dto.targetType === ForumTargetType.COMMENT ? dto.targetId : null,
       reason: dto.reason || ForumReportReason.OTHER,
       description: dto.description || null,
       evidence_urls: dto.evidenceUrls || [],

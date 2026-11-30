@@ -1,4 +1,10 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unused-vars */
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -28,7 +34,8 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_BRONZE: {
     code: 'TIER_BRONZE',
     title: 'Thành Tựu Đồng',
-    description: 'Hoàn thành 1 trong các điều kiện: Đăng nhập lần đầu, hoặc Hoàn thành bài học đầu tiên, hoặc Đăng bài viết diễn đàn đầu tiên.',
+    description:
+      'Hoàn thành 1 trong các điều kiện: Đăng nhập lần đầu, hoặc Hoàn thành bài học đầu tiên, hoặc Đăng bài viết diễn đàn đầu tiên.',
     icon: '🥉',
     category: 'TIER',
     rule_type: 'TIER_BRONZE',
@@ -47,7 +54,8 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_SILVER: {
     code: 'TIER_SILVER',
     title: 'Thành Tựu Bạc',
-    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 7 bài giải, hoặc Đăng 2 bài viết diễn đàn, hoặc Học liên tục 3 ngày.',
+    description:
+      'Hoàn thành 1 trong các điều kiện: Hoàn thành 7 bài giải, hoặc Đăng 2 bài viết diễn đàn, hoặc Học liên tục 3 ngày.',
     icon: '🥈',
     category: 'TIER',
     rule_type: 'TIER_SILVER',
@@ -66,7 +74,8 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_GOLD: {
     code: 'TIER_GOLD',
     title: 'Thành Tựu Vàng',
-    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 15 bài giải, hoặc Đạt điểm ≥ 8 bài kiểm tra, hoặc Học liên tục 7 ngày.',
+    description:
+      'Hoàn thành 1 trong các điều kiện: Hoàn thành 15 bài giải, hoặc Đạt điểm ≥ 8 bài kiểm tra, hoặc Học liên tục 7 ngày.',
     icon: '🥇',
     category: 'TIER',
     rule_type: 'TIER_GOLD',
@@ -85,7 +94,8 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_PLATINUM: {
     code: 'TIER_PLATINUM',
     title: 'Thành Tựu Bạch Kim',
-    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 20 bài giải, hoặc Đăng 7 bài viết diễn đàn, hoặc Học liên tục 20 ngày.',
+    description:
+      'Hoàn thành 1 trong các điều kiện: Hoàn thành 20 bài giải, hoặc Đăng 7 bài viết diễn đàn, hoặc Học liên tục 20 ngày.',
     icon: '💠',
     category: 'TIER',
     rule_type: 'TIER_PLATINUM',
@@ -104,7 +114,8 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_LEGENDARY: {
     code: 'TIER_LEGENDARY',
     title: 'Thành Tựu Huyền Thoại',
-    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 30 bài giải, hoặc Học liên tục 30 ngày, hoặc Đạt Top 1 bảng xếp hạng đầu tiên.',
+    description:
+      'Hoàn thành 1 trong các điều kiện: Hoàn thành 30 bài giải, hoặc Học liên tục 30 ngày, hoặc Đạt Top 1 bảng xếp hạng đầu tiên.',
     icon: '👑',
     category: 'TIER',
     rule_type: 'TIER_LEGENDARY',
@@ -117,7 +128,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     tasks: [
       { id: 'SOLUTIONS', label: 'Hoàn thành 30 bài giải', target: 30 },
       { id: 'STREAK', label: 'Học liên tục 30 ngày', target: 30 },
-      { id: 'TOP1_LEADERBOARD', label: 'Đạt Top 1 bảng xếp hạng đầu tiên', target: 1 },
+      {
+        id: 'TOP1_LEADERBOARD',
+        label: 'Đạt Top 1 bảng xếp hạng đầu tiên',
+        target: 1,
+      },
     ],
   },
 };
@@ -293,10 +308,14 @@ export class AchievementsService {
         where: { author_id: userId, status: 'ACTIVE' },
       }),
       studentProfileId
-        ? this.prisma.examSubmission.count({ where: { student_id: studentProfileId } })
+        ? this.prisma.examSubmission.count({
+            where: { student_id: studentProfileId },
+          })
         : Promise.resolve(0),
       studentProfileId
-        ? this.prisma.studentChapterProgress.count({ where: { student_id: studentProfileId } })
+        ? this.prisma.studentChapterProgress.count({
+            where: { student_id: studentProfileId },
+          })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examSubmission.count({
@@ -376,9 +395,11 @@ export class AchievementsService {
     const hasLoggedIn = Boolean(user?.last_login_at || user?.created_at);
     const solutionsCount = Math.max(examCount, chapterProgressCount);
     const isTop1Leaderboard = Boolean(
-      (topPointProfile && topPointProfile.user_id === userId && topPointProfile.points > 0) ||
-        studentProfile?.equipped_frame?.toUpperCase().includes('TOP1') ||
-        studentProfile?.equipped_frame?.toUpperCase().includes('LEGENDARY')
+      (topPointProfile &&
+        topPointProfile.user_id === userId &&
+        topPointProfile.points > 0) ||
+      studentProfile?.equipped_frame?.toUpperCase().includes('TOP1') ||
+      studentProfile?.equipped_frame?.toUpperCase().includes('LEGENDARY'),
     );
 
     return {
@@ -545,7 +566,9 @@ export class AchievementsService {
         this.getUserMetrics(userId),
       ]);
 
-      const unlockedSet = new Set(existingUnlocked.map((u) => u.achievement_id));
+      const unlockedSet = new Set(
+        existingUnlocked.map((u) => u.achievement_id),
+      );
       const newlyUnlocked: any[] = [];
       let highestTitleToEquip: string | null = null;
 
@@ -560,14 +583,21 @@ export class AchievementsService {
           // Chỉ cần hoàn thành ít nhất 1 trong 3 điều kiện là mở khóa & nhận thưởng!
           isEligible = completedCount >= 1;
           const maxTaskPct = Math.max(
-            ...tasks.map((t) => Math.min(100, Math.round((t.current / t.target) * 100))),
+            ...tasks.map((t) =>
+              Math.min(100, Math.round((t.current / t.target) * 100)),
+            ),
             0,
           );
           progressVal = isEligible ? 100 : maxTaskPct;
         } else {
-          const progress = Number(metrics[ach.rule_type as keyof typeof metrics] || 0);
+          const progress = Number(
+            metrics[ach.rule_type as keyof typeof metrics] || 0,
+          );
           isEligible = progress >= ach.threshold;
-          progressVal = Math.min(100, Math.round((progress / ach.threshold) * 100));
+          progressVal = Math.min(
+            100,
+            Math.round((progress / ach.threshold) * 100),
+          );
         }
 
         if (!unlockedSet.has(ach.id) && isEligible) {
@@ -583,7 +613,10 @@ export class AchievementsService {
           if (tierConfig) {
             highestTitleToEquip = tierConfig.badge_title;
 
-            if (tierConfig.reward_type === 'LIGHTNING' && metrics.studentProfileId) {
+            if (
+              tierConfig.reward_type === 'LIGHTNING' &&
+              metrics.studentProfileId
+            ) {
               const beforePoints = metrics.studentProfile?.exam_points ?? 0;
               const delta = tierConfig.reward_amount;
               await this.prisma.studentProfile.update({
@@ -600,7 +633,10 @@ export class AchievementsService {
                   note: `Thưởng mở khóa ${ach.title} (+${delta} Sét ⚡)`,
                 },
               });
-            } else if (tierConfig.reward_type === 'GEM' && metrics.studentProfileId) {
+            } else if (
+              tierConfig.reward_type === 'GEM' &&
+              metrics.studentProfileId
+            ) {
               await this.prisma.studentProfile.update({
                 where: { id: metrics.studentProfileId },
                 data: { points: { increment: tierConfig.reward_amount } },
@@ -647,15 +683,19 @@ export class AchievementsService {
 
       // If user unlocked a new tier title, equip it to studentProfile.equipped_frame
       if (highestTitleToEquip && metrics.studentProfileId) {
-        await this.prisma.studentProfile.update({
-          where: { id: metrics.studentProfileId },
-          data: { equipped_frame: highestTitleToEquip },
-        }).catch(() => {});
+        await this.prisma.studentProfile
+          .update({
+            where: { id: metrics.studentProfileId },
+            data: { equipped_frame: highestTitleToEquip },
+          })
+          .catch(() => {});
       }
 
       return { newlyUnlocked };
     } catch (err: any) {
-      this.logger.warn(`[evaluateForUser] Skipped due to error: ${err?.message}`);
+      this.logger.warn(
+        `[evaluateForUser] Skipped due to error: ${err?.message}`,
+      );
       return { newlyUnlocked: [] };
     }
   }
@@ -667,7 +707,10 @@ export class AchievementsService {
       orderBy: [{ category: 'asc' }, { threshold: 'asc' }],
     });
 
-    let unlockedMap = new Map<string, { progress: number; unlocked_at: Date }>();
+    let unlockedMap = new Map<
+      string,
+      { progress: number; unlocked_at: Date }
+    >();
     let metrics: any = null;
 
     if (userId) {
@@ -678,7 +721,10 @@ export class AchievementsService {
       ]);
       metrics = userMetrics;
       unlockedMap = new Map(
-        userAchs.map((ua) => [ua.achievement_id, { progress: ua.progress, unlocked_at: ua.unlocked_at }]),
+        userAchs.map((ua) => [
+          ua.achievement_id,
+          { progress: ua.progress, unlocked_at: ua.unlocked_at },
+        ]),
       );
     }
 
@@ -703,20 +749,30 @@ export class AchievementsService {
         if (isTier) {
           tasks = metrics
             ? this.computeTierTasks(ach.code, metrics)
-            : tierDef.tasks.map((t) => ({ ...t, current: 0, completed: false }));
+            : tierDef.tasks.map((t) => ({
+                ...t,
+                current: 0,
+                completed: false,
+              }));
           completedTasksCount = tasks.filter((t) => t.completed).length;
           const isEligible = completedTasksCount >= 1;
           const maxTaskPct = Math.max(
-            ...tasks.map((t) => Math.min(100, Math.round((t.current / t.target) * 100))),
+            ...tasks.map((t) =>
+              Math.min(100, Math.round((t.current / t.target) * 100)),
+            ),
             0,
           );
           progressPct = unlockInfo || isEligible ? 100 : maxTaskPct;
         } else {
           const rawProgress = metrics ? Number(metrics[ach.rule_type] || 0) : 0;
-          progressPct = unlockInfo ? 100 : Math.min(100, Math.round((rawProgress / ach.threshold) * 100));
+          progressPct = unlockInfo
+            ? 100
+            : Math.min(100, Math.round((rawProgress / ach.threshold) * 100));
         }
 
-        const isUnlocked = Boolean(unlockInfo || (isTier && completedTasksCount >= 1));
+        const isUnlocked = Boolean(
+          unlockInfo || (isTier && completedTasksCount >= 1),
+        );
 
         return {
           id: ach.id,
@@ -732,7 +788,9 @@ export class AchievementsService {
           rewardAmount: tierDef?.reward_amount || ach.reward_diamonds,
           rewardDiamonds: ach.reward_diamonds,
           progress: isUnlocked ? 100 : progressPct,
-          completedTasksCount: isUnlocked ? Math.max(1, completedTasksCount) : completedTasksCount,
+          completedTasksCount: isUnlocked
+            ? Math.max(1, completedTasksCount)
+            : completedTasksCount,
           totalTasksCount: isTier ? 1 : tasks.length || 1,
           tasks,
           unlocked: isUnlocked,
@@ -747,7 +805,10 @@ export class AchievementsService {
       });
 
     const unlockedTiers = items.filter((i) => i.unlocked && i.badgeTitle);
-    const highestTitle = unlockedTiers.length > 0 ? unlockedTiers[unlockedTiers.length - 1].badgeTitle : null;
+    const highestTitle =
+      unlockedTiers.length > 0
+        ? unlockedTiers[unlockedTiers.length - 1].badgeTitle
+        : null;
 
     return {
       items,
@@ -766,7 +827,9 @@ export class AchievementsService {
   }
 
   async createAchievement(body: any) {
-    const code = String(body?.code || '').trim().toUpperCase();
+    const code = String(body?.code || '')
+      .trim()
+      .toUpperCase();
     const title = String(body?.title || '').trim();
     if (!code || !title) {
       throw new BadRequestException('Thiếu code hoặc title thành tựu');
@@ -781,13 +844,16 @@ export class AchievementsService {
         rule_type: String(body?.rule_type || 'EXAM_COUNT'),
         threshold: Math.max(1, Number(body?.threshold) || 1),
         reward_diamonds: Math.max(0, Number(body?.reward_diamonds) || 10),
-        is_active: body?.is_active !== undefined ? Boolean(body.is_active) : true,
+        is_active:
+          body?.is_active !== undefined ? Boolean(body.is_active) : true,
       },
     });
   }
 
   async deleteAchievement(id: string) {
-    const existing = await this.prisma.achievement.findUnique({ where: { id } });
+    const existing = await this.prisma.achievement.findUnique({
+      where: { id },
+    });
     if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
     await this.prisma.achievement.delete({ where: { id } });
     return { deletedId: id };
