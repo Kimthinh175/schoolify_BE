@@ -1,17 +1,32 @@
 import {
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Notification } from '@prisma/client';
 import { Observable, Subject, filter, map } from 'rxjs';
 import { PrismaService } from '../../database/prisma.service';
-import { CreateNotificationDto } from './dto/notification.dto';
-import { extractTokenFromRequest, isTokenRevoked } from '../auth/token-blacklist';
+import {
+  CreateNotificationDto,
+  CreateNotificationReportDto,
+} from './dto/notification.dto';
+import {
+  extractTokenFromRequest,
+  isTokenRevoked,
+} from '../auth/token-blacklist';
 
 const BROADCAST_CHUNK_SIZE = 500;
+const VALID_NOTIFICATION_CATEGORIES = new Set([
+  'LEARNING',
+  'REWARD',
+  'COMMUNITY',
+  'SYSTEM',
+]);
 
 export interface NotificationStreamEvent {
   userId: string;
@@ -49,13 +64,63 @@ interface NotificationJwtPayload {
 }
 
 @Injectable()
-export class NotificationsService {
+export class NotificationsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(NotificationsService.name);
   private readonly stream$ = new Subject<NotificationStreamEvent>();
+  private cronTimer: NodeJS.Timeout | null = null;
+  private lastCronSlotKey = '';
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
   ) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    this.cronTimer = setInterval(() => {
+      void this.checkAndRunScheduledReminders();
+    }, 60 * 1000);
+    if (typeof this.cronTimer.unref === 'function') {
+      this.cronTimer.unref();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.cronTimer) {
+      clearInterval(this.cronTimer);
+      this.cronTimer = null;
+    }
+  }
+
+  private getVNDateTimeParts() {
+    const now = new Date();
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const hourStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      hour12: false,
+    }).format(now);
+    return { dateStr, hour: Number(hourStr) };
+  }
+
+  private async checkAndRunScheduledReminders() {
+    const { dateStr, hour } = this.getVNDateTimeParts();
+    if (hour !== 8 && hour !== 19) return;
+    const slotKey = `${dateStr}-${hour}`;
+    if (this.lastCronSlotKey === slotKey) return;
+    this.lastCronSlotKey = slotKey;
+    try {
+      await this.runDailySmartReminders(dateStr);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Daily smart reminders skipped: ${msg}`);
+    }
+  }
 
   subscribeForUser(userId: string): Observable<{ data: unknown }> {
     return this.stream$.asObservable().pipe(
@@ -158,19 +223,192 @@ export class NotificationsService {
     category?: string;
     link?: string;
   }) {
+    const normalizedType = (payload.type || 'info').toLowerCase();
+    const normalizedCategory = (payload.category || 'SYSTEM').toUpperCase();
+
+    if (normalizedType !== 'error' && normalizedCategory !== 'SECURITY') {
+      const pref = await this.prisma.userNotificationPreference.findUnique({
+        where: { user_id: payload.userId },
+        select: { muted_categories: true },
+      });
+      if (pref?.muted_categories?.includes(normalizedCategory)) {
+        return { skipped: true, reason: 'CATEGORY_MUTED' };
+      }
+    }
+
     const created = await this.prisma.notification.create({
       data: {
         user_id: payload.userId,
         title: payload.title,
         message: payload.message,
-        type: (payload.type || 'info').toUpperCase(),
-        category: (payload.category || 'SYSTEM').toUpperCase(),
+        type: normalizedType.toUpperCase(),
+        category: normalizedCategory,
         link: payload.link || null,
       },
     });
     const formatted = this.formatNotification(created);
     this.stream$.next({ userId: payload.userId, notification: formatted });
     return formatted;
+  }
+
+  async getPreferences(userId: string) {
+    const pref = await this.prisma.userNotificationPreference.findUnique({
+      where: { user_id: userId },
+      select: { muted_categories: true },
+    });
+    return {
+      mutedCategories: pref?.muted_categories || [],
+    };
+  }
+
+  async updatePreferences(userId: string, mutedCategories: string[]) {
+    const sanitized = Array.from(
+      new Set(
+        (mutedCategories || [])
+          .map((c) =>
+            String(c || '')
+              .trim()
+              .toUpperCase(),
+          )
+          .filter((c) => VALID_NOTIFICATION_CATEGORIES.has(c)),
+      ),
+    );
+
+    const saved = await this.prisma.userNotificationPreference.upsert({
+      where: { user_id: userId },
+      update: { muted_categories: sanitized },
+      create: {
+        user_id: userId,
+        muted_categories: sanitized,
+      },
+      select: { muted_categories: true },
+    });
+
+    return {
+      mutedCategories: saved.muted_categories,
+    };
+  }
+
+  async createIssueReport(userId: string, dto: CreateNotificationReportDto) {
+    const created = await this.prisma.notificationIssueReport.create({
+      data: {
+        user_id: userId,
+        notification_id: dto.notificationId.trim(),
+        notification_title: dto.notificationTitle.trim(),
+        notification_message: dto.notificationMessage?.trim() || null,
+        notification_category: (dto.notificationCategory || 'SYSTEM')
+          .trim()
+          .toUpperCase(),
+        issue_type: dto.issueType.trim(),
+        details: dto.details?.trim() || null,
+        status: 'OPEN',
+      },
+    });
+
+    const admins = await this.prisma.user.findMany({
+      where: { role: 'SUPER_ADMIN', status: true },
+      select: { id: true },
+    });
+    for (const admin of admins) {
+      await this.createForUser({
+        userId: admin.id,
+        type: 'warning',
+        category: 'SYSTEM',
+        title: 'Báo cáo sự cố thông báo mới',
+        message: `${dto.issueType}: "${dto.notificationTitle}"`,
+        link: '/admin',
+      }).catch(() => {});
+    }
+
+    return {
+      reportId: created.id,
+      status: created.status,
+    };
+  }
+
+  async runDailySmartReminders(dateStrOverride?: string) {
+    const today = dateStrOverride || this.getVNDateTimeParts().dateStr;
+    const startOfToday = new Date(`${today}T00:00:00+07:00`);
+
+    const students = await this.prisma.studentProfile.findMany({
+      where: { user: { status: true } },
+      select: {
+        id: true,
+        user_id: true,
+        last_daily_grant_date: true,
+      },
+      take: 500,
+    });
+
+    let sentCount = 0;
+    for (const sp of students) {
+      const existingToday = await this.prisma.notification.findMany({
+        where: {
+          user_id: sp.user_id,
+          created_at: { gte: startOfToday },
+        },
+        select: { link: true },
+      });
+      const existingLinks = new Set(existingToday.map((n) => n.link || ''));
+
+      // 1. Nhắc điểm danh (+9 Tia Sáng)
+      if (
+        sp.last_daily_grant_date !== today &&
+        !existingLinks.has('/student/rewards')
+      ) {
+        const res = (await this.createForUser({
+          userId: sp.user_id,
+          type: 'info',
+          category: 'REWARD',
+          title: 'Đừng quên điểm danh nhận +9 Tia Sáng hôm nay!',
+          message:
+            'Vào mục Phần thưởng để nhận +9 Tia Sáng tích lũy luyện đề mỗi ngày.',
+          link: '/student/rewards',
+        })) as { skipped?: boolean };
+        if (!res?.skipped) sentCount++;
+      }
+
+      // 2. Nhắc luyện thi chuyên đề tiếp theo
+      if (!existingLinks.has('/student/practice')) {
+        const weakTopic = await this.prisma.studentTopicMastery.findFirst({
+          where: {
+            student_id: sp.id,
+            mastery_status: { in: ['WEAK', 'REVIEW'] },
+          },
+          orderBy: { mastery_score: 'asc' },
+          select: { topic_tag: true },
+        });
+        const res = (await this.createForUser({
+          userId: sp.user_id,
+          type: 'info',
+          category: 'LEARNING',
+          title: weakTopic
+            ? `Gợi ý luyện tập: ${weakTopic.topic_tag}`
+            : 'Duy trì nhịp luyện đề hôm nay',
+          message: weakTopic
+            ? `Chuyên đề "${weakTopic.topic_tag}" đang cần củng cố trong lộ trình AI của bạn.`
+            : 'Hãy làm 1 đề luyện tập để giữ vững phong độ và tăng Tia Sáng.',
+          link: '/student/practice',
+        })) as { skipped?: boolean };
+        if (!res?.skipped) sentCount++;
+      }
+
+      // 3. Nhắc tiến độ Thành tựu sắp đạt
+      if (!existingLinks.has('/student/achievements')) {
+        const res = (await this.createForUser({
+          userId: sp.user_id,
+          type: 'info',
+          category: 'REWARD',
+          title: 'Kiểm tra tiến độ Thành tựu nhận Ngọc Tri Thức',
+          message:
+            'Hoàn thành thêm các cột mốc luyện thi để mở khóa huy hiệu và nhận Ngọc Tri Thức.',
+          link: '/student/achievements',
+        })) as { skipped?: boolean };
+        if (!res?.skipped) sentCount++;
+      }
+    }
+
+    return { date: today, sentCount };
   }
 
   async createNotification(
@@ -326,10 +564,7 @@ export class NotificationsService {
     return { updatedCount: result.count };
   }
 
-  async deleteOne(
-    id: string,
-    userOrRequester: string | NotificationRequester,
-  ) {
+  async deleteOne(id: string, userOrRequester: string | NotificationRequester) {
     const requester = this.toRequester(userOrRequester);
     const existing = await this.prisma.notification.findUnique({
       where: { id },

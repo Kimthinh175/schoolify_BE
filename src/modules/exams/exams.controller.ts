@@ -490,10 +490,11 @@ export class ExamsController {
     @Query('grade') grade?: string,
   ) {
     const authUser = await this.examsService.resolveAuthenticatedUser(req, false);
-    const userId = authUser?.id || null;
+    const userId =
+      authUser?.id || (req?.headers?.['x-user-id'] as string) || null;
     const data = await this.examsService.getKnowledgeProfile(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {
@@ -516,10 +517,11 @@ export class ExamsController {
     @Query('grade') grade?: string,
   ) {
     const authUser = await this.examsService.resolveAuthenticatedUser(req, false);
-    const userId = authUser?.id || null;
+    const userId =
+      authUser?.id || (req?.headers?.['x-user-id'] as string) || null;
     const data = await this.examsService.getPersonalizedRoadmap(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {

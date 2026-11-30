@@ -180,6 +180,8 @@ model User {
   forum_reports_resolved  ForumReport[]          @relation("ForumReportResolver")
   forum_bookmarks         ForumBookmark[]
   user_achievements       UserAchievement[]
+  notification_preference UserNotificationPreference?
+  notification_issue_reports NotificationIssueReport[]
 
   @@index([google_id])
   @@map("users")
@@ -470,6 +472,35 @@ model Notification {
   @@index([user_id])
   @@index([is_read])
   @@map("notifications")
+}
+
+model UserNotificationPreference {
+  user_id          String   @id
+  muted_categories String[] @default([])
+  updated_at       DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_notification_preferences")
+}
+
+model NotificationIssueReport {
+  id                    String   @id @default(uuid())
+  user_id               String
+  notification_id       String   @db.VarChar(128)
+  notification_title    String   @db.Text
+  notification_message  String?  @db.Text
+  notification_category String   @db.VarChar(32)
+  issue_type            String   @db.VarChar(255)
+  details               String?  @db.Text
+  status                String   @default("OPEN") @db.VarChar(32)
+  created_at            DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([status])
+  @@map("notification_issue_reports")
 }
 
 // ----------------------------------------------------
