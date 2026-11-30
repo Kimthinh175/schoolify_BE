@@ -24,7 +24,15 @@ export type ForumPostSortOption =
   | 'unsolved';
 
 export type ForumPostTabOption =
-  'ALL' | 'HOT' | 'UNSOLVED' | 'SOLVED' | 'SAVED' | 'BOOKMARKED';
+  | 'ALL'
+  | 'DAY'
+  | 'WEEK'
+  | 'MONTH'
+  | 'SAVED'
+  | 'BOOKMARKED'
+  | 'HOT'
+  | 'UNSOLVED'
+  | 'SOLVED';
 
 const transformOptionalBoolean = ({ value }: { value: unknown }) => {
   if (value === true || value === 'true' || value === '1') return true;

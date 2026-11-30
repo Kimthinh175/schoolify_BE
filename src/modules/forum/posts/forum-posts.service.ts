@@ -614,6 +614,9 @@ export class ForumPostsService {
     const rawTab = (query.tab || query.status || '').toUpperCase();
     const tab = (rawTab || undefined) as
       | 'ALL'
+      | 'DAY'
+      | 'WEEK'
+      | 'MONTH'
       | 'HOT'
       | 'UNSOLVED'
       | 'SOLVED'
@@ -624,6 +627,15 @@ export class ForumPostsService {
 
     if (isSolvedVal !== undefined) {
       andConditions.push({ is_solved: isSolvedVal });
+    } else if (tab === 'DAY') {
+      const oneDayAgo = new Date(Date.now() - 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: oneDayAgo } });
+    } else if (tab === 'WEEK') {
+      const oneWeekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: oneWeekAgo } });
+    } else if (tab === 'MONTH') {
+      const oneMonthAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+      andConditions.push({ created_at: { gte: oneMonthAgo } });
     } else if (tab === 'SOLVED') {
       andConditions.push({ is_solved: true });
     } else if (tab === 'UNSOLVED') {
@@ -744,7 +756,23 @@ export class ForumPostsService {
       this.logger.warn(
         `[ForumPostsService] DB offline fallback cho getPosts: ${err}`,
       );
-      const mockList = Array.from(new Set(this.mockPostsStore.values()));
+      let mockList = Array.from(new Set(this.mockPostsStore.values()));
+      if (tab === 'DAY') {
+        const oneDayAgo = Date.now() - 24 * 3600 * 1000;
+        mockList = mockList.filter(
+          (p) => new Date(p.created_at || Date.now()).getTime() >= oneDayAgo,
+        );
+      } else if (tab === 'WEEK') {
+        const oneWeekAgo = Date.now() - 7 * 24 * 3600 * 1000;
+        mockList = mockList.filter(
+          (p) => new Date(p.created_at || Date.now()).getTime() >= oneWeekAgo,
+        );
+      } else if (tab === 'MONTH') {
+        const oneMonthAgo = Date.now() - 30 * 24 * 3600 * 1000;
+        mockList = mockList.filter(
+          (p) => new Date(p.created_at || Date.now()).getTime() >= oneMonthAgo,
+        );
+      }
       totalItems = mockList.length;
       posts = mockList.slice(skip, skip + limit);
     }
