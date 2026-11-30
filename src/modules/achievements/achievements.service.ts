@@ -28,11 +28,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_BRONZE: {
     code: 'TIER_BRONZE',
     title: 'Thành Tựu Đồng',
-    description: 'Đăng nhập lần đầu, hoàn thành bài học đầu tiên và đăng bài viết diễn đàn đầu tiên.',
+    description: 'Hoàn thành 1 trong các điều kiện: Đăng nhập lần đầu, hoặc Hoàn thành bài học đầu tiên, hoặc Đăng bài viết diễn đàn đầu tiên.',
     icon: '🥉',
     category: 'TIER',
     rule_type: 'TIER_BRONZE',
-    threshold: 3,
+    threshold: 1,
     reward_diamonds: 0,
     reward_type: 'LIGHTNING',
     reward_amount: 2,
@@ -47,11 +47,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_SILVER: {
     code: 'TIER_SILVER',
     title: 'Thành Tựu Bạc',
-    description: 'Hoàn thành 7 bài giải, đăng 2 bài viết diễn đàn và học liên tục 3 ngày.',
+    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 7 bài giải, hoặc Đăng 2 bài viết diễn đàn, hoặc Học liên tục 3 ngày.',
     icon: '🥈',
     category: 'TIER',
     rule_type: 'TIER_SILVER',
-    threshold: 3,
+    threshold: 1,
     reward_diamonds: 0,
     reward_type: 'LIGHTNING',
     reward_amount: 5,
@@ -66,11 +66,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_GOLD: {
     code: 'TIER_GOLD',
     title: 'Thành Tựu Vàng',
-    description: 'Hoàn thành 15 bài giải, đạt điểm 8 bài kiểm tra và học liên tục 7 ngày.',
+    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 15 bài giải, hoặc Đạt điểm ≥ 8 bài kiểm tra, hoặc Học liên tục 7 ngày.',
     icon: '🥇',
     category: 'TIER',
     rule_type: 'TIER_GOLD',
-    threshold: 3,
+    threshold: 1,
     reward_diamonds: 2,
     reward_type: 'GEM',
     reward_amount: 2,
@@ -85,11 +85,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_PLATINUM: {
     code: 'TIER_PLATINUM',
     title: 'Thành Tựu Bạch Kim',
-    description: 'Hoàn thành 20 bài giải, đăng 7 bài viết diễn đàn và học liên tục 20 ngày.',
+    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 20 bài giải, hoặc Đăng 7 bài viết diễn đàn, hoặc Học liên tục 20 ngày.',
     icon: '💠',
     category: 'TIER',
     rule_type: 'TIER_PLATINUM',
-    threshold: 3,
+    threshold: 1,
     reward_diamonds: 2,
     reward_type: 'GEM',
     reward_amount: 2,
@@ -104,11 +104,11 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
   TIER_LEGENDARY: {
     code: 'TIER_LEGENDARY',
     title: 'Thành Tựu Huyền Thoại',
-    description: 'Hoàn thành 30 bài giải, học liên tục 30 ngày và đạt Top 1 bảng xếp hạng đầu tiên.',
+    description: 'Hoàn thành 1 trong các điều kiện: Hoàn thành 30 bài giải, hoặc Học liên tục 30 ngày, hoặc Đạt Top 1 bảng xếp hạng đầu tiên.',
     icon: '👑',
     category: 'TIER',
     rule_type: 'TIER_LEGENDARY',
-    threshold: 3,
+    threshold: 1,
     reward_diamonds: 3,
     reward_type: 'GEM',
     reward_amount: 3,
@@ -557,8 +557,13 @@ export class AchievementsService {
         if (tierConfig) {
           const tasks = this.computeTierTasks(ach.code, metrics);
           const completedCount = tasks.filter((t) => t.completed).length;
-          isEligible = completedCount === tasks.length;
-          progressVal = Math.round((completedCount / tasks.length) * 100);
+          // Chỉ cần hoàn thành ít nhất 1 trong 3 điều kiện là mở khóa & nhận thưởng!
+          isEligible = completedCount >= 1;
+          const maxTaskPct = Math.max(
+            ...tasks.map((t) => Math.min(100, Math.round((t.current / t.target) * 100))),
+            0,
+          );
+          progressVal = isEligible ? 100 : maxTaskPct;
         } else {
           const progress = Number(metrics[ach.rule_type as keyof typeof metrics] || 0);
           isEligible = progress >= ach.threshold;
@@ -696,13 +701,22 @@ export class AchievementsService {
         let progressPct = 0;
 
         if (isTier) {
-          tasks = metrics ? this.computeTierTasks(ach.code, metrics) : tierDef.tasks.map((t) => ({ ...t, current: 0, completed: false }));
+          tasks = metrics
+            ? this.computeTierTasks(ach.code, metrics)
+            : tierDef.tasks.map((t) => ({ ...t, current: 0, completed: false }));
           completedTasksCount = tasks.filter((t) => t.completed).length;
-          progressPct = unlockInfo ? 100 : Math.round((completedTasksCount / tasks.length) * 100);
+          const isEligible = completedTasksCount >= 1;
+          const maxTaskPct = Math.max(
+            ...tasks.map((t) => Math.min(100, Math.round((t.current / t.target) * 100))),
+            0,
+          );
+          progressPct = unlockInfo || isEligible ? 100 : maxTaskPct;
         } else {
           const rawProgress = metrics ? Number(metrics[ach.rule_type] || 0) : 0;
           progressPct = unlockInfo ? 100 : Math.min(100, Math.round((rawProgress / ach.threshold) * 100));
         }
+
+        const isUnlocked = Boolean(unlockInfo || (isTier && completedTasksCount >= 1));
 
         return {
           id: ach.id,
@@ -712,16 +726,16 @@ export class AchievementsService {
           icon: ach.icon,
           category: ach.category,
           ruleType: ach.rule_type,
-          threshold: ach.threshold,
+          threshold: isTier ? 1 : ach.threshold,
           badgeTitle: tierDef?.badge_title || null,
           rewardType: tierDef?.reward_type || 'GEM',
           rewardAmount: tierDef?.reward_amount || ach.reward_diamonds,
           rewardDiamonds: ach.reward_diamonds,
-          progress: unlockInfo ? 100 : progressPct,
-          completedTasksCount: unlockInfo ? (tasks.length || 1) : completedTasksCount,
-          totalTasksCount: tasks.length || 1,
+          progress: isUnlocked ? 100 : progressPct,
+          completedTasksCount: isUnlocked ? Math.max(1, completedTasksCount) : completedTasksCount,
+          totalTasksCount: isTier ? 1 : tasks.length || 1,
           tasks,
-          unlocked: Boolean(unlockInfo),
+          unlocked: isUnlocked,
           unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
           order: tierPriority[ach.code] || 99,
         };
