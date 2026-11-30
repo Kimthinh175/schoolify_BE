@@ -256,16 +256,98 @@ export class ForumService {
       if (error instanceof NotFoundException) {
         throw error;
       }
-      this.logger.warn(
-        `[ForumService] PostgreSQL chưa bật hoặc đang offline, trả về dữ liệu seed phân cấp cha-con cho postId="${postIdOrSlug}".`,
-      );
-      return this.buildOfflineSeedPreview(
-        postIdOrSlug,
-        page,
-        limit,
-        sort,
-        currentUserId,
-      );
+
+      // 1. Kiểm tra xem bài này có comment người dùng đã gửi trong mockCommentsStore không
+      const userMockComments: any[] = [];
+      for (const c of this.mockCommentsStore.values()) {
+        if (
+          (c.post_id === postIdOrSlug || c.postId === postIdOrSlug) &&
+          c.status !== ForumCommentStatus.DELETED
+        ) {
+          userMockComments.push(c);
+        }
+      }
+      if (userMockComments.length > 0) {
+        // Phân cấp root vs reply
+        const rootComments = userMockComments.filter((c) => !c.parent_id);
+        const replies = userMockComments.filter((c) => Boolean(c.parent_id));
+        const formatted = rootComments.map((r) => ({
+          ...r,
+          replies: replies.filter((sub) => sub.parent_id === r.id),
+        }));
+
+        return {
+          post: {
+            id: postIdOrSlug,
+            title: postIdOrSlug,
+            slug: postIdOrSlug,
+            is_solved: false,
+            is_locked: false,
+            accepted_comment_id: null,
+          },
+          accepted_comment: null,
+          items: formatted,
+          comments: formatted,
+          meta: {
+            page,
+            limit,
+            sort,
+            total_root_comments: rootComments.length,
+            total_replies: replies.length,
+            total_all_comments: userMockComments.length,
+            total_pages: 1,
+            has_accepted_answer: false,
+            accepted_comment_id: null,
+          },
+        };
+      }
+
+      // 2. Chỉ hiển thị seed comments nếu đây là bài seed mẫu có lời giải mẫu:
+      const cleanKey = postIdOrSlug.toLowerCase();
+      const isSeedWithComments =
+        cleanKey.includes('hoi-bai-toan-12') ||
+        cleanKey.includes('noi-quy-dien-dan') ||
+        cleanKey === 'forum-seed-post-01' ||
+        cleanKey === 'forum-seed-post-02';
+
+      if (isSeedWithComments) {
+        this.logger.warn(
+          `[ForumService] PostgreSQL chưa bật hoặc đang offline, trả về dữ liệu seed phân cấp cha-con cho postId="${postIdOrSlug}".`,
+        );
+        return this.buildOfflineSeedPreview(
+          postIdOrSlug,
+          page,
+          limit,
+          sort,
+          currentUserId,
+        );
+      }
+
+      // 3. Đối với các bài viết mới tạo khác: chưa có ai bình luận -> trả về mảng rỗng []!
+      return {
+        post: {
+          id: postIdOrSlug,
+          title: postIdOrSlug,
+          slug: postIdOrSlug,
+          is_solved: false,
+          is_locked: false,
+          accepted_comment_id: null,
+        },
+        accepted_comment: null,
+        items: [],
+        comments: [],
+        meta: {
+          page,
+          limit,
+          sort,
+          total_root_comments: 0,
+          total_replies: 0,
+          total_all_comments: 0,
+          total_pages: 1,
+          has_accepted_answer: false,
+          accepted_comment_id: null,
+        },
+      };
     }
   }
 
