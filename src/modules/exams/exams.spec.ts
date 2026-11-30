@@ -326,4 +326,288 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       expect(prisma.examSubmission.findMany).not.toHaveBeenCalled();
     });
   });
+
+  describe('unlockChapterJump (same unlocked level + BASIC/MEDIUM only)', () => {
+    it('blocks jumping at ADVANCED level unconditionally', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 2,
+          level: 'ADVANCED',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('blocks jumping to MEDIUM chapter 2 when MEDIUM is not unlocked yet on that track', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn(),
+      };
+
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 2,
+          level: 'MEDIUM',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+
+    it('allows jumping to MEDIUM chapter on same track when MEDIUM is unlocked, and blocks other track', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            chapter_id: 1, // TOAN_SO Chương 1 completed BASIC -> opens TOAN_SO MEDIUM
+            basic_completed: true,
+            medium_completed: false,
+            medium_unlocked_manually: false,
+          },
+        ]),
+        upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
+      };
+
+      // Same track (TOAN_SO ch3): allowed
+      const res = await service.unlockChapterJump('u-jump', {
+        subject: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        level: 'MEDIUM',
+      });
+      expect(res.unlocked).toBe(true);
+      expect(res.level).toBe('MEDIUM');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ medium_unlocked_manually: true }),
+          update: { medium_unlocked_manually: true },
+        }),
+      );
+
+      // Different track (TOAN_HINH ch7): still blocked because TOAN_HINH MEDIUM is locked
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 7,
+          level: 'MEDIUM',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('allows jumping at BASIC level within the curriculum', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
+      };
+
+      const res = await service.unlockChapterJump('u-jump', {
+        subject: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        level: 'BASIC',
+      });
+      expect(res.unlocked).toBe(true);
+      expect(res.level).toBe('BASIC');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalled();
+    });
+  });
+
+  describe('getOrInitStudentProfile', () => {
+    it('initializes new student profile with 0 Ngọc Tri Thức and 9 Tia Sáng', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce(null);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'u-fresh',
+        role: 'USER',
+      });
+      prisma.studentProfile.create.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-fresh',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-fresh', 12);
+
+      expect(prisma.studentProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          user_id: 'u-fresh',
+          grade_level: 'Lớp 12',
+          points: 0,
+          exam_points: 9,
+          active_package: 'FREE',
+        }),
+      });
+      expect(profile.points).toBe(0);
+    });
+  });
+
+  describe('Grade 12 Independent Tracks (DGNL 12 & Graduation 2025)', () => {
+    it('generates structured 3-part 2025 Graduation exam (12 SINGLE_CHOICE + 4 TRUE_FALSE + 6 SHORT_ANSWER) for Toán 12', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-grad-12',
+        user_id: 'u-grad-12',
+        exam_points: 9,
+        points: 0,
+        last_daily_grant_date: todayVn,
+      });
+
+      const metaPool: any[] = [];
+      for (let i = 1; i <= 15; i++) {
+        metaPool.push({
+          id: `mc-${i}`,
+          chapter_id: ((i - 1) % 8) + 1,
+          bloom_level: 'THONG_HIEU',
+          topic_tag: 'Giải tích 12',
+          question_format: QuestionFormat.SINGLE_CHOICE,
+          default_points: 0.25,
+        });
+      }
+      for (let i = 1; i <= 6; i++) {
+        metaPool.push({
+          id: `tf-${i}`,
+          chapter_id: i,
+          bloom_level: 'VAN_DUNG',
+          topic_tag: 'Đúng Sai 12',
+          question_format: QuestionFormat.TRUE_FALSE,
+          default_points: 1.0,
+        });
+      }
+      for (let i = 1; i <= 8; i++) {
+        metaPool.push({
+          id: `sa-${i}`,
+          chapter_id: i,
+          bloom_level: 'VAN_DUNG',
+          topic_tag: 'Trả lời ngắn 12',
+          question_format: QuestionFormat.SHORT_ANSWER,
+          default_points: 0.5,
+        });
+      }
+
+      prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+        if (where?.id?.in) {
+          return (where.id.in as string[]).map((id) => {
+            const meta = metaPool.find((m) => m.id === id)!;
+            return {
+              ...meta,
+              subject: 'toan-hoc',
+              grade: 12,
+              title: `Câu ${id}`,
+              question: `Nội dung ${id}`,
+              explanation: `Giải thích ${id}`,
+              answer: meta.question_format === QuestionFormat.SHORT_ANSWER ? '42' : 'A',
+              answers:
+                meta.question_format === QuestionFormat.TRUE_FALSE
+                  ? [
+                      { id: `${id}-a`, sub_label: 'a', content: 'Ý a', is_answer: true },
+                      { id: `${id}-b`, sub_label: 'b', content: 'Ý b', is_answer: false },
+                      { id: `${id}-c`, sub_label: 'c', content: 'Ý c', is_answer: true },
+                      { id: `${id}-d`, sub_label: 'd', content: 'Ý d', is_answer: false },
+                    ]
+                  : meta.question_format === QuestionFormat.SINGLE_CHOICE
+                    ? [
+                        { id: `${id}-A`, sub_label: 'A', content: '1', is_answer: true },
+                        { id: `${id}-B`, sub_label: 'B', content: '2', is_answer: false },
+                        { id: `${id}-C`, sub_label: 'C', content: '3', is_answer: false },
+                        { id: `${id}-D`, sub_label: 'D', content: '4', is_answer: false },
+                      ]
+                    : [],
+            };
+          });
+        }
+        return metaPool;
+      });
+
+      const generated = await service.generateMatrixExam('u-grad-12', {
+        subject: 'toan-hoc',
+        grade: 12,
+        totalQuestions: 22,
+        examTrack: 'GRADUATION_EXAM',
+      });
+
+      expect(generated.examTrack).toBe('GRADUATION_EXAM');
+      expect(generated.durationMinutes).toBe(90);
+      expect(generated.totalQuestions).toBe(22);
+      expect(generated.sections).toHaveLength(3);
+
+      const formats = generated.questions.map((q: any) => q.questionFormat);
+      expect(formats.slice(0, 12).every((f: any) => f === QuestionFormat.SINGLE_CHOICE)).toBe(true);
+      expect(formats.slice(12, 16).every((f: any) => f === QuestionFormat.TRUE_FALSE)).toBe(true);
+      expect(formats.slice(16, 22).every((f: any) => f === QuestionFormat.SHORT_ANSWER)).toBe(true);
+
+      const totalWeight = generated.questions.reduce((s: number, q: any) => s + q.points, 0);
+      expect(totalWeight).toBeCloseTo(10, 5);
+    });
+
+    it('keeps DGNL_TEST independent of SGK diagnostic & chapter progression on submitExam', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-dgnl',
+        user_id: 'u-dgnl',
+        exam_points: 9,
+        points: 0,
+        last_daily_grant_date: todayVn,
+      });
+      prisma.question.findUnique.mockResolvedValue({
+        id: 'q-dgnl-1',
+        question_format: QuestionFormat.SINGLE_CHOICE,
+        bloom_level: 'VAN_DUNG',
+        chapter_id: 2,
+        subject: 'toan-hoc',
+        default_points: 1,
+        explanation: 'Ok',
+        answers: [{ id: 'a-1', sub_label: 'A', is_answer: true }],
+      });
+      prisma.examSubmission.create.mockResolvedValue({
+        id: 'sub-dgnl-1',
+        submitted_at: new Date(),
+      });
+      prisma.studentSubjectDiagnostic.upsert = jest.fn();
+
+      const out = await service.submitExam('u-dgnl', {
+        subjectSlug: 'toan-hoc',
+        grade: 12,
+        chapterId: 2,
+        practiceMode: 'MOCK_EXAM',
+        examTrack: 'DGNL_TEST',
+        level: 'DGNL_TEST',
+        answers: {
+          multipleChoices: { 'q-dgnl-1': 'a-1' },
+        },
+        snapshotData: {
+          examTrack: 'DGNL_TEST',
+          originalExam: { totalQuestions: 1 },
+        },
+      } as any);
+
+      expect(out.score).toBe(10);
+      expect(prisma.examSubmission.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            exam_type: 'DGNL_TEST',
+          }),
+        }),
+      );
+      expect(prisma.studentSubjectDiagnostic.upsert).not.toHaveBeenCalled();
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+  });
 });
