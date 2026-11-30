@@ -1,5 +1,21 @@
-import { Controller, Get, Post, Delete, Param, Body, Req, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiCookieAuth, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiCookieAuth,
+  ApiBearerAuth,
+} from '@nestjs/swagger';
 import { SystemRole } from '@prisma/client';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
@@ -15,7 +31,9 @@ export class AchievementsController {
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
-  @ApiOperation({ summary: 'Danh sách thành tựu toàn hệ thống (kèm tiến độ nếu đã đăng nhập)' })
+  @ApiOperation({
+    summary: 'Danh sách thành tựu toàn hệ thống (kèm tiến độ nếu đã đăng nhập)',
+  })
   async list(@CurrentUser() user: any, @Req() req: any) {
     const userId = user?.id || (req?.headers?.['x-user-id'] as string) || null;
     const data = await this.achievementsService.listAchievements(userId);
@@ -32,6 +50,17 @@ export class AchievementsController {
     return { success: true, data };
   }
 
+  @Get('admin/stats')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Thống kê tổng quan Thành tựu & Danh hiệu (Admin)' })
+  async getAdminStats() {
+    const data = await this.achievementsService.getAdminStats();
+    return { success: true, data };
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(SystemRole.SUPER_ADMIN)
@@ -41,6 +70,53 @@ export class AchievementsController {
   async create(@Body() body: any) {
     const data = await this.achievementsService.createAchievement(body);
     return { success: true, data };
+  }
+
+  @Put(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cập nhật thành tựu (Admin)' })
+  async update(@Param('id') id: string, @Body() body: any) {
+    const data = await this.achievementsService.updateAchievement(id, body);
+    return { success: true, data };
+  }
+
+  @Patch(':id/toggle')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Bật / Tắt trạng thái kích hoạt thành tựu (Admin)' })
+  async toggle(@Param('id') id: string) {
+    const data = await this.achievementsService.toggleAchievement(id);
+    return { success: true, data };
+  }
+
+  @Post('admin/award')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Trao tặng thành tựu thủ công cho học sinh (Admin)' })
+  async award(@Body() body: { userId: string; achievementId: string }) {
+    const data = await this.achievementsService.awardAchievement(
+      body.userId,
+      body.achievementId,
+    );
+    return { success: true, data };
+  }
+
+  @Post('admin/seed-defaults')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Khôi phục / Nạp lại 5 cấp danh hiệu chuẩn (Admin)' })
+  async seedDefaults() {
+    await this.achievementsService.ensureSeedCatalog();
+    return { success: true, message: 'Đã nạp và đồng bộ danh mục thành tựu thành công' };
   }
 
   @Delete(':id')

@@ -857,4 +857,218 @@ export class AchievementsService {
     await this.prisma.achievement.delete({ where: { id } });
     return { deletedId: id };
   }
+
+  async updateAchievement(id: string, body: any) {
+    const existing = await this.prisma.achievement.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
+
+    return this.prisma.achievement.update({
+      where: { id },
+      data: {
+        title: body?.title !== undefined ? String(body.title).trim() : undefined,
+        description:
+          body?.description !== undefined
+            ? String(body.description).trim()
+            : undefined,
+        icon: body?.icon !== undefined ? String(body.icon) : undefined,
+        category:
+          body?.category !== undefined ? String(body.category) : undefined,
+        rule_type:
+          body?.rule_type !== undefined ? String(body.rule_type) : undefined,
+        threshold:
+          body?.threshold !== undefined
+            ? Math.max(1, Number(body.threshold) || 1)
+            : undefined,
+        reward_diamonds:
+          body?.reward_diamonds !== undefined
+            ? Math.max(0, Number(body.reward_diamonds) || 0)
+            : undefined,
+        is_active:
+          body?.is_active !== undefined ? Boolean(body.is_active) : undefined,
+      },
+    });
+  }
+
+  async toggleAchievement(id: string) {
+    const existing = await this.prisma.achievement.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
+
+    return this.prisma.achievement.update({
+      where: { id },
+      data: { is_active: !existing.is_active },
+    });
+  }
+
+  async getAdminStats() {
+    await this.ensureSeedCatalog();
+
+    const [achievements, totalUnlocks, recentUnlocks] = await Promise.all([
+      this.prisma.achievement.findMany({
+        include: {
+          _count: {
+            select: { user_achievements: true },
+          },
+        },
+        orderBy: [{ category: 'asc' }, { threshold: 'asc' }],
+      }),
+      this.prisma.userAchievement.count(),
+      this.prisma.userAchievement.findMany({
+        take: 20,
+        orderBy: { unlocked_at: 'desc' },
+        include: {
+          user: {
+            select: {
+              id: true,
+              fullname: true,
+              email: true,
+              avatar_url: true,
+              role: true,
+            },
+          },
+          achievement: {
+            select: {
+              id: true,
+              code: true,
+              title: true,
+              icon: true,
+              category: true,
+              reward_diamonds: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    const tierPriority: Record<string, number> = {
+      TIER_BRONZE: 1,
+      TIER_SILVER: 2,
+      TIER_GOLD: 3,
+      TIER_PLATINUM: 4,
+      TIER_LEGENDARY: 5,
+    };
+
+    const formattedAchievements = achievements.map((ach) => {
+      const tierDef = FIVE_TIERS_CONFIG[ach.code];
+      return {
+        id: ach.id,
+        code: ach.code,
+        title: ach.title,
+        description: ach.description,
+        icon: ach.icon,
+        category: ach.category,
+        ruleType: ach.rule_type,
+        threshold: tierDef ? 1 : ach.threshold,
+        rewardDiamonds: ach.reward_diamonds,
+        rewardType: tierDef?.reward_type || 'GEM',
+        rewardAmount: tierDef?.reward_amount || ach.reward_diamonds,
+        badgeTitle: tierDef?.badge_title || null,
+        isActive: ach.is_active,
+        unlocksCount: ach._count?.user_achievements || 0,
+        createdAt: ach.created_at.toISOString(),
+        order: tierPriority[ach.code] || 99,
+      };
+    }).sort((a, b) => (a.order || 99) - (b.order || 99));
+
+    return {
+      achievements: formattedAchievements,
+      totalAchievements: achievements.length,
+      activeAchievements: achievements.filter((a) => a.is_active).length,
+      totalUnlocks,
+      recentUnlocks: recentUnlocks.map((u) => ({
+        id: u.id,
+        userId: u.user_id,
+        userName: u.user?.fullname || 'Học sinh',
+        userEmail: u.user?.email || '',
+        userAvatar: u.user?.avatar_url || null,
+        achievementId: u.achievement_id,
+        achievementTitle: u.achievement?.title || '',
+        achievementIcon: u.achievement?.icon || '🏆',
+        achievementCode: u.achievement?.code || '',
+        unlockedAt: u.unlocked_at.toISOString(),
+      })),
+    };
+  }
+
+  async awardAchievement(userId: string, achievementId: string) {
+    if (!userId || !achievementId) {
+      throw new BadRequestException('Thiếu userId hoặc achievementId');
+    }
+
+    const [user, ach] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        include: { student_profile: true },
+      }),
+      this.prisma.achievement.findUnique({ where: { id: achievementId } }),
+    ]);
+
+    if (!user) throw new NotFoundException('Không tìm thấy tài khoản người dùng');
+    if (!ach) throw new NotFoundException('Không tìm thấy thành tựu');
+
+    const tierConfig = FIVE_TIERS_CONFIG[ach.code];
+
+    const userAch = await this.prisma.userAchievement.upsert({
+      where: {
+        user_id_achievement_id: {
+          user_id: userId,
+          achievement_id: ach.id,
+        },
+      },
+      create: {
+        user_id: userId,
+        achievement_id: ach.id,
+        progress: 100,
+        unlocked_at: new Date(),
+      },
+      update: {
+        progress: 100,
+        unlocked_at: new Date(),
+      },
+    });
+
+    if (user.student_profile) {
+      if (tierConfig) {
+        if (tierConfig.reward_type === 'LIGHTNING') {
+          await this.prisma.studentProfile.update({
+            where: { id: user.student_profile.id },
+            data: {
+              exam_points: { increment: tierConfig.reward_amount },
+              equipped_frame: tierConfig.badge_title,
+            },
+          });
+        } else {
+          await this.prisma.studentProfile.update({
+            where: { id: user.student_profile.id },
+            data: {
+              points: { increment: tierConfig.reward_amount },
+              equipped_frame: tierConfig.badge_title,
+            },
+          });
+        }
+      } else if (ach.reward_diamonds > 0) {
+        await this.prisma.studentProfile.update({
+          where: { id: user.student_profile.id },
+          data: {
+            points: { increment: ach.reward_diamonds },
+          },
+        });
+      }
+    }
+
+    await this.notificationsService
+      .createForUser({
+        userId,
+        type: 'success',
+        title: `Quản trị viên đã trao tặng thành tựu: ${ach.title} ${ach.icon}`,
+        message: `Bạn vừa được trao tặng ${ach.title}!`,
+        link: '/student/achievements',
+      })
+      .catch(() => {});
+
+    return { success: true, userAchievement: userAch };
+  }
 }
