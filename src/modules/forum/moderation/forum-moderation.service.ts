@@ -69,6 +69,42 @@ export class ForumModerationService {
     this.mockReports.set(report.id, report);
   }
 
+  private resolveSiblingMockReports(
+    baseReport: any,
+    dto: ResolveReportDto,
+    resolverId: string,
+  ) {
+    if (!baseReport) return;
+    const targetType = baseReport.target_type;
+    const targetId =
+      targetType === ForumTargetType.POST
+        ? baseReport.post_id
+        : baseReport.comment_id;
+    if (!targetId) return;
+
+    const now = new Date();
+    for (const [id, item] of this.mockReports.entries()) {
+      const itemTargetId =
+        item.target_type === ForumTargetType.POST
+          ? item.post_id
+          : item.comment_id;
+      if (
+        item.target_type === targetType &&
+        itemTargetId === targetId &&
+        item.status === ForumReportStatus.PENDING
+      ) {
+        this.mockReports.set(id, {
+          ...item,
+          status: dto.status,
+          moderation_action: dto.moderationAction || 'NONE',
+          admin_note: dto.adminNote || null,
+          resolved_by_id: resolverId,
+          resolved_at: now,
+        });
+      }
+    }
+  }
+
   private checkSuperAdmin(currentUser?: any) {
     if (!currentUser) return; // Cho phép test offline nếu chưa có context
     const role = currentUser.role;
@@ -444,6 +480,7 @@ export class ForumModerationService {
             resolved_at: new Date(),
           };
           this.mockReports.set(reportId, updated);
+          this.resolveSiblingMockReports(existing, dto, resolverId);
           if (
             dto.moderationAction === 'HIDE_CONTENT' &&
             existing?.target_type === ForumTargetType.POST &&
@@ -506,6 +543,33 @@ export class ForumModerationService {
         },
       });
 
+      // Đồng bộ đóng luôn các báo cáo PENDING khác nhắm vào cùng bài viết/bình luận
+      const siblingWhere: any = {
+        id: { not: reportId },
+        target_type: report.target_type,
+        status: ForumReportStatus.PENDING,
+      };
+      if (report.target_type === ForumTargetType.POST && report.post_id) {
+        siblingWhere.post_id = report.post_id;
+      } else if (
+        report.target_type === ForumTargetType.COMMENT &&
+        report.comment_id
+      ) {
+        siblingWhere.comment_id = report.comment_id;
+      }
+      if (siblingWhere.post_id || siblingWhere.comment_id) {
+        await this.prisma.forumReport.updateMany({
+          where: siblingWhere,
+          data: {
+            status: dto.status,
+            moderation_action: dto.moderationAction || 'NONE',
+            admin_note: dto.adminNote || null,
+            resolved_by_id: resolverId,
+            resolved_at: new Date(),
+          },
+        });
+      }
+
       return {
         report: updatedReport,
         message:
@@ -538,6 +602,7 @@ export class ForumModerationService {
         resolved_at: new Date(),
       };
       this.mockReports.set(reportId, updated);
+      this.resolveSiblingMockReports(existing, dto, resolverId);
 
       return {
         report: updated,
