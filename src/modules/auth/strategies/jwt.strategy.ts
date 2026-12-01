@@ -11,21 +11,25 @@ export interface JwtPayload {
   role: string;
 }
 
+function isLikelyJwt(token: unknown): token is string {
+  return typeof token === 'string' && token.trim().split('.').length === 3;
+}
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(private readonly usersService: UsersService) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
-        // 1. Ưu tiên trích xuất từ HTTP-Only Cookie
+        // 1. Ưu tiên Bearer Header nếu mang JWT hợp lệ (tránh bị cookie mock cũ che khuất)
         (req: Request) => {
-          let token = null;
-          if (req && req.cookies) {
-            token = req.cookies['access_token'];
-          }
-          return token;
+          const bearer = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
+          return isLikelyJwt(bearer) ? bearer : null;
         },
-        // 2. Dự phòng trích xuất từ Bearer Header nếu cần
-        ExtractJwt.fromAuthHeaderAsBearerToken(),
+        // 2. Trích xuất từ HTTP-Only Cookie access_token nếu mang JWT hợp lệ
+        (req: Request) => {
+          const cookieToken = req?.cookies?.['access_token'];
+          return isLikelyJwt(cookieToken) ? cookieToken : null;
+        },
       ]),
       ignoreExpiration: false,
       passReqToCallback: true,
