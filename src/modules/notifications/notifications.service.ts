@@ -51,6 +51,17 @@ interface NotificationJwtPayload {
 @Injectable()
 export class NotificationsService {
   private readonly stream$ = new Subject<NotificationStreamEvent>();
+  private readonly mockNotifications: Array<{
+    id: string;
+    user_id: string;
+    type: string;
+    category: string;
+    title: string;
+    message: string;
+    link: string | null;
+    is_read: boolean;
+    created_at: Date;
+  }> = [];
 
   constructor(
     private readonly prisma: PrismaService,
@@ -132,22 +143,126 @@ export class NotificationsService {
     };
   }
 
-  async listForUser(userId: string, limit = 40) {
+  async listForUser(userId: string, limit = 40, role?: string) {
     const safeLimit = Math.min(200, Math.max(1, Number(limit) || 40));
-    const rows = await this.prisma.notification.findMany({
-      where: {
-        OR: [{ user_id: userId }, { user_id: 'ALL' }],
-      },
-      orderBy: { created_at: 'desc' },
-      take: safeLimit,
-    });
+    const isAdmin =
+      String(role || '').toUpperCase() === 'SUPER_ADMIN' ||
+      String(role || '').toUpperCase() === 'ADMIN' ||
+      String(userId || '').includes('admin');
 
-    const unreadCount = rows.filter((r) => !r.is_read).length;
-    return {
-      items: rows.map((r) => this.formatNotification(r)),
-      unreadCount,
-      total: rows.length,
+    const matchingMock = this.mockNotifications.filter(
+      (n) =>
+        n.user_id === userId ||
+        n.user_id === 'ALL' ||
+        (isAdmin && (n.user_id === 'SUPER_ADMIN' || n.user_id === 'seed-admin-01')),
+    );
+
+    try {
+      const rows = await this.prisma.notification.findMany({
+        where: {
+          OR: [{ user_id: userId }, { user_id: 'ALL' }],
+        },
+        orderBy: { created_at: 'desc' },
+        take: safeLimit,
+      });
+
+      const dbIds = new Set(rows.map((r) => r.id));
+      const merged = [
+        ...matchingMock.filter((m) => !dbIds.has(m.id)),
+        ...rows,
+      ]
+        .sort(
+          (a, b) =>
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+        )
+        .slice(0, safeLimit);
+
+      const unreadCount = merged.filter((r) => !r.is_read).length;
+      return {
+        items: merged.map((r) => this.formatNotification(r as Notification)),
+        unreadCount,
+        total: merged.length,
+      };
+    } catch {
+      const sortedMock = [...matchingMock]
+        .sort(
+          (a, b) =>
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+        )
+        .slice(0, safeLimit);
+      const unreadCount = sortedMock.filter((r) => !r.is_read).length;
+      return {
+        items: sortedMock.map((r) => this.formatNotification(r as Notification)),
+        unreadCount,
+        total: sortedMock.length,
+      };
+    }
+  }
+
+  /**
+   * Gửi thông báo tới toàn bộ tài khoản Quản trị viên (SUPER_ADMIN) — dùng cho báo cáo vi phạm diễn đàn, cảnh báo hệ thống...
+   */
+  async notifyAdmins(payload: {
+    title: string;
+    message: string;
+    type?: 'success' | 'info' | 'warning' | 'error';
+    category?: string;
+    link?: string;
+  }) {
+    const type = (payload.type || 'warning').toUpperCase();
+    const category = (payload.category || 'COMMUNITY').toUpperCase();
+    const title = payload.title.trim();
+    const message = payload.message.trim();
+    const link = payload.link?.trim() || null;
+
+    try {
+      const admins = await this.prisma.user.findMany({
+        where: { role: 'SUPER_ADMIN', status: true },
+        select: { id: true },
+      });
+
+      if (admins.length > 0) {
+        const createdList: Array<ReturnType<NotificationsService['formatNotification']>> = [];
+        for (const admin of admins) {
+          const created = await this.prisma.notification.create({
+            data: {
+              user_id: admin.id,
+              title,
+              message,
+              type,
+              category,
+              link,
+              is_read: false,
+            },
+          });
+          const formatted = this.formatNotification(created);
+          this.stream$.next({ userId: admin.id, notification: formatted });
+          createdList.push(formatted);
+        }
+        return createdList;
+      }
+    } catch {
+      // Fallback sang in-memory notification store khi DB offline
+    }
+
+    const fallbackItem = {
+      id: `admin-notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      user_id: 'SUPER_ADMIN',
+      type,
+      category,
+      title,
+      message,
+      link,
+      is_read: false,
+      created_at: new Date(),
     };
+    this.mockNotifications.unshift(fallbackItem);
+    if (this.mockNotifications.length > 100) {
+      this.mockNotifications.length = 100;
+    }
+    const formatted = this.formatNotification(fallbackItem as Notification);
+    this.stream$.next({ userId: 'seed-admin-01', notification: formatted });
+    return [formatted];
   }
 
   async createForUser(payload: {
@@ -291,6 +406,12 @@ export class NotificationsService {
     userOrRequester: string | NotificationRequester,
   ) {
     const requester = this.toRequester(userOrRequester);
+    const mockFound = this.mockNotifications.find((n) => n.id === id);
+    if (mockFound) {
+      mockFound.is_read = true;
+      return this.formatNotification(mockFound as Notification);
+    }
+
     const existing = await this.prisma.notification.findUnique({
       where: { id },
     });
@@ -315,15 +436,36 @@ export class NotificationsService {
 
   async markAllAsRead(userOrRequester: string | NotificationRequester) {
     const requester = this.toRequester(userOrRequester);
-    const result = await this.prisma.notification.updateMany({
-      where: {
-        OR: [{ user_id: requester.id }, { user_id: 'ALL' }],
-        is_read: false,
-      },
-      data: { is_read: true },
-    });
+    let mockUpdated = 0;
+    const isAdmin =
+      requester.role === 'SUPER_ADMIN' || requester.id.includes('admin');
+    for (const item of this.mockNotifications) {
+      if (
+        !item.is_read &&
+        (item.user_id === requester.id ||
+          item.user_id === 'ALL' ||
+          (isAdmin &&
+            (item.user_id === 'SUPER_ADMIN' ||
+              item.user_id === 'seed-admin-01')))
+      ) {
+        item.is_read = true;
+        mockUpdated += 1;
+      }
+    }
 
-    return { updatedCount: result.count };
+    try {
+      const result = await this.prisma.notification.updateMany({
+        where: {
+          OR: [{ user_id: requester.id }, { user_id: 'ALL' }],
+          is_read: false,
+        },
+        data: { is_read: true },
+      });
+
+      return { updatedCount: result.count + mockUpdated };
+    } catch {
+      return { updatedCount: mockUpdated };
+    }
   }
 
   async deleteOne(

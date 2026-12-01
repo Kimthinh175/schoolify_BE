@@ -18,6 +18,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   CommentSortOption,
   GetPostCommentsQueryDto,
@@ -59,7 +60,42 @@ export class ForumService {
     private readonly prisma: PrismaService,
     @Optional() private readonly achievementsService?: AchievementsService,
     @Optional() private readonly moderationService?: ForumModerationService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  private getReportReasonLabelVi(reason?: string): string {
+    const map: Record<string, string> = {
+      SPAM: 'Spam / Quảng cáo',
+      OFFENSIVE_LANGUAGE: 'Ngôn từ thiếu chuẩn mực',
+      MISINFORMATION: 'Sai kiến thức nghiêm trọng',
+      HARASSMENT: 'Quấy rối / Công kích cá nhân',
+      OTHER: 'Lý do khác',
+    };
+    return map[String(reason || '').toUpperCase()] || 'Vi phạm cộng đồng';
+  }
+
+  private async emitAdminReportNotification(params: {
+    reporterName: string;
+    targetType: ForumTargetType;
+    targetTitle: string;
+    reason?: string;
+  }) {
+    const targetKind =
+      params.targetType === ForumTargetType.POST ? 'bài viết' : 'bình luận';
+    const shortTitle =
+      params.targetTitle.length > 70
+        ? `${params.targetTitle.slice(0, 70)}...`
+        : params.targetTitle;
+    const reasonLabel = this.getReportReasonLabelVi(params.reason);
+
+    await this.notificationsService?.notifyAdmins({
+      type: 'warning',
+      category: 'COMMUNITY',
+      title: 'Báo cáo vi phạm mới trên Diễn đàn',
+      message: `${params.reporterName} vừa báo cáo ${targetKind} "${shortTitle}" (Lý do: ${reasonLabel}).`,
+      link: '/admin/forum?tab=REPORTS',
+    });
+  }
 
   /**
    * Lấy danh sách lời giải & thảo luận phân cấp cha-con (2 cấp) của một bài viết.
@@ -1238,6 +1274,20 @@ export class ForumService {
         },
       });
 
+      void this.emitAdminReportNotification({
+        reporterName:
+          report.reporter?.fullname ||
+          dto.reporterName ||
+          'Học sinh Schoolify',
+        targetType: dto.targetType,
+        targetTitle:
+          report.post?.title ||
+          report.comment?.content ||
+          dto.targetTitle ||
+          `Nội dung #${dto.targetId}`,
+        reason: dto.reason,
+      });
+
       return {
         report,
         message:
@@ -1520,6 +1570,12 @@ export class ForumService {
 
     this.mockReportsStore.set(reportId, mockReport);
     this.moderationService?.addFallbackReport(mockReport);
+    void this.emitAdminReportNotification({
+      reporterName,
+      targetType: dto.targetType,
+      targetTitle,
+      reason: dto.reason,
+    });
 
     return {
       report: mockReport,
