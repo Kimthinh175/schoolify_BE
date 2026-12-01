@@ -670,26 +670,33 @@ export class ExamsService implements OnModuleInit {
     const isValidFormat =
       typeof preferredToken === 'string' && /^att_[a-f0-9]{32}$/i.test(preferredToken.trim());
 
-    if (isValidFormat) {
-      const candidate = preferredToken!.trim().toLowerCase();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: candidate },
-        select: { id: true },
-      });
-      if (!exists) {
-        return candidate;
+    try {
+      if (isValidFormat) {
+        const candidate = preferredToken!.trim().toLowerCase();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: candidate },
+          select: { id: true },
+        });
+        if (!exists) {
+          return candidate;
+        }
       }
-    }
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const token = generateSecureAttemptToken();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: token },
-        select: { id: true },
-      });
-      if (!exists) {
-        return token;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const token = generateSecureAttemptToken();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: token },
+          select: { id: true },
+        });
+        if (!exists) {
+          return token;
+        }
       }
+    } catch {
+      if (isValidFormat) {
+        return preferredToken!.trim().toLowerCase();
+      }
+      return generateSecureAttemptToken();
     }
 
     return generateSecureAttemptToken();
@@ -2382,15 +2389,25 @@ export class ExamsService implements OnModuleInit {
       diagnosticUpdate,
     };
 
-    // Khách chưa đăng nhập (Guest Trial): Trả kết quả chấm điểm từ PostgreSQL mà TUYỆT ĐỐI KHÔNG tạo user/submission rác trong DB
+    // Khách chưa đăng nhập (Guest Trial) HOẶC user thật khi PostgreSQL đang offline
     if (isVirtualGuest) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      let unlockedAchievements: any[] = [];
+      if (isRealOfflineUser) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
       return {
         attemptToken,
-        submissionId: `guest-trial-${Date.now()}`,
-        isGuestTrial: true,
+        submissionId: isRealOfflineUser
+          ? `offline-sub-${Date.now()}`
+          : `guest-trial-${Date.now()}`,
+        isGuestTrial: !isRealOfflineUser,
         examId: resolvedExamId,
         examTitle: resolvedTitle,
-        userId: null,
+        userId: isRealOfflineUser ? effectiveUserId : null,
         score,
         maxScore: 10.0,
         correctCount,
@@ -2403,6 +2420,7 @@ export class ExamsService implements OnModuleInit {
         knowledgeUpdate,
         chapterProgressUpdate,
         diagnosticUpdate,
+        unlockedAchievements,
       };
     }
 
@@ -4037,6 +4055,58 @@ export class ExamsService implements OnModuleInit {
     }
 
     if ((profile as any).isVirtual) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      if (isRealOfflineUser) {
+        let unlockedAchievements: any[] = [];
+        if (options?.evaluateAchievements) {
+          const evalRes = await this.achievementsService
+            ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+            .catch(() => null);
+          unlockedAchievements = evalRes?.newlyUnlocked || [];
+        }
+        const offlineBonus =
+          this.achievementsService?.getOfflineRewardBonus(effectiveUserId!) || {
+            lightning: 0,
+            diamonds: 0,
+            logs: [],
+          };
+        const scoreFreeDelta =
+          score >= 10 ? 2 : score >= 8.5 ? 1 : score < 5 ? -1 : 0;
+        const rewardXinPoints = score >= 8.5 ? levelInfo.rewardPoints : 0;
+        const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+        const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+        const message =
+          score >= 10
+            ? `Xuất sắc đạt 10/10! Bạn được thưởng +2 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
+            : score >= 8.5
+              ? `Chúc mừng bạn đạt ${score}/10! Nhận +1 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
+              : score < 5
+                ? `Bài thi đạt ${score}/10. Hãy ôn lại các câu sai để cải thiện điểm nhé!`
+                : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+        return {
+          logId: dto.submissionId || null,
+          submissionId: dto.submissionId || null,
+          isGuestTrial: false,
+          examLevel: levelInfo.code,
+          examLevelLabel: levelInfo.label,
+          score,
+          tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+          tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+          pointsBefore: 9 + offlineBonus.lightning,
+          entryCostDeducted: 0,
+          scorePointDelta: scoreFreeDelta,
+          rewardXinPoints,
+          netPointDelta: scoreFreeDelta,
+          currentPoints,
+          diamonds: currentDiamonds,
+          currentXinPoints: currentDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(currentPoints),
+          unlockedAchievements,
+          message,
+        };
+      }
+
       return {
         logId: null,
         submissionId: dto.submissionId || null,
