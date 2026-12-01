@@ -203,11 +203,15 @@ export class AuthService {
 
     this.logger.log(`[OTP Service] Generated OTP for ${cleanPhone}: ${otp}`);
 
+    const isDevOrTest = process.env.NODE_ENV !== 'production';
+
     return {
       success: true,
-      message: 'Mã OTP đã được gửi thành công (hiệu lực 5 phút)',
+      message: isDevOrTest
+        ? `Mã OTP của bạn là ${otp} (hiệu lực 5 phút)`
+        : 'Mã OTP đã được gửi thành công (hiệu lực 5 phút)',
       phone: cleanPhone,
-      ...(process.env.NODE_ENV === 'test' ? { devOtp: otp } : {}),
+      ...(isDevOrTest ? { devOtp: otp } : {}),
     };
   }
 
