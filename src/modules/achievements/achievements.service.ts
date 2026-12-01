@@ -37,11 +37,157 @@ export interface TierConfig {
 
 export interface EvaluateAchievementContext {
   event?:
-    'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
+  | 'LOGIN'
+  | 'FORUM_POST'
+  | 'FORUM_COMMENT'
+  | 'EXAM_SUBMIT'
+  | 'DAILY_CLAIM'
+  | 'TOP1_LEADERBOARD';
   score?: number;
   userName?: string;
   userEmail?: string;
 }
+
+export interface AchievementRuleDefinition {
+  code: string;
+  label: string;
+  descriptionTemplate: string;
+  unit: string;
+  defaultCategory: string;
+  triggerEvent: string;
+  triggerEndpoint: string;
+  isManualOnly?: boolean;
+}
+
+export interface AchievementCategoryDefinition {
+  code: string;
+  label: string;
+  isPrimary?: boolean;
+}
+
+export const ACHIEVEMENT_CATEGORY_CATALOG: AchievementCategoryDefinition[] = [
+  { code: 'TIER', label: '5 Cấp Bậc Danh Hiệu', isPrimary: true },
+  { code: 'LEARNING', label: 'Học Tập & Luyện Đề' },
+  { code: 'EXAM', label: 'Luyện Đề & Khảo Thí' },
+  { code: 'SCORE', label: 'Điểm Số' },
+  { code: 'STREAK', label: 'Chuyên Cần (Streak)' },
+  { code: 'FORUM', label: 'Cộng Đồng Diễn Đàn' },
+  { code: 'LEADERBOARD', label: 'Bảng Xếp Hạng' },
+  { code: 'SPECIAL', label: 'Sự Kiện Đặc Biệt' },
+];
+
+export const ACHIEVEMENT_RULE_CATALOG: AchievementRuleDefinition[] = [
+  {
+    code: 'EXAM_COUNT',
+    label: 'Hoàn thành bài luyện thi (Toán / Tin)',
+    descriptionTemplate:
+      'Hoàn thành {threshold} bài luyện thi Toán hoặc Tin học trên Schoolify.',
+    unit: 'bài luyện thi',
+    defaultCategory: 'LEARNING',
+    triggerEvent: 'EXAM_SUBMIT',
+    triggerEndpoint: 'POST /api/v1/exams/submissions',
+  },
+  {
+    code: 'HIGH_SCORE_8_COUNT',
+    label: 'Đạt điểm ≥ 8 bài luyện thi',
+    descriptionTemplate: 'Đạt từ 8.0 điểm trở lên ở {threshold} bài luyện thi.',
+    unit: 'bài đạt ≥ 8đ',
+    defaultCategory: 'SCORE',
+    triggerEvent: 'EXAM_SUBMIT',
+    triggerEndpoint: 'POST /api/v1/exams/submissions',
+  },
+  {
+    code: 'HIGH_SCORE_COUNT',
+    label: 'Đạt điểm ≥ 8.5 bài luyện thi',
+    descriptionTemplate: 'Đạt từ 8.5 điểm trở lên ở {threshold} bài luyện thi.',
+    unit: 'bài đạt ≥ 8.5đ',
+    defaultCategory: 'SCORE',
+    triggerEvent: 'EXAM_SUBMIT',
+    triggerEndpoint: 'POST /api/v1/exams/submissions',
+  },
+  {
+    code: 'PERFECT_SCORE',
+    label: 'Đạt điểm 10 tuyệt đối',
+    descriptionTemplate:
+      'Chinh phục ít nhất {threshold} bài luyện thi đạt điểm 10/10 tuyệt đối.',
+    unit: 'bài 10/10',
+    defaultCategory: 'SCORE',
+    triggerEvent: 'EXAM_SUBMIT',
+    triggerEndpoint: 'POST /api/v1/exams/submissions',
+  },
+  {
+    code: 'FORUM_POST_COUNT',
+    label: 'Đăng bài viết trên Diễn đàn',
+    descriptionTemplate:
+      'Đăng {threshold} bài viết / câu hỏi học thuật trên Diễn đàn.',
+    unit: 'bài viết',
+    defaultCategory: 'FORUM',
+    triggerEvent: 'FORUM_POST',
+    triggerEndpoint: 'POST /api/v1/forum/posts',
+  },
+  {
+    code: 'FORUM_COMMENT_COUNT',
+    label: 'Bình luận / trả lời trên Diễn đàn',
+    descriptionTemplate:
+      'Đóng góp {threshold} lời giải hoặc bình luận học thuật trên Diễn đàn.',
+    unit: 'bình luận',
+    defaultCategory: 'FORUM',
+    triggerEvent: 'FORUM_COMMENT',
+    triggerEndpoint: 'POST /api/v1/forum/posts/:id/comments',
+  },
+  {
+    code: 'DAILY_CLAIM',
+    label: 'Điểm danh nhận Tia Sáng',
+    descriptionTemplate: 'Điểm danh nhận Tia Sáng mỗi ngày đủ {threshold} lần.',
+    unit: 'lần điểm danh',
+    defaultCategory: 'STREAK',
+    triggerEvent: 'DAILY_CLAIM',
+    triggerEndpoint: 'POST /api/v1/exams/points/daily-claim',
+  },
+  {
+    code: 'STREAK_DAYS',
+    label: 'Học liên tục N ngày',
+    descriptionTemplate:
+      'Duy trì chuỗi học tập liên tục {threshold} ngày trên Schoolify.',
+    unit: 'ngày liên tục',
+    defaultCategory: 'STREAK',
+    triggerEvent: 'DAILY_CLAIM',
+    triggerEndpoint: 'POST /api/v1/exams/points/daily-claim',
+  },
+  {
+    code: 'LOGIN_COUNT',
+    label: 'Đăng nhập hệ thống',
+    descriptionTemplate: 'Đăng nhập vào hệ thống Schoolify {threshold} lần.',
+    unit: 'lần đăng nhập',
+    defaultCategory: 'SPECIAL',
+    triggerEvent: 'LOGIN',
+    triggerEndpoint: 'POST /auth/verify-otp | /auth/google | /auth/login',
+  },
+  {
+    code: 'TOP1_LEADERBOARD',
+    label: 'Đạt Top 1 Bảng Xếp Hạng',
+    descriptionTemplate: 'Đạt vị trí Top 1 trên Bảng Xếp Hạng Schoolify.',
+    unit: 'lần Top 1',
+    defaultCategory: 'LEADERBOARD',
+    triggerEvent: 'TOP1_LEADERBOARD',
+    triggerEndpoint: 'POST /api/v1/achievements/evaluate',
+  },
+  {
+    code: 'CUSTOM',
+    label: 'Tự động nhận diện theo mô tả / Trao tay',
+    descriptionTemplate:
+      'Hoàn thành điều kiện tùy chỉnh (tự nhận diện theo mô tả hoặc Admin trao tặng).',
+    unit: 'lần',
+    defaultCategory: 'SPECIAL',
+    triggerEvent: 'MANUAL_OR_INFERRED',
+    triggerEndpoint: 'POST /api/v1/achievements/admin/award',
+    isManualOnly: true,
+  },
+];
+
+const RULE_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  ACHIEVEMENT_RULE_CATALOG.map((r) => [r.code, r.label]),
+);
 
 export interface AchievementRecord {
   id: string;
@@ -85,6 +231,7 @@ export interface MockUserAchievementRecord {
 
 export interface ComputedMetrics {
   hasLoggedIn: boolean;
+  loginCount?: number;
   forumPostsCount: number;
   forumCommentCount: number;
   solutionsCount: number;
@@ -252,106 +399,106 @@ const DEFAULT_ACHIEVEMENT_CATALOG: Array<{
   reward_type: AchievementRewardType;
   reward_value: number;
 }> = [
-  ...Object.values(FIVE_TIERS_CONFIG).map((t) => ({
-    code: t.code,
-    title: t.title,
-    description: t.description,
-    icon: t.icon,
-    category: t.category,
-    rule_type: t.rule_type,
-    threshold: t.threshold,
-    reward_type: t.reward_type,
-    reward_value: t.reward_value,
-  })),
-  {
-    code: 'FIRST_EXAM',
-    title: 'Bước Chân Đầu Tiên',
-    description: 'Hoàn thành bài luyện thi K-12 đầu tiên trên hệ thống.',
-    icon: '🚀',
-    category: 'EXAM',
-    rule_type: 'EXAM_COUNT',
-    threshold: 1,
-    reward_type: 'GEM',
-    reward_value: 5,
-  },
-  {
-    code: 'EXAM_VETERAN_10',
-    title: 'Chiến Binh Luyện Đề',
-    description: 'Hoàn thành 10 bài luyện thi bất kỳ.',
-    icon: '⚔️',
-    category: 'EXAM',
-    rule_type: 'EXAM_COUNT',
-    threshold: 10,
-    reward_type: 'GEM',
-    reward_value: 20,
-  },
-  {
-    code: 'EXAM_MASTER_50',
-    title: 'Bậc Thầy Khảo Thí',
-    description: 'Hoàn thành 50 bài luyện thi trên Schoolify.',
-    icon: '👑',
-    category: 'EXAM',
-    rule_type: 'EXAM_COUNT',
-    threshold: 50,
-    reward_type: 'GEM',
-    reward_value: 60,
-  },
-  {
-    code: 'HIGH_SCORER_5',
-    title: 'Phong Độ Vững Vàng',
-    description: 'Đạt từ 8.5 điểm trở lên ở 5 bài thi.',
-    icon: '🌟',
-    category: 'SCORE',
-    rule_type: 'HIGH_SCORE_COUNT',
-    threshold: 5,
-    reward_type: 'GEM',
-    reward_value: 25,
-  },
-  {
-    code: 'PERFECT_TEN',
-    title: 'Điểm 10 Tuyệt Đối',
-    description: 'Chinh phục ít nhất 1 bài thi đạt 10/10 điểm.',
-    icon: '💯',
-    category: 'SCORE',
-    rule_type: 'PERFECT_SCORE',
-    threshold: 1,
-    reward_type: 'GEM',
-    reward_value: 30,
-  },
-  {
-    code: 'DAILY_STREAK_7',
-    title: 'Chuyên Cần 7 Ngày',
-    description: 'Điểm danh nhận Tia Sáng đủ 7 lần.',
-    icon: '🔥',
-    category: 'STREAK',
-    rule_type: 'DAILY_CLAIM',
-    threshold: 7,
-    reward_type: 'GEM',
-    reward_value: 15,
-  },
-  {
-    code: 'FORUM_HELPER_5',
-    title: 'Người Bạn Đồng Hành',
-    description: 'Đóng góp 5 lời giải hoặc bình luận học thuật trên Diễn đàn.',
-    icon: '💬',
-    category: 'FORUM',
-    rule_type: 'FORUM_COMMENT_COUNT',
-    threshold: 5,
-    reward_type: 'GEM',
-    reward_value: 15,
-  },
-  {
-    code: 'FORUM_MENTOR_20',
-    title: 'Cố Vấn Cộng Đồng',
-    description: 'Đóng góp 20 lời giải hoặc bình luận học thuật trên Diễn đàn.',
-    icon: '🎓',
-    category: 'FORUM',
-    rule_type: 'FORUM_COMMENT_COUNT',
-    threshold: 20,
-    reward_type: 'GEM',
-    reward_value: 40,
-  },
-];
+    ...Object.values(FIVE_TIERS_CONFIG).map((t) => ({
+      code: t.code,
+      title: t.title,
+      description: t.description,
+      icon: t.icon,
+      category: t.category,
+      rule_type: t.rule_type,
+      threshold: t.threshold,
+      reward_type: t.reward_type,
+      reward_value: t.reward_value,
+    })),
+    {
+      code: 'FIRST_EXAM',
+      title: 'Bước Chân Đầu Tiên',
+      description: 'Hoàn thành bài luyện thi K-12 đầu tiên trên hệ thống.',
+      icon: '🚀',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 1,
+      reward_type: 'GEM',
+      reward_value: 5,
+    },
+    {
+      code: 'EXAM_VETERAN_10',
+      title: 'Chiến Binh Luyện Đề',
+      description: 'Hoàn thành 10 bài luyện thi bất kỳ.',
+      icon: '⚔️',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 10,
+      reward_type: 'GEM',
+      reward_value: 20,
+    },
+    {
+      code: 'EXAM_MASTER_50',
+      title: 'Bậc Thầy Khảo Thí',
+      description: 'Hoàn thành 50 bài luyện thi trên Schoolify.',
+      icon: '👑',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 50,
+      reward_type: 'GEM',
+      reward_value: 60,
+    },
+    {
+      code: 'HIGH_SCORER_5',
+      title: 'Phong Độ Vững Vàng',
+      description: 'Đạt từ 8.5 điểm trở lên ở 5 bài thi.',
+      icon: '🌟',
+      category: 'SCORE',
+      rule_type: 'HIGH_SCORE_COUNT',
+      threshold: 5,
+      reward_type: 'GEM',
+      reward_value: 25,
+    },
+    {
+      code: 'PERFECT_TEN',
+      title: 'Điểm 10 Tuyệt Đối',
+      description: 'Chinh phục ít nhất 1 bài thi đạt 10/10 điểm.',
+      icon: '💯',
+      category: 'SCORE',
+      rule_type: 'PERFECT_SCORE',
+      threshold: 1,
+      reward_type: 'GEM',
+      reward_value: 30,
+    },
+    {
+      code: 'DAILY_STREAK_7',
+      title: 'Chuyên Cần 7 Ngày',
+      description: 'Điểm danh nhận Tia Sáng đủ 7 lần.',
+      icon: '🔥',
+      category: 'STREAK',
+      rule_type: 'DAILY_CLAIM',
+      threshold: 7,
+      reward_type: 'GEM',
+      reward_value: 15,
+    },
+    {
+      code: 'FORUM_HELPER_5',
+      title: 'Người Bạn Đồng Hành',
+      description: 'Đóng góp 5 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      icon: '💬',
+      category: 'FORUM',
+      rule_type: 'FORUM_COMMENT_COUNT',
+      threshold: 5,
+      reward_type: 'GEM',
+      reward_value: 15,
+    },
+    {
+      code: 'FORUM_MENTOR_20',
+      title: 'Cố Vấn Cộng Đồng',
+      description: 'Đóng góp 20 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      icon: '🎓',
+      category: 'FORUM',
+      rule_type: 'FORUM_COMMENT_COUNT',
+      threshold: 20,
+      reward_type: 'GEM',
+      reward_value: 40,
+    },
+  ];
 
 interface ParsedRewardConfig {
   rewardType: AchievementRewardType;
@@ -511,11 +658,10 @@ function resolveEffectiveRuleType(
   ) {
     return 'FORUM_COMMENT_COUNT';
   }
-  if (
-    desc.includes('liên tục') ||
-    desc.includes('chuỗi') ||
-    desc.includes('điểm danh')
-  ) {
+  if (desc.includes('điểm danh')) {
+    return 'DAILY_CLAIM';
+  }
+  if (desc.includes('liên tục') || desc.includes('chuỗi')) {
     return 'STREAK_DAYS';
   }
   if (desc.includes('đăng nhập')) {
@@ -536,10 +682,22 @@ function resolveEffectiveRuleType(
   }
   if (cat === 'FORUM') return 'FORUM_POST_COUNT';
   if (cat === 'SCORE') return 'HIGH_SCORE_8_COUNT';
-  if (cat === 'STREAK') return 'STREAK_DAYS';
+  if (cat === 'STREAK') return 'DAILY_CLAIM';
   if (cat === 'LEADERBOARD') return 'TOP1_LEADERBOARD';
 
   return rule || 'CUSTOM';
+}
+
+function getRuleLabel(
+  ruleType?: string | null,
+  category?: string | null,
+  description?: string | null,
+): string {
+  const effective = resolveEffectiveRuleType(ruleType, category, description);
+  if (FIVE_TIERS_CONFIG[effective]) {
+    return 'Hoàn thành đủ 3/3 điều kiện cấp bậc';
+  }
+  return RULE_LABEL_MAP[effective] || 'Điều kiện tùy chỉnh';
 }
 
 function getMetricNumber(
@@ -563,13 +721,14 @@ function getMetricNumber(
     case 'FORUM_COMMENT_COUNT':
       return metrics.forumCommentCount || metrics.FORUM_COMMENT_COUNT || 0;
     case 'DAILY_CLAIM':
+      return metrics.dailyClaimCount || metrics.DAILY_CLAIM || 0;
     case 'STREAK_DAYS':
       return Math.max(
         metrics.streakDays || 0,
         metrics.dailyClaimCount || metrics.DAILY_CLAIM || 0,
       );
     case 'LOGIN_COUNT':
-      return metrics.hasLoggedIn ? 1 : 0;
+      return metrics.loginCount ?? (metrics.hasLoggedIn ? 1 : 0);
     case 'TOP1_LEADERBOARD':
       return metrics.isTop1Leaderboard ? 1 : 0;
     default: {
@@ -656,6 +815,7 @@ export class AchievementsService {
     string,
     {
       hasLoggedIn: boolean;
+      loginCount: number;
       forumPostsCount: number;
       forumCommentCount: number;
       solutionsCount: number;
@@ -691,6 +851,8 @@ export class AchievementsService {
     }
   >();
 
+  private customBadgeTitles = new Map<string, string>();
+
   private readonly offlineStorePath = path.join(
     process.cwd(),
     'data',
@@ -704,6 +866,31 @@ export class AchievementsService {
     private readonly notificationsService: NotificationsService,
   ) {
     this.loadOfflineStoreFromDisk();
+  }
+
+  getRuleCatalog() {
+    return {
+      rules: ACHIEVEMENT_RULE_CATALOG,
+      categories: ACHIEVEMENT_CATEGORY_CATALOG,
+      rewardTypes: [
+        { code: 'LIGHTNING', label: 'Tia Sáng (Sét ⚡)' },
+        { code: 'GEM', label: 'Ngọc Tri Thức (💎)' },
+        { code: 'BOTH', label: 'Kết hợp Sét ⚡ & Ngọc 💎' },
+      ],
+    };
+  }
+
+  private resolveBadgeTitle(
+    code: string,
+    explicit?: string | null,
+  ): string | null {
+    const trimmed = typeof explicit === 'string' ? explicit.trim() : '';
+    if (trimmed) return trimmed;
+    const fromCustomMap = this.customBadgeTitles.get(code);
+    if (fromCustomMap) return fromCustomMap;
+    const fromMock = this.mockAchievements.get(code)?.badge_title;
+    if (fromMock) return fromMock;
+    return FIVE_TIERS_CONFIG[code]?.badge_title || null;
   }
 
   private loadOfflineStoreFromDisk() {
@@ -720,6 +907,45 @@ export class AchievementsService {
             unlocked_at?: string;
           }
         >;
+        userMetrics?: Record<
+          string,
+          {
+            hasLoggedIn?: boolean;
+            loginCount?: number;
+            forumPostsCount?: number;
+            forumCommentCount?: number;
+            solutionsCount?: number;
+            highScore8Count?: number;
+            highScoreCount?: number;
+            perfectScoreCount?: number;
+            dailyClaimCount?: number;
+            streakDays?: number;
+            isTop1Leaderboard?: boolean;
+            userName?: string;
+            userEmail?: string;
+          }
+        >;
+        rewardLedgers?: Record<
+          string,
+          {
+            lightning?: number;
+            diamonds?: number;
+            highestTitle?: string | null;
+            logs?: Array<{
+              id: string;
+              actionType: string;
+              examLevel: string | null;
+              examTitle: string | null;
+              examScore: number | null;
+              pointsBefore: number;
+              pointsDelta: number;
+              pointsAfter: number;
+              note: string;
+              createdAt: string;
+            }>;
+          }
+        >;
+        customBadgeTitles?: Record<string, string>;
       };
       if (Array.isArray(parsed.achievements)) {
         this.mockAchievements = new Map(
@@ -733,13 +959,82 @@ export class AchievementsService {
             },
           ]),
         );
+        for (const item of parsed.achievements) {
+          if (item.badge_title && item.badge_title.trim()) {
+            this.customBadgeTitles.set(item.code, item.badge_title.trim());
+          }
+        }
         this.loadedFromDisk = true;
+      }
+      if (
+        parsed.customBadgeTitles &&
+        typeof parsed.customBadgeTitles === 'object'
+      ) {
+        for (const [code, title] of Object.entries(parsed.customBadgeTitles)) {
+          if (typeof title === 'string' && title.trim()) {
+            this.customBadgeTitles.set(code, title.trim());
+          }
+        }
       }
       if (Array.isArray(parsed.userAchievements)) {
         this.mockUserAchievements = parsed.userAchievements.map((ua) => ({
           ...ua,
           unlocked_at: ua.unlocked_at ? new Date(ua.unlocked_at) : new Date(),
         }));
+      }
+      if (parsed.userMetrics && typeof parsed.userMetrics === 'object') {
+        for (const [uid, m] of Object.entries(parsed.userMetrics)) {
+          this.offlineUserMetrics.set(uid, {
+            hasLoggedIn: m.hasLoggedIn ?? true,
+            loginCount: m.loginCount ?? (m.hasLoggedIn ? 1 : 0),
+            forumPostsCount: m.forumPostsCount ?? 0,
+            forumCommentCount: m.forumCommentCount ?? 0,
+            solutionsCount: m.solutionsCount ?? 0,
+            highScore8Count: m.highScore8Count ?? 0,
+            highScoreCount: m.highScoreCount ?? 0,
+            perfectScoreCount: m.perfectScoreCount ?? 0,
+            dailyClaimCount: m.dailyClaimCount ?? 0,
+            streakDays: m.streakDays ?? 1,
+            isTop1Leaderboard: Boolean(m.isTop1Leaderboard),
+            userName: m.userName,
+            userEmail: m.userEmail,
+          });
+        }
+      }
+      if (parsed.rewardLedgers && typeof parsed.rewardLedgers === 'object') {
+        for (const [uid, l] of Object.entries(parsed.rewardLedgers)) {
+          this.offlineRewardLedger.set(uid, {
+            lightning: Number(l.lightning) || 0,
+            diamonds: Number(l.diamonds) || 0,
+            highestTitle: l.highestTitle ?? null,
+            logs: Array.isArray(l.logs) ? l.logs : [],
+          });
+        }
+      }
+      // Reconstruct reward ledgers for users who unlocked achievements before ledger persistence existed
+      for (const ua of this.mockUserAchievements) {
+        if (!ua.user_id || this.offlineRewardLedger.has(ua.user_id)) continue;
+        const storedAch = this.mockAchievements.get(ua.achievement?.code || '');
+        const parsedReward = parseRewardConfig(
+          storedAch?.reward_type || ua.achievement?.reward_type,
+          storedAch?.reward_value ?? ua.achievement?.reward_value ?? 0,
+        );
+        const existing = this.offlineRewardLedger.get(ua.user_id) || {
+          lightning: 0,
+          diamonds: 0,
+          highestTitle: null,
+          logs: [],
+        };
+        existing.lightning += parsedReward.rewardLightning;
+        existing.diamonds += parsedReward.rewardGem;
+        const resolvedTitle = this.resolveBadgeTitle(
+          ua.achievement?.code || '',
+          storedAch?.badge_title,
+        );
+        if (resolvedTitle && !existing.highestTitle) {
+          existing.highestTitle = resolvedTitle;
+        }
+        this.offlineRewardLedger.set(ua.user_id, existing);
       }
     } catch (err: unknown) {
       this.logger.warn(
@@ -768,6 +1063,9 @@ export class AchievementsService {
               ? ua.unlocked_at.toISOString()
               : new Date(ua.unlocked_at).toISOString(),
         })),
+        userMetrics: Object.fromEntries(this.offlineUserMetrics.entries()),
+        rewardLedgers: Object.fromEntries(this.offlineRewardLedger.entries()),
+        customBadgeTitles: Object.fromEntries(this.customBadgeTitles.entries()),
       };
       fs.writeFileSync(
         this.offlineStorePath,
@@ -804,6 +1102,7 @@ export class AchievementsService {
     if (!m) {
       m = {
         hasLoggedIn: true,
+        loginCount: 1,
         forumPostsCount: 0,
         forumCommentCount: 0,
         solutionsCount: 0,
@@ -834,6 +1133,7 @@ export class AchievementsService {
     switch (context.event) {
       case 'LOGIN':
         m.hasLoggedIn = true;
+        m.loginCount = Math.max(1, (m.loginCount || 0) + 1);
         if (m.streakDays < 1) m.streakDays = 1;
         break;
       case 'FORUM_POST':
@@ -854,7 +1154,11 @@ export class AchievementsService {
         m.dailyClaimCount += 1;
         m.streakDays = Math.max(m.streakDays, m.dailyClaimCount);
         break;
+      case 'TOP1_LEADERBOARD':
+        m.isTop1Leaderboard = true;
+        break;
     }
+    this.persistOfflineStoreToDisk();
     return m;
   }
 
@@ -865,15 +1169,15 @@ export class AchievementsService {
           where: { code: item.code },
           update: forceReset
             ? {
-                title: item.title,
-                description: item.description,
-                icon: item.icon,
-                category: item.category,
-                rule_type: item.rule_type,
-                threshold: item.threshold,
-                reward_type: item.reward_type,
-                reward_value: item.reward_value,
-              }
+              title: item.title,
+              description: item.description,
+              icon: item.icon,
+              category: item.category,
+              rule_type: item.rule_type,
+              threshold: item.threshold,
+              reward_type: item.reward_type,
+              reward_value: item.reward_value,
+            }
             : {},
           create: {
             code: item.code,
@@ -965,54 +1269,54 @@ export class AchievementsService {
       }),
       studentProfileId
         ? this.prisma.examSubmission.count({
-            where: { student_id: studentProfileId },
-          })
+          where: { student_id: studentProfileId },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.studentChapterProgress.count({
-            where: { student_id: studentProfileId },
-          })
+          where: { student_id: studentProfileId },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examSubmission.count({
-            where: { student_id: studentProfileId, score: { gte: 8.5 } },
-          })
+          where: { student_id: studentProfileId, score: { gte: 8.5 } },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examSubmission.count({
-            where: { student_id: studentProfileId, score: { gte: 8.0 } },
-          })
+          where: { student_id: studentProfileId, score: { gte: 8.0 } },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examSubmission.count({
-            where: { student_id: studentProfileId, score: { gte: 10 } },
-          })
+          where: { student_id: studentProfileId, score: { gte: 10 } },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examPointLog.count({
-            where: {
-              student_id: studentProfileId,
-              action_type: { in: ['DAILY_CHECKIN', 'DAILY_GRANT'] },
-            },
-          })
+          where: {
+            student_id: studentProfileId,
+            action_type: { in: ['DAILY_CHECKIN', 'DAILY_GRANT'] },
+          },
+        })
         : Promise.resolve(0),
       studentProfileId
         ? this.prisma.examSubmission.findMany({
-            where: { student_id: studentProfileId },
-            select: { submitted_at: true, started_at: true },
-          })
+          where: { student_id: studentProfileId },
+          select: { submitted_at: true, started_at: true },
+        })
         : Promise.resolve([]),
       studentProfileId
         ? this.prisma.examPointLog.findMany({
-            where: { student_id: studentProfileId },
-            select: { created_at: true },
-          })
+          where: { student_id: studentProfileId },
+          select: { created_at: true },
+        })
         : Promise.resolve([]),
       studentProfileId
         ? this.prisma.studentProfile.findFirst({
-            orderBy: { points: 'desc' },
-            select: { id: true, points: true, user_id: true },
-          })
+          orderBy: { points: 'desc' },
+          select: { id: true, points: true, user_id: true },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -1335,7 +1639,7 @@ export class AchievementsService {
             : `Bạn đã đạt "${ach.description}" và nhận ${rewardLabel}!`,
           link: '/student/achievements',
         })
-        .catch(() => {});
+        .catch(() => { });
 
       newlyUnlocked.push({
         ...ach,
@@ -1449,8 +1753,11 @@ export class AchievementsService {
           });
 
           unlockedSet.add(ach.id);
-          if (tierConfig?.badge_title) {
-            highestTitleToEquip = tierConfig.badge_title;
+          const resolvedBadgeTitle = this.resolveBadgeTitle(ach.code);
+          if (resolvedBadgeTitle) {
+            if (tierConfig?.badge_title || !highestTitleToEquip) {
+              highestTitleToEquip = resolvedBadgeTitle;
+            }
           }
 
           const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
@@ -1460,12 +1767,12 @@ export class AchievementsService {
               type: 'success',
               category: 'REWARD',
               title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
-              message: tierConfig
-                ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${tierConfig.badge_title}".`
+              message: resolvedBadgeTitle
+                ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${resolvedBadgeTitle}".`
                 : `Bạn đã đạt "${ach.description}" và nhận ${rewardLabel}!`,
               link: '/student/achievements',
             })
-            .catch(() => {});
+            .catch(() => { });
 
           newlyUnlocked.push({
             ...ach,
@@ -1474,7 +1781,7 @@ export class AchievementsService {
             rewardAmount: rewardValue,
             rewardLightning,
             rewardGem,
-            badgeTitle: tierConfig?.badge_title || null,
+            badgeTitle: resolvedBadgeTitle,
             unlockedAt: created.unlocked_at,
           });
         } catch (txErr: unknown) {
@@ -1492,7 +1799,7 @@ export class AchievementsService {
             where: { id: metrics.studentProfileId },
             data: { equipped_frame: highestTitleToEquip },
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       return { newlyUnlocked };
@@ -1554,45 +1861,64 @@ export class AchievementsService {
           }> = [];
           let progressPct = 0;
           let completedTasksCount = 0;
+          let currentProgress = 0;
+          const effectiveThreshold =
+            ach.threshold || tierDef?.tasks.length || 1;
+          const effectiveRuleType = resolveEffectiveRuleType(
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
+          const ruleLabel = getRuleLabel(
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
 
           if (tierDef) {
             tasks = metrics
               ? this.computeTierTasks(ach.code, metrics)
               : tierDef.tasks.map((t) => ({
-                  ...t,
-                  current: 0,
-                  completed: false,
-                }));
+                ...t,
+                current: 0,
+                completed: false,
+              }));
             completedTasksCount = tasks.filter((t) => t.completed).length;
+            currentProgress = isUnlocked
+              ? tierDef.tasks.length
+              : completedTasksCount;
             progressPct = isUnlocked
               ? 100
               : Math.min(
+                100,
+                Math.round(
+                  (tasks.reduce(
+                    (sum, t) =>
+                      sum + Math.min(1, t.current / Math.max(1, t.target)),
+                    0,
+                  ) /
+                    Math.max(1, tasks.length)) *
                   100,
-                  Math.round(
-                    (tasks.reduce(
-                      (sum, t) =>
-                        sum + Math.min(1, t.current / Math.max(1, t.target)),
-                      0,
-                    ) /
-                      Math.max(1, tasks.length)) *
-                      100,
-                  ),
-                );
+                ),
+              );
           } else {
             const rawVal = metrics
               ? getMetricNumber(
-                  metrics,
-                  ach.rule_type,
-                  ach.category,
-                  ach.description,
-                )
+                metrics,
+                ach.rule_type,
+                ach.category,
+                ach.description,
+              )
               : 0;
+            currentProgress = isUnlocked
+              ? Math.max(rawVal, effectiveThreshold)
+              : rawVal;
             progressPct = isUnlocked
               ? 100
               : Math.min(
-                  100,
-                  Math.round((rawVal / Math.max(1, ach.threshold || 1)) * 100),
-                );
+                100,
+                Math.round((rawVal / Math.max(1, effectiveThreshold)) * 100),
+              );
           }
 
           return {
@@ -1603,8 +1929,11 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: ach.threshold || tierDef?.tasks.length || 1,
-            badgeTitle: tierDef?.badge_title || null,
+            effectiveRuleType,
+            ruleLabel,
+            threshold: effectiveThreshold,
+            currentProgress,
+            badgeTitle: this.resolveBadgeTitle(ach.code),
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -1660,17 +1989,17 @@ export class AchievementsService {
       const userMetrics = userId
         ? this.getOrInitOfflineMetrics(userId)
         : {
-            hasLoggedIn: false,
-            forumPostsCount: 0,
-            forumCommentCount: 0,
-            solutionsCount: 0,
-            highScore8Count: 0,
-            highScoreCount: 0,
-            perfectScoreCount: 0,
-            dailyClaimCount: 0,
-            streakDays: 0,
-            isTop1Leaderboard: false,
-          };
+          hasLoggedIn: false,
+          forumPostsCount: 0,
+          forumCommentCount: 0,
+          solutionsCount: 0,
+          highScore8Count: 0,
+          highScoreCount: 0,
+          perfectScoreCount: 0,
+          dailyClaimCount: 0,
+          streakDays: 0,
+          isTop1Leaderboard: false,
+        };
       const extendedMetrics: ComputedMetrics = {
         ...userMetrics,
         EXAM_COUNT: userMetrics.solutionsCount,
@@ -1712,22 +2041,38 @@ export class AchievementsService {
             ? this.computeTierTasks(ach.code, extendedMetrics)
             : [];
           const completedTasksCount = tasks.filter((t) => t.completed).length;
+          const effectiveThreshold =
+            ach.threshold || tierDef?.tasks.length || 1;
+          const effectiveRuleType = resolveEffectiveRuleType(
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
+          const ruleLabel = getRuleLabel(
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
+          let currentProgress = 0;
           let progressPct = 0;
-          if (isUnlocked) {
-            progressPct = 100;
-          } else if (tierDef && tasks.length > 0) {
-            progressPct = Math.min(
-              100,
-              Math.round(
-                (tasks.reduce(
-                  (sum, t) =>
-                    sum + Math.min(1, t.current / Math.max(1, t.target)),
-                  0,
-                ) /
-                  Math.max(1, tasks.length)) *
+          if (tierDef && tasks.length > 0) {
+            currentProgress = isUnlocked
+              ? tierDef.tasks.length
+              : completedTasksCount;
+            progressPct = isUnlocked
+              ? 100
+              : Math.min(
+                100,
+                Math.round(
+                  (tasks.reduce(
+                    (sum, t) =>
+                      sum + Math.min(1, t.current / Math.max(1, t.target)),
+                    0,
+                  ) /
+                    Math.max(1, tasks.length)) *
                   100,
-              ),
-            );
+                ),
+              );
           } else {
             const rawVal = getMetricNumber(
               extendedMetrics,
@@ -1735,10 +2080,15 @@ export class AchievementsService {
               ach.category,
               ach.description,
             );
-            progressPct = Math.min(
-              100,
-              Math.round((rawVal / Math.max(1, ach.threshold || 1)) * 100),
-            );
+            currentProgress = isUnlocked
+              ? Math.max(rawVal, effectiveThreshold)
+              : rawVal;
+            progressPct = isUnlocked
+              ? 100
+              : Math.min(
+                100,
+                Math.round((rawVal / Math.max(1, effectiveThreshold)) * 100),
+              );
           }
 
           return {
@@ -1749,8 +2099,11 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: ach.threshold || tierDef?.tasks.length || 1,
-            badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
+            effectiveRuleType,
+            ruleLabel,
+            threshold: effectiveThreshold,
+            currentProgress,
+            badgeTitle: this.resolveBadgeTitle(ach.code, ach.badge_title),
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -1825,7 +2178,7 @@ export class AchievementsService {
       rewardValue = Math.max(
         0,
         Number(body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount) ||
-          0,
+        0,
       );
     }
     const isActive =
@@ -1835,8 +2188,16 @@ export class AchievementsService {
           ? Boolean(body.isActive)
           : true;
 
+    const cleanBadgeTitle =
+      typeof body?.badgeTitle === 'string' && body.badgeTitle.trim()
+        ? body.badgeTitle.trim()
+        : null;
+    if (cleanBadgeTitle) {
+      this.customBadgeTitles.set(code, cleanBadgeTitle);
+    }
+
     try {
-      return await this.prisma.achievement.create({
+      const created = await this.prisma.achievement.create({
         data: {
           code,
           title,
@@ -1850,6 +2211,32 @@ export class AchievementsService {
           is_active: isActive,
         },
       });
+      if (cleanBadgeTitle) {
+        this.persistOfflineStoreToDisk();
+      }
+      const parsedReward = parseRewardConfig(
+        created.reward_type,
+        created.reward_value,
+      );
+      return {
+        ...created,
+        badge_title: cleanBadgeTitle,
+        badgeTitle: cleanBadgeTitle,
+        effectiveRuleType: resolveEffectiveRuleType(
+          created.rule_type,
+          created.category,
+          created.description,
+        ),
+        ruleLabel: getRuleLabel(
+          created.rule_type,
+          created.category,
+          created.description,
+        ),
+        rewardType: parsedReward.rewardType,
+        rewardValue: parsedReward.rewardValue,
+        rewardLightning: parsedReward.rewardLightning,
+        rewardGem: parsedReward.rewardGem,
+      };
     } catch (err: unknown) {
       if (err instanceof BadRequestException) throw err;
       if (getPrismaErrorCode(err) === 'P2002') {
@@ -1859,7 +2246,7 @@ export class AchievementsService {
         `[createAchievement] DB offline fallback: ${getErrorMessage(err)}`,
       );
       const created: AchievementRecord = {
-        id: `ach-${Date.now()}`,
+        id: `ach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         code,
         title,
         description,
@@ -1869,13 +2256,34 @@ export class AchievementsService {
         threshold,
         reward_type: rewardType,
         reward_value: rewardValue,
-        badge_title: body?.badgeTitle ? String(body.badgeTitle).trim() : null,
+        badge_title: cleanBadgeTitle,
         is_active: isActive,
         created_at: new Date(),
       };
       this.mockAchievements.set(code, created);
       this.persistOfflineStoreToDisk();
-      return created;
+      const parsedReward = parseRewardConfig(
+        created.reward_type,
+        created.reward_value,
+      );
+      return {
+        ...created,
+        badgeTitle: cleanBadgeTitle,
+        effectiveRuleType: resolveEffectiveRuleType(
+          created.rule_type,
+          created.category,
+          created.description,
+        ),
+        ruleLabel: getRuleLabel(
+          created.rule_type,
+          created.category,
+          created.description,
+        ),
+        rewardType: parsedReward.rewardType,
+        rewardValue: parsedReward.rewardValue,
+        rewardLightning: parsedReward.rewardLightning,
+        rewardGem: parsedReward.rewardGem,
+      };
     }
   }
 
@@ -1982,6 +2390,13 @@ export class AchievementsService {
             is_active:
               rawIsActive !== undefined ? Boolean(rawIsActive) : item.is_active,
           };
+          if (body?.badgeTitle !== undefined) {
+            if (updated.badge_title) {
+              this.customBadgeTitles.set(updated.code, updated.badge_title);
+            } else {
+              this.customBadgeTitles.delete(updated.code);
+            }
+          }
           this.mockAchievements.set(key, updated);
           this.persistOfflineStoreToDisk();
           return updated;
@@ -2001,7 +2416,17 @@ export class AchievementsService {
         existing.reward_value,
       );
 
-      return await this.prisma.achievement.update({
+      if (body?.badgeTitle !== undefined) {
+        const cleanTitle = String(body.badgeTitle || '').trim();
+        if (cleanTitle) {
+          this.customBadgeTitles.set(existing.code, cleanTitle);
+        } else {
+          this.customBadgeTitles.delete(existing.code);
+        }
+        this.persistOfflineStoreToDisk();
+      }
+
+      const updated = await this.prisma.achievement.update({
         where: { id },
         data: {
           title:
@@ -2025,6 +2450,10 @@ export class AchievementsService {
             rawIsActive !== undefined ? Boolean(rawIsActive) : undefined,
         },
       });
+      return {
+        ...updated,
+        badgeTitle: this.resolveBadgeTitle(updated.code),
+      };
     } catch (err: unknown) {
       const offlineResult = applyOfflineUpdate();
       if (offlineResult) return offlineResult;
@@ -2122,13 +2551,23 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
+            effectiveRuleType: resolveEffectiveRuleType(
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            ),
+            ruleLabel: getRuleLabel(
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            ),
             threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
             rewardLightning,
             rewardGem,
-            badgeTitle: tierDef?.badge_title || null,
+            badgeTitle: this.resolveBadgeTitle(ach.code),
             tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
             unlocksCount: ach._count?.user_achievements || 0,
@@ -2191,13 +2630,23 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
+            effectiveRuleType: resolveEffectiveRuleType(
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            ),
+            ruleLabel: getRuleLabel(
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            ),
             threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
             rewardLightning,
             rewardGem,
-            badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
+            badgeTitle: this.resolveBadgeTitle(ach.code, ach.badge_title),
             tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
             unlocksCount,
@@ -2317,7 +2766,7 @@ export class AchievementsService {
           message: `Bạn vừa được trao tặng "${ach.title}" (${rewardLabel})!`,
           link: '/student/achievements',
         })
-        .catch(() => {});
+        .catch(() => { });
 
       return { success: true };
     } catch (err: unknown) {
@@ -2413,7 +2862,7 @@ export class AchievementsService {
           message: `Bạn vừa được trao tặng "${targetAch.title}" (${rewardLabel})!`,
           link: '/student/achievements',
         })
-        .catch(() => {});
+        .catch(() => { });
 
       return { success: true };
     }

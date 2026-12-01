@@ -66,15 +66,15 @@ export class ForumService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
-  private enrichAuthorWithBadge<T extends Record<string, any> | null | undefined>(
-    author: T,
-    badgeMap: Map<string, UserAchievementBadge>,
-  ): T {
+  private enrichAuthorWithBadge<
+    T extends Record<string, any> | null | undefined,
+  >(author: T, badgeMap: Map<string, UserAchievementBadge>): T {
     if (!author || typeof author !== 'object') return author;
     const authorId = String((author as { id?: string }).id || '');
     const ownedBadge = authorId ? badgeMap.get(authorId) || null : null;
-    const sp = (author as { student_profile?: { equipped_frame?: string | null } })
-      .student_profile;
+    const sp = (
+      author as { student_profile?: { equipped_frame?: string | null } }
+    ).student_profile;
     return {
       ...author,
       badge_title:
@@ -913,9 +913,10 @@ export class ForumService {
         }
       }
 
-      await this.achievementsService
+      const evalRes = await this.achievementsService
         ?.evaluateForUser(authorId, { event: 'FORUM_COMMENT' })
         .catch(() => null);
+      const unlockedAchievements = evalRes?.newlyUnlocked || [];
 
       const commentBadgeMap =
         (await this.achievementsService
@@ -931,6 +932,7 @@ export class ForumService {
         post_id: post.id,
         depth: comment.depth,
         comments_count: updatedPost.comments_count,
+        unlockedAchievements,
         message: 'Thêm lời giải/bình luận thành công',
       };
     } catch (error) {
@@ -1373,9 +1375,7 @@ export class ForumService {
 
       void this.emitAdminReportNotification({
         reporterName:
-          report.reporter?.fullname ||
-          dto.reporterName ||
-          'Học sinh Schoolify',
+          report.reporter?.fullname || dto.reporterName || 'Học sinh Schoolify',
         reporterRole:
           currentUser?.role || report.reporter?.role || dto.reporterRole,
         targetType: dto.targetType,
@@ -1466,9 +1466,10 @@ export class ForumService {
       },
     };
 
-    await this.achievementsService
+    const evalRes = await this.achievementsService
       ?.evaluateForUser(authorId, { event: 'FORUM_COMMENT' })
       .catch(() => null);
+    const unlockedAchievements = evalRes?.newlyUnlocked || [];
     const mockBadgeMap =
       (await this.achievementsService
         ?.getHighestBadgeForUsers(authorId ? [authorId] : [])
@@ -1488,6 +1489,7 @@ export class ForumService {
     return {
       comment: enrichedComment,
       post_id: postIdOrSlug,
+      unlockedAchievements,
       depth,
       comments_count: this.mockCommentsCount,
       notification_sent: true,

@@ -111,6 +111,8 @@ export class ExamsService implements OnModuleInit {
     }
   >();
 
+  private readonly offlineDailyClaimDates = new Map<string, Set<string>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly knowledgeRoadmapService: KnowledgeRoadmapService,
@@ -3622,11 +3624,18 @@ export class ExamsService implements OnModuleInit {
           logs: [],
         }
       : { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+    const offlineClaimDates =
+      profile.isVirtual && userId
+        ? this.offlineDailyClaimDates.get(userId)
+        : undefined;
+    const offlineDailyDiamonds = offlineClaimDates ? offlineClaimDates.size : 0;
     const currentPoints =
       Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance) +
       Number(offlineBonus.lightning || 0);
     const currentDiamonds =
-      Number(profile.points ?? 0) + Number(offlineBonus.diamonds || 0);
+      Number(profile.points ?? 0) +
+      Number(offlineBonus.diamonds || 0) +
+      offlineDailyDiamonds;
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const todayLogs = profile.isVirtual
@@ -3716,7 +3725,9 @@ export class ExamsService implements OnModuleInit {
       .filter((l) => l.action_type === 'SCORE_PENALTY_UNDER_5')
       .reduce((sum, l) => sum + Math.abs(l.points_delta), 0);
 
-    const alreadyClaimedToday = todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN');
+    const alreadyClaimedToday =
+      todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN') ||
+      Boolean(offlineClaimDates?.has(today));
 
     return {
       studentProfileId: profile.id,
@@ -3768,6 +3779,71 @@ export class ExamsService implements OnModuleInit {
     const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const before = Number(profile.exam_points ?? DAILY_EXAM_POINT_ALLOWANCE);
 
+    if (profile.isVirtual) {
+      const claimKey = effectiveUserId || 'guest';
+      let dates = this.offlineDailyClaimDates.get(claimKey);
+      if (!dates) {
+        dates = new Set<string>();
+        this.offlineDailyClaimDates.set(claimKey, dates);
+      }
+
+      const bonusBefore = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+
+      if (dates.has(today)) {
+        const curPoints = before + Number(bonusBefore.lightning || 0);
+        const curDiamonds =
+          Number(profile.points ?? 0) +
+          Number(bonusBefore.diamonds || 0) +
+          dates.size;
+        return {
+          claimed: false,
+          alreadyClaimedToday: true,
+          grantDate: today,
+          dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+          previousPoints: curPoints,
+          currentPoints: curPoints,
+          diamonds: curDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+          unlockedAchievements: [],
+          message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
+        };
+      }
+
+      dates.add(today);
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const bonusAfter = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+      const curPoints = before + Number(bonusAfter.lightning || 0);
+      const curDiamonds =
+        Number(profile.points ?? 0) +
+        Number(bonusAfter.diamonds || 0) +
+        dates.size;
+
+      return {
+        claimed: true,
+        alreadyClaimedToday: true,
+        grantDate: today,
+        dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+        pointsDelta: 1,
+        previousPoints: before + Number(bonusBefore.lightning || 0),
+        currentPoints: curPoints,
+        diamonds: curDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+        unlockedAchievements,
+        message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
+      };
+    }
+
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const existingCheckinToday = await this.prisma.examPointLog.findFirst({
       where: {
@@ -3787,6 +3863,7 @@ export class ExamsService implements OnModuleInit {
         currentPoints: before,
         diamonds: Number(profile.points ?? 0),
         quotaByLevel: this.computeQuotaByLevel(before, Number(profile.points ?? 0)),
+        unlockedAchievements: [],
         message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
       };
     }
@@ -3810,6 +3887,25 @@ export class ExamsService implements OnModuleInit {
       },
     });
 
+    let unlockedAchievements: any[] = [];
+    let finalPoints = updated.exam_points;
+    let finalDiamonds = Number(updated.points ?? 0);
+    if (effectiveUserId && effectiveUserId !== 'guest') {
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
+      if (unlockedAchievements.length > 0) {
+        const refreshed = await this.prisma.studentProfile
+          .findUnique({ where: { id: profile.id } })
+          .catch(() => null);
+        if (refreshed) {
+          finalPoints = refreshed.exam_points;
+          finalDiamonds = Number(refreshed.points ?? 0);
+        }
+      }
+    }
+
     return {
       claimed: true,
       alreadyClaimedToday: true,
@@ -3817,9 +3913,10 @@ export class ExamsService implements OnModuleInit {
       dailyAllowance: 9,
       pointsDelta: 1,
       previousPoints: before,
-      currentPoints: updated.exam_points,
-      diamonds: Number(updated.points ?? 0),
-      quotaByLevel: this.computeQuotaByLevel(updated.exam_points, Number(updated.points ?? 0)),
+      currentPoints: finalPoints,
+      diamonds: finalDiamonds,
+      quotaByLevel: this.computeQuotaByLevel(finalPoints, finalDiamonds),
+      unlockedAchievements,
       message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
     };
   }

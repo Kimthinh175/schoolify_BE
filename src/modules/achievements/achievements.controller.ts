@@ -43,6 +43,37 @@ interface RequestWithHeaders {
 export class AchievementsController {
   constructor(private readonly achievementsService: AchievementsService) {}
 
+  @Get('rules')
+  @ApiOperation({
+    summary:
+      'Danh mục quy tắc điều kiện tự động mở khóa, phân loại và loại quà thưởng (API-driven)',
+  })
+  getRuleCatalog() {
+    const data = this.achievementsService.getRuleCatalog();
+    return { success: true, data };
+  }
+
+  @Post('evaluate')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Đánh giá và tự động mở khóa thành tựu theo tiến độ thực hành hiện tại của học sinh',
+  })
+  async evaluateMine(@CurrentUser() user: RequestUser) {
+    const userId = user?.id || '';
+    const evalRes = await this.achievementsService.evaluateForUser(userId);
+    const listRes = await this.achievementsService.listAchievements(userId);
+    return {
+      success: true,
+      data: {
+        newlyUnlocked: evalRes.newlyUnlocked,
+        summary: listRes.summary,
+      },
+    };
+  }
+
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({

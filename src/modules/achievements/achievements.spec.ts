@@ -290,7 +290,7 @@ describe('AchievementsModule (Unit Tests)', () => {
         service as unknown as { persistOfflineStoreToDisk: () => void },
         'persistOfflineStoreToDisk',
       )
-      .mockImplementation(() => {});
+      .mockImplementation(() => { });
 
     prisma.achievement.create.mockRejectedValueOnce(new Error('DB offline'));
     const created = await service.createAchievement({
@@ -331,5 +331,211 @@ describe('AchievementsModule (Unit Tests)', () => {
       badgeTitle: 'tân binh',
       icon: '🏆',
     });
+  });
+
+  it('exposes API rule catalog and evaluates DAILY_CLAIM, FORUM_COMMENT_COUNT, and HIGH_SCORE_8_COUNT with dual rewards', async () => {
+    jest
+      .spyOn(
+        service as unknown as { persistOfflineStoreToDisk: () => void },
+        'persistOfflineStoreToDisk',
+      )
+      .mockImplementation(() => { });
+
+    const catalogRes = controller.getRuleCatalog();
+    expect(catalogRes.success).toBe(true);
+    expect(catalogRes.data.rules.map((r) => r.code)).toEqual(
+      expect.arrayContaining([
+        'EXAM_COUNT',
+        'HIGH_SCORE_8_COUNT',
+        'HIGH_SCORE_COUNT',
+        'PERFECT_SCORE',
+        'FORUM_POST_COUNT',
+        'FORUM_COMMENT_COUNT',
+        'DAILY_CLAIM',
+        'STREAK_DAYS',
+        'LOGIN_COUNT',
+        'TOP1_LEADERBOARD',
+      ]),
+    );
+
+    prisma.achievement.create.mockRejectedValue(new Error('DB offline'));
+    await service.createAchievement({
+      code: 'DAILY_1',
+      title: 'Điểm Danh Chuyên Cần',
+      description: 'Điểm danh nhận Tia Sáng 1 lần',
+      category: 'STREAK',
+      ruleType: 'DAILY_CLAIM',
+      threshold: 1,
+      rewardLightning: 1,
+      rewardGem: 2,
+      badgeTitle: 'Chăm Chỉ',
+    });
+    await service.createAchievement({
+      code: 'COMMENT_1',
+      title: 'Người Góp Ý',
+      description: 'Bình luận 1 lần trên Diễn đàn',
+      category: 'FORUM',
+      ruleType: 'FORUM_COMMENT_COUNT',
+      threshold: 1,
+      rewardGem: 3,
+    });
+    await service.createAchievement({
+      code: 'SCORE8_1',
+      title: 'Vượt Ngưỡng 8 Điểm',
+      description: 'Đạt ≥ 8 điểm ở 1 bài luyện thi',
+      category: 'SCORE',
+      ruleType: 'HIGH_SCORE_8_COUNT',
+      threshold: 1,
+      rewardLightning: 2,
+    });
+
+    prisma.achievement.findMany.mockRejectedValue(new Error('DB offline'));
+
+    // Before daily claim, DAILY_1 must NOT unlock on login alone
+    const loginRes = await service.evaluateForUser('u-all-rules', {
+      event: 'LOGIN',
+    });
+    expect(
+      loginRes.newlyUnlocked.find((a) => a.code === 'DAILY_1'),
+    ).toBeUndefined();
+
+    // Daily claim unlocks DAILY_1 (+1 Sét, +2 Ngọc)
+    const dailyRes = await service.evaluateForUser('u-all-rules', {
+      event: 'DAILY_CLAIM',
+    });
+    expect(
+      dailyRes.newlyUnlocked.find((a) => a.code === 'DAILY_1'),
+    ).toMatchObject({
+      code: 'DAILY_1',
+      rewardLightning: 1,
+      rewardGem: 2,
+      badgeTitle: 'Chăm Chỉ',
+    });
+
+    // Forum comment unlocks COMMENT_1 (+3 Ngọc)
+    const cmtRes = await service.evaluateForUser('u-all-rules', {
+      event: 'FORUM_COMMENT',
+    });
+    expect(
+      cmtRes.newlyUnlocked.find((a) => a.code === 'COMMENT_1'),
+    ).toMatchObject({
+      code: 'COMMENT_1',
+      rewardGem: 3,
+    });
+
+    // Exam with score 8.5 unlocks SCORE8_1 (+2 Sét)
+    const examRes = await service.evaluateForUser('u-all-rules', {
+      event: 'EXAM_SUBMIT',
+      score: 8.5,
+    });
+    expect(
+      examRes.newlyUnlocked.find((a) => a.code === 'SCORE8_1'),
+    ).toMatchObject({
+      code: 'SCORE8_1',
+      rewardLightning: 2,
+    });
+
+    const bonus = service.getOfflineRewardBonus('u-all-rules');
+    expect(bonus.lightning).toBeGreaterThanOrEqual(3);
+    expect(bonus.diamonds).toBeGreaterThanOrEqual(5);
+  });
+
+  it('exposes API rule catalog and evaluates DAILY_CLAIM, FORUM_COMMENT_COUNT, and HIGH_SCORE_8_COUNT with dual rewards', async () => {
+    jest
+      .spyOn(
+        service as unknown as { persistOfflineStoreToDisk: () => void },
+        'persistOfflineStoreToDisk',
+      )
+      .mockImplementation(() => { });
+
+    const catalogRes = controller.getRuleCatalog();
+    expect(catalogRes.success).toBe(true);
+    expect(catalogRes.data.rules.map((r) => r.code)).toEqual(
+      expect.arrayContaining([
+        'EXAM_COUNT',
+        'HIGH_SCORE_8_COUNT',
+        'HIGH_SCORE_COUNT',
+        'PERFECT_SCORE',
+        'FORUM_POST_COUNT',
+        'FORUM_COMMENT_COUNT',
+        'DAILY_CLAIM',
+        'STREAK_DAYS',
+        'LOGIN_COUNT',
+        'TOP1_LEADERBOARD',
+      ]),
+    );
+
+    prisma.achievement.create.mockRejectedValue(new Error('DB offline'));
+    await service.createAchievement({
+      code: 'DAILY_1',
+      title: 'Điểm Danh Chuyên Cần',
+      description: 'Điểm danh nhận Tia Sáng 1 lần',
+      category: 'STREAK',
+      ruleType: 'DAILY_CLAIM',
+      threshold: 1,
+      rewardLightning: 1,
+      rewardGem: 2,
+      badgeTitle: 'Chăm Chỉ',
+    });
+    await service.createAchievement({
+      code: 'COMMENT_1',
+      title: 'Người Góp Ý',
+      description: 'Bình luận 1 lần trên Diễn đàn',
+      category: 'FORUM',
+      ruleType: 'FORUM_COMMENT_COUNT',
+      threshold: 1,
+      rewardGem: 3,
+    });
+    await service.createAchievement({
+      code: 'SCORE8_1',
+      title: 'Vượt Ngưỡng 8 Điểm',
+      description: 'Đạt ≥ 8 điểm ở 1 bài luyện thi',
+      category: 'SCORE',
+      ruleType: 'HIGH_SCORE_8_COUNT',
+      threshold: 1,
+      rewardLightning: 2,
+    });
+
+    prisma.achievement.findMany.mockRejectedValue(new Error('DB offline'));
+
+    // Before daily claim, DAILY_1 must NOT unlock on login alone
+    const loginRes = await service.evaluateForUser('u-all-rules', {
+      event: 'LOGIN',
+    });
+    expect(loginRes.newlyUnlocked.find((a) => a.code === 'DAILY_1')).toBeUndefined();
+
+    // Daily claim unlocks DAILY_1 (+1 Sét, +2 Ngọc)
+    const dailyRes = await service.evaluateForUser('u-all-rules', {
+      event: 'DAILY_CLAIM',
+    });
+    expect(dailyRes.newlyUnlocked.find((a) => a.code === 'DAILY_1')).toMatchObject({
+      code: 'DAILY_1',
+      rewardLightning: 1,
+      rewardGem: 2,
+      badgeTitle: 'Chăm Chỉ',
+    });
+
+    // Forum comment unlocks COMMENT_1 (+3 Ngọc)
+    const cmtRes = await service.evaluateForUser('u-all-rules', {
+      event: 'FORUM_COMMENT',
+    });
+    expect(cmtRes.newlyUnlocked.find((a) => a.code === 'COMMENT_1')).toMatchObject({
+      code: 'COMMENT_1',
+      rewardGem: 3,
+    });
+
+    // Exam with score 8.5 unlocks SCORE8_1 (+2 Sét)
+    const examRes = await service.evaluateForUser('u-all-rules', {
+      event: 'EXAM_SUBMIT',
+      score: 8.5,
+    });
+    expect(examRes.newlyUnlocked.find((a) => a.code === 'SCORE8_1')).toMatchObject({
+      code: 'SCORE8_1',
+      rewardLightning: 2,
+    });
+
+    const bonus = service.getOfflineRewardBonus('u-all-rules');
+    expect(bonus.lightning).toBeGreaterThanOrEqual(3);
+    expect(bonus.diamonds).toBeGreaterThanOrEqual(5);
   });
 });
