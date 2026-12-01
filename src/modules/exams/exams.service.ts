@@ -2302,12 +2302,6 @@ export class ExamsService implements OnModuleInit {
       });
     }
 
-    if (ownerUserId && ownerUserId !== 'guest') {
-      await this.achievementsService
-        ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
-        .catch(() => {});
-    }
-
     const enrichedSnapshotData = {
       ...(snapshotData || {}),
       attemptToken,
@@ -2394,6 +2388,13 @@ export class ExamsService implements OnModuleInit {
           deductEntryCost: Boolean(deductEntryCost),
         })
       : null;
+
+    // Đánh giá & tự động mở khóa thành tựu SAU KHI đã lưu bài luyện thi (Toán / Tin) vào DB
+    if (ownerUserId && ownerUserId !== 'guest') {
+      await this.achievementsService
+        ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
+    }
 
     return {
       attemptToken,
@@ -3907,7 +3908,11 @@ export class ExamsService implements OnModuleInit {
    *   + Cấp Tỉnh / ĐGNL: +10 💎
    *   + Cấp Quốc Gia / HSG: +20 💎
    */
-  async settleExamSubmissionPoints(userId: string | null, dto: SettleExamPointsDto) {
+  async settleExamSubmissionPoints(
+    userId: string | null,
+    dto: SettleExamPointsDto,
+    options?: { evaluateAchievements?: boolean },
+  ) {
     const effectiveUserId = userId || dto.userId || null;
     const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const rawScore = Math.max(0, Math.min(10, Number(dto.score ?? 0)));
@@ -4044,6 +4049,16 @@ export class ExamsService implements OnModuleInit {
           note: explanation,
         },
       });
+    }
+
+    if (
+      options?.evaluateAchievements &&
+      profile.user_id &&
+      profile.user_id !== 'guest'
+    ) {
+      await this.achievementsService
+        ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
     }
 
     return {
@@ -4231,11 +4246,21 @@ export class ExamsService implements OnModuleInit {
   ) {
     const effectiveUserId = userId || dto.userId || null;
     const profile = await this.getOrInitStudentProfile(effectiveUserId, dto.grade);
-    return this.knowledgeRoadmapService.submitRemediationResult(
+    const result = await this.knowledgeRoadmapService.submitRemediationResult(
       profile.id,
       profile.user_id,
       dto,
     );
+
+    if (profile.user_id && profile.user_id !== 'guest') {
+      const score =
+        typeof dto.finalScore === 'number' ? dto.finalScore : undefined;
+      await this.achievementsService
+        ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
+    }
+
+    return result;
   }
 
   /**
