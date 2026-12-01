@@ -275,6 +275,7 @@ export class ForumPostsService {
     const authHeader: string | undefined =
       req?.headers?.authorization || req?.headers?.Authorization;
     let token: string | null = null;
+    let tokenFromCookie = false;
     if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
       token = authHeader.toLowerCase().startsWith('bearer ')
         ? authHeader.slice(7).trim()
@@ -282,6 +283,7 @@ export class ForumPostsService {
     }
     if (!token && req?.cookies?.access_token) {
       token = req.cookies.access_token;
+      tokenFromCookie = true;
     }
 
     const headerUserId =
@@ -346,7 +348,8 @@ export class ForumPostsService {
         const uid = String(
           jwtPayload.sub || jwtPayload.id || jwtPayload.userId || '',
         );
-        if (uid) {
+        // Nếu token lấy từ cookie cũ bị lệch với x-user-id hiện tại của phiên FE -> ưu tiên x-user-id bên dưới
+        if (uid && !(tokenFromCookie && headerUserId && headerUserId !== uid)) {
           try {
             const dbUser = await this.prisma.user.findUnique({
               where: { id: uid },
@@ -1234,27 +1237,36 @@ export class ForumPostsService {
     const resolved = await this.resolveRequester(
       req,
       currentUser,
-      undefined,
+      dto.authorId || dto.author_id || dto.userId || dto.user_id,
       false,
     ).catch(() => null);
+    const headerUserId =
+      typeof req?.headers?.['x-user-id'] === 'string'
+        ? req.headers['x-user-id'].trim()
+        : '';
     const headerUserName =
       typeof req?.headers?.['x-user-name'] === 'string'
         ? decodeURIComponent(req.headers['x-user-name']).trim()
         : '';
+    const requesterId =
+      currentUser?.id ||
+      resolved?.id ||
+      headerUserId ||
+      dto.authorId ||
+      dto.author_id ||
+      'seed-student-01';
     const requesterName =
       currentUser?.fullname ||
       currentUser?.name ||
       resolved?.fullname ||
       headerUserName ||
       'Học sinh Schoolify';
-    const requesterId =
-      currentUser?.id ||
-      resolved?.id ||
-      (typeof req?.headers?.['x-user-id'] === 'string'
-        ? req.headers['x-user-id'].trim()
-        : '') ||
-      'seed-student-01';
     const requesterEmail = currentUser?.email || resolved?.email || undefined;
+    const requesterRole =
+      String(currentUser?.role || resolved?.role || '').toUpperCase() ===
+      'SUPER_ADMIN'
+        ? SystemRole.SUPER_ADMIN
+        : SystemRole.USER;
 
     const mockPost = {
       id: `mock-post-${Date.now()}`,
@@ -1289,7 +1301,7 @@ export class ForumPostsService {
         avatar_url:
           currentUser?.avatar ||
           'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-        role: SystemRole.USER,
+        role: requesterRole,
         student_profile: { grade_level: grade },
       },
     };
@@ -1512,9 +1524,31 @@ export class ForumPostsService {
       };
     } catch (err) {
       if (err instanceof ForbiddenException) throw err;
+      const mockTarget = this.mockPostsStore.get(postIdOrSlug);
+      if (mockTarget) {
+        const requester = await this.resolveRequester(
+          req,
+          currentUser,
+          queryUserId,
+          false,
+        ).catch(() => null);
+        const isOwner = Boolean(
+          requester?.id && String(requester.id) === String(mockTarget.author_id),
+        );
+        const isAdmin =
+          requester?.role === SystemRole.SUPER_ADMIN ||
+          requester?.role === 'ADMIN';
+        if (requester && !isOwner && !isAdmin) {
+          throw new ForbiddenException(
+            'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền xóa.',
+          );
+        }
+        if (mockTarget.id) this.mockPostsStore.delete(mockTarget.id);
+        if (mockTarget.slug) this.mockPostsStore.delete(mockTarget.slug);
+      }
       return {
-        deleted_id: postIdOrSlug,
-        slug: postIdOrSlug,
+        deleted_id: mockTarget?.id || postIdOrSlug,
+        slug: mockTarget?.slug || postIdOrSlug,
         status: ForumPostStatus.DELETED,
       };
     }
