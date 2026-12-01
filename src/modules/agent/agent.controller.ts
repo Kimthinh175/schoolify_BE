@@ -581,8 +581,13 @@ export class AgentController {
 
   @Get('chat/session/:sessionId')
   @UseGuards(OptionalJwtAuthGuard)
-  @ApiOperation({ summary: 'Lấy lại toàn bộ lịch sử tin nhắn & metadata của một session' })
-  async getChatSession(@Param('sessionId') sessionId: string, @CurrentUser() currentUser?: any) {
+  @ApiOperation({ summary: 'Lấy lại lịch sử tin nhắn & metadata của một session (hỗ trợ ?turns=5&before=idx)' })
+  async getChatSession(
+    @Param('sessionId') sessionId: string,
+    @Query('turns') turnsRaw?: string,
+    @Query('before') beforeRaw?: string,
+    @CurrentUser() currentUser?: any,
+  ) {
     if (!currentUser?.id) {
       return {
         success: true,
@@ -590,10 +595,22 @@ export class AgentController {
           sessionId,
           session: null,
           messages: [],
+          pagination: {
+            totalMessages: 0,
+            returnedCount: 0,
+            returnedFromIndex: 0,
+            hasMore: false,
+            nextBefore: null,
+          },
         },
       };
     }
-    const detail = await this.chatMemoryService.getSessionDetail(sessionId);
+    const turns = turnsRaw !== undefined && turnsRaw !== '' ? Number(turnsRaw) : undefined;
+    const before = beforeRaw !== undefined && beforeRaw !== '' ? Number(beforeRaw) : undefined;
+    const detail = await this.chatMemoryService.getSessionDetail(sessionId, {
+      turns: Number.isFinite(turns) ? turns : undefined,
+      before: Number.isFinite(before) ? before : undefined,
+    });
     if (detail.session && detail.session.userId !== currentUser.id && currentUser.role !== 'SUPER_ADMIN') {
       throw new ForbiddenException('Bạn không có quyền truy cập phiên trò chuyện này');
     }
@@ -603,6 +620,7 @@ export class AgentController {
         sessionId,
         session: detail.session,
         messages: detail.messages,
+        pagination: detail.pagination,
       },
     };
   }

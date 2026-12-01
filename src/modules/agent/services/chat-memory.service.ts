@@ -15,6 +15,19 @@ export interface StoredChatMessage {
   turnVector?: number[];
 }
 
+export interface SessionMessagesPageOptions {
+  turns?: number;
+  before?: number;
+}
+
+export interface SessionMessagesPagination {
+  totalMessages: number;
+  returnedCount: number;
+  returnedFromIndex: number;
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
 export interface ChatSessionSummaryItem {
   id: string;
   sessionKey: string;
@@ -773,14 +786,90 @@ export class ChatMemoryService {
   }
 
   /**
-   * Lấy chi tiết một phiên trò chuyện (bao gồm cả metadata lẫn danh sách messages)
+   * Cắt danh sách tin nhắn theo số lượt câu hỏi cuối (`turns` user messages) tính ngược từ `before`
    */
-  async getSessionDetail(sessionKey: string): Promise<{
+  private sliceMessagesByTurns(
+    allMessages: StoredChatMessage[],
+    options?: SessionMessagesPageOptions,
+  ): {
+    messages: StoredChatMessage[];
+    pagination: SessionMessagesPagination;
+  } {
+    const totalMessages = allMessages.length;
+    const rawTurns = options?.turns;
+    const rawBefore = options?.before;
+
+    const hasTurns =
+      typeof rawTurns === 'number' && Number.isFinite(rawTurns) && rawTurns > 0;
+    const hasBefore =
+      typeof rawBefore === 'number' &&
+      Number.isFinite(rawBefore) &&
+      rawBefore >= 0;
+
+    if (!hasTurns && !hasBefore) {
+      return {
+        messages: allMessages,
+        pagination: {
+          totalMessages,
+          returnedCount: totalMessages,
+          returnedFromIndex: 0,
+          hasMore: false,
+          nextBefore: null,
+        },
+      };
+    }
+
+    const end = hasBefore
+      ? Math.min(Math.floor(rawBefore), totalMessages)
+      : totalMessages;
+    const turnsLimit = hasTurns ? Math.min(50, Math.max(1, Math.floor(rawTurns))) : 5;
+
+    let start = 0;
+    let userQuestionsSeen = 0;
+    for (let i = end - 1; i >= 0; i--) {
+      if (allMessages[i]?.role === 'user') {
+        userQuestionsSeen++;
+        if (userQuestionsSeen >= turnsLimit) {
+          start = i;
+          break;
+        }
+      }
+    }
+
+    const sliced = allMessages.slice(start, end);
+    return {
+      messages: sliced,
+      pagination: {
+        totalMessages,
+        returnedCount: sliced.length,
+        returnedFromIndex: start,
+        hasMore: start > 0,
+        nextBefore: start > 0 ? start : null,
+      },
+    };
+  }
+
+  /**
+   * Lấy chi tiết một phiên trò chuyện (hỗ trợ phân trang theo N câu hỏi cuối)
+   */
+  async getSessionDetail(
+    sessionKey: string,
+    pageOptions?: SessionMessagesPageOptions,
+  ): Promise<{
     session: ChatSessionSummaryItem | null;
     messages: StoredChatMessage[];
+    pagination: SessionMessagesPagination;
   }> {
+    const emptyPagination: SessionMessagesPagination = {
+      totalMessages: 0,
+      returnedCount: 0,
+      returnedFromIndex: 0,
+      hasMore: false,
+      nextBefore: null,
+    };
+
     if (!sessionKey) {
-      return { session: null, messages: [] };
+      return { session: null, messages: [], pagination: emptyPagination };
     }
 
     try {
@@ -789,25 +878,30 @@ export class ChatMemoryService {
       });
 
       if (!record) {
-        return { session: null, messages: [] };
+        return { session: null, messages: [], pagination: emptyPagination };
       }
 
       if (record.expiresAt && new Date(record.expiresAt).getTime() < Date.now()) {
         await this.clearSession(sessionKey);
-        return { session: null, messages: [] };
+        return { session: null, messages: [], pagination: emptyPagination };
       }
 
-      const messages = Array.isArray(record.messages)
+      const rawMessages = Array.isArray(record.messages)
         ? (record.messages as unknown as StoredChatMessage[])
         : [];
+      const { messages, pagination } = this.sliceMessagesByTurns(
+        rawMessages,
+        pageOptions,
+      );
 
       return {
         session: this.mapRecordToSummary(record),
         messages,
+        pagination,
       };
     } catch (err: any) {
       this.logger.error(`[ChatMemory] Lỗi đọc chi tiết session ${sessionKey}:`, err.message);
-      return { session: null, messages: [] };
+      return { session: null, messages: [], pagination: emptyPagination };
     }
   }
 
