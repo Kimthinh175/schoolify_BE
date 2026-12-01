@@ -222,4 +222,57 @@ describe('AchievementsModule (Unit Tests)', () => {
       reward_value: 3,
     });
   });
+
+  it('creates and awards BOTH Lightning and Gem rewards simultaneously', async () => {
+    await controller.create({
+      code: 'DUAL_REWARD',
+      title: 'Chiến Binh Toàn Năng',
+      category: 'SPECIAL',
+      ruleType: 'EXAM_COUNT',
+      threshold: 1,
+      rewardLightning: 3,
+      rewardGem: 7,
+    });
+    const createCall = prisma.achievement.create.mock.calls[0] as [
+      { data: Record<string, unknown> },
+    ];
+    expect(createCall[0].data).toMatchObject({
+      code: 'DUAL_REWARD',
+      reward_type: 'BOTH:L3:G7',
+      reward_value: 10,
+    });
+
+    prisma.achievement.findMany.mockResolvedValueOnce([
+      {
+        id: 'ach-dual',
+        code: 'DUAL_REWARD',
+        title: 'Chiến Binh Toàn Năng',
+        description: 'Thưởng kép Sét và Ngọc',
+        icon: '🌟',
+        category: 'SPECIAL',
+        rule_type: 'EXAM_COUNT',
+        threshold: 1,
+        reward_type: 'BOTH:L3:G7',
+        reward_value: 10,
+        is_active: true,
+        created_at: new Date(),
+      },
+    ]);
+
+    const res = await service.evaluateForUser('u1');
+    expect(res.newlyUnlocked).toHaveLength(1);
+    expect(res.newlyUnlocked[0]).toMatchObject({
+      rewardType: 'BOTH',
+      rewardLightning: 3,
+      rewardGem: 7,
+    });
+    expect(prisma.studentProfile.update).toHaveBeenCalledWith({
+      where: { id: 'sp-1' },
+      data: { exam_points: { increment: 3 } },
+    });
+    expect(prisma.studentProfile.update).toHaveBeenCalledWith({
+      where: { id: 'sp-1' },
+      data: { points: { increment: 7 } },
+    });
+  });
 });

@@ -9,7 +9,7 @@ import {
   Min,
 } from 'class-validator';
 
-export type AchievementRewardType = 'LIGHTNING' | 'GEM';
+export type AchievementRewardType = 'LIGHTNING' | 'GEM' | 'BOTH';
 
 export class CreateAchievementDto {
   @ApiProperty({
@@ -61,14 +61,14 @@ export class CreateAchievementDto {
   @Min(1)
   threshold?: number;
 
-  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'], default: 'GEM' })
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'], default: 'GEM' })
   @IsOptional()
-  @IsIn(['LIGHTNING', 'GEM'])
+  @IsIn(['LIGHTNING', 'GEM', 'BOTH'])
   reward_type?: AchievementRewardType;
 
-  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'], default: 'GEM' })
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'], default: 'GEM' })
   @IsOptional()
-  @IsIn(['LIGHTNING', 'GEM'])
+  @IsIn(['LIGHTNING', 'GEM', 'BOTH'])
   rewardType?: AchievementRewardType;
 
   @ApiPropertyOptional({ example: 5 })
@@ -88,6 +88,30 @@ export class CreateAchievementDto {
   @IsInt()
   @Min(0)
   rewardAmount?: number;
+
+  @ApiPropertyOptional({ example: 2, description: 'Số Sét (⚡) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardLightning?: number;
+
+  @ApiPropertyOptional({ example: 2, description: 'Số Sét (⚡) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_lightning?: number;
+
+  @ApiPropertyOptional({ example: 5, description: 'Số Ngọc (💎) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardGem?: number;
+
+  @ApiPropertyOptional({ example: 5, description: 'Số Ngọc (💎) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_gem?: number;
 
   @ApiPropertyOptional({ example: 'Tân Binh Học Đường' })
   @IsOptional()
@@ -142,14 +166,14 @@ export class UpdateAchievementDto {
   @Min(1)
   threshold?: number;
 
-  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'] })
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'] })
   @IsOptional()
-  @IsIn(['LIGHTNING', 'GEM'])
+  @IsIn(['LIGHTNING', 'GEM', 'BOTH'])
   reward_type?: AchievementRewardType;
 
-  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'] })
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'] })
   @IsOptional()
-  @IsIn(['LIGHTNING', 'GEM'])
+  @IsIn(['LIGHTNING', 'GEM', 'BOTH'])
   rewardType?: AchievementRewardType;
 
   @ApiPropertyOptional()
@@ -169,6 +193,30 @@ export class UpdateAchievementDto {
   @IsInt()
   @Min(0)
   rewardAmount?: number;
+
+  @ApiPropertyOptional({ example: 2, description: 'Số Sét (⚡) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardLightning?: number;
+
+  @ApiPropertyOptional({ example: 2, description: 'Số Sét (⚡) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_lightning?: number;
+
+  @ApiPropertyOptional({ example: 5, description: 'Số Ngọc (💎) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardGem?: number;
+
+  @ApiPropertyOptional({ example: 5, description: 'Số Ngọc (💎) thưởng thêm' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_gem?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

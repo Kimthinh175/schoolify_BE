@@ -115,6 +115,8 @@ export interface UnlockedAchievementEvent {
   rewardType: AchievementRewardType;
   rewardValue: number;
   rewardAmount: number;
+  rewardLightning: number;
+  rewardGem: number;
   badgeTitle: string | null;
   unlockedAt: Date | string;
 }
@@ -341,8 +343,107 @@ const DEFAULT_ACHIEVEMENT_CATALOG: Array<{
   },
 ];
 
+interface ParsedRewardConfig {
+  rewardType: AchievementRewardType;
+  rewardValue: number;
+  rewardLightning: number;
+  rewardGem: number;
+  storedRewardType: string;
+}
+
 function normalizeRewardType(raw?: string | null): AchievementRewardType {
-  return (raw || 'GEM').toUpperCase() === 'LIGHTNING' ? 'LIGHTNING' : 'GEM';
+  const upper = (raw || 'GEM').trim().toUpperCase();
+  if (upper.startsWith('BOTH')) return 'BOTH';
+  return upper === 'LIGHTNING' ? 'LIGHTNING' : 'GEM';
+}
+
+function parseRewardConfig(
+  rawType?: string | null,
+  rawValue?: number | null,
+): ParsedRewardConfig {
+  const typeStr = (rawType || 'GEM').trim().toUpperCase();
+  const safeVal = Math.max(0, Math.floor(Number(rawValue) || 0));
+
+  const bothMatch = /^BOTH:L(\d+):G(\d+)$/.exec(typeStr);
+  if (bothMatch) {
+    const rewardLightning = Math.max(0, Number(bothMatch[1]) || 0);
+    const rewardGem = Math.max(0, Number(bothMatch[2]) || 0);
+    if (rewardLightning > 0 && rewardGem > 0) {
+      return {
+        rewardType: 'BOTH',
+        rewardValue: rewardLightning + rewardGem,
+        rewardLightning,
+        rewardGem,
+        storedRewardType: `BOTH:L${rewardLightning}:G${rewardGem}`,
+      };
+    }
+    if (rewardLightning > 0) {
+      return {
+        rewardType: 'LIGHTNING',
+        rewardValue: rewardLightning,
+        rewardLightning,
+        rewardGem: 0,
+        storedRewardType: 'LIGHTNING',
+      };
+    }
+    return {
+      rewardType: 'GEM',
+      rewardValue: rewardGem,
+      rewardLightning: 0,
+      rewardGem,
+      storedRewardType: 'GEM',
+    };
+  }
+
+  if (typeStr === 'LIGHTNING') {
+    return {
+      rewardType: 'LIGHTNING',
+      rewardValue: safeVal,
+      rewardLightning: safeVal,
+      rewardGem: 0,
+      storedRewardType: 'LIGHTNING',
+    };
+  }
+
+  return {
+    rewardType: 'GEM',
+    rewardValue: safeVal,
+    rewardLightning: 0,
+    rewardGem: safeVal,
+    storedRewardType: 'GEM',
+  };
+}
+
+function encodeRewardConfig(
+  lightningRaw: number,
+  gemRaw: number,
+): { reward_type: string; reward_value: number } {
+  const lightning = Math.max(0, Math.floor(Number(lightningRaw) || 0));
+  const gem = Math.max(0, Math.floor(Number(gemRaw) || 0));
+
+  if (lightning > 0 && gem > 0) {
+    return {
+      reward_type: `BOTH:L${lightning}:G${gem}`,
+      reward_value: lightning + gem,
+    };
+  }
+  if (lightning > 0) {
+    return {
+      reward_type: 'LIGHTNING',
+      reward_value: lightning,
+    };
+  }
+  return {
+    reward_type: 'GEM',
+    reward_value: gem,
+  };
+}
+
+function formatRewardLabel(lightning: number, gem: number): string {
+  const parts: string[] = [];
+  if (lightning > 0) parts.push(`+${lightning} Sét ⚡`);
+  if (gem > 0) parts.push(`+${gem} Ngọc 💎`);
+  return parts.length > 0 ? parts.join(' & ') : '0 thưởng';
 }
 
 function getErrorMessage(err: unknown): string {
@@ -949,13 +1050,12 @@ export class AchievementsService {
       if (!isEligible) continue;
 
       const now = new Date();
-      const rewardType = normalizeRewardType(
+      const parsedReward = parseRewardConfig(
         ach.reward_type || tierConfig?.reward_type,
+        ach.reward_value ?? tierConfig?.reward_value ?? 0,
       );
-      const rewardValue = Math.max(
-        0,
-        Number(ach.reward_value ?? tierConfig?.reward_value ?? 0),
-      );
+      const { rewardType, rewardValue, rewardLightning, rewardGem } =
+        parsedReward;
 
       this.mockUserAchievements.unshift({
         id: `ua-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -982,9 +1082,9 @@ export class AchievementsService {
       });
       existingIds.add(ach.id);
 
-      if (rewardType === 'LIGHTNING' && rewardValue > 0) {
+      if (rewardLightning > 0) {
         const before = 9 + ledger.lightning;
-        ledger.lightning += rewardValue;
+        ledger.lightning += rewardLightning;
         ledger.logs.unshift({
           id: `ach-log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
           actionType: 'ACHIEVEMENT_REWARD',
@@ -992,19 +1092,21 @@ export class AchievementsService {
           examTitle: ach.title,
           examScore: null,
           pointsBefore: before,
-          pointsDelta: rewardValue,
+          pointsDelta: rewardLightning,
           pointsAfter: 9 + ledger.lightning,
-          note: `Thưởng mở khóa ${ach.title} (+${rewardValue} Sét ⚡)`,
+          note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Sét ⚡)`,
           createdAt: now.toISOString(),
         });
-      } else if (rewardValue > 0) {
-        ledger.diamonds += rewardValue;
+      }
+      if (rewardGem > 0) {
+        ledger.diamonds += rewardGem;
       }
 
       if (tierConfig?.badge_title) {
         ledger.highestTitle = tierConfig.badge_title;
       }
 
+      const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
       await this.notificationsService
         .createForUser({
           userId,
@@ -1012,12 +1114,8 @@ export class AchievementsService {
           category: 'REWARD',
           title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
           message: tierConfig
-            ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận +${rewardValue} ${
-                rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
-              }! Danh hiệu: "${tierConfig.badge_title}".`
-            : `Bạn đã đạt "${ach.description}" và nhận +${rewardValue} ${
-                rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc Tri Thức 💎'
-              }!`,
+            ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${tierConfig.badge_title}".`
+            : `Bạn đã đạt "${ach.description}" và nhận ${rewardLabel}!`,
           link: '/student/achievements',
         })
         .catch(() => {});
@@ -1027,6 +1125,8 @@ export class AchievementsService {
         rewardType,
         rewardValue,
         rewardAmount: rewardValue,
+        rewardLightning,
+        rewardGem,
         badgeTitle: tierConfig?.badge_title || null,
         unlockedAt: now.toISOString(),
       });
@@ -1075,13 +1175,12 @@ export class AchievementsService {
 
         if (!isEligible) continue;
 
-        const rewardType = normalizeRewardType(
+        const parsedReward = parseRewardConfig(
           ach.reward_type || tierConfig?.reward_type,
+          ach.reward_value ?? tierConfig?.reward_value ?? 0,
         );
-        const rewardValue = Math.max(
-          0,
-          Number(ach.reward_value ?? tierConfig?.reward_value ?? 0),
-        );
+        const { rewardType, rewardValue, rewardLightning, rewardGem } =
+          parsedReward;
 
         try {
           const created = await this.prisma.$transaction(async (tx) => {
@@ -1093,28 +1192,29 @@ export class AchievementsService {
               },
             });
 
-            if (metrics.studentProfileId && rewardValue > 0) {
-              if (rewardType === 'LIGHTNING') {
+            if (metrics.studentProfileId) {
+              if (rewardLightning > 0) {
                 const beforePoints = runningExamPoints;
-                runningExamPoints += rewardValue;
+                runningExamPoints += rewardLightning;
                 await tx.studentProfile.update({
                   where: { id: metrics.studentProfileId },
-                  data: { exam_points: { increment: rewardValue } },
+                  data: { exam_points: { increment: rewardLightning } },
                 });
                 await tx.examPointLog.create({
                   data: {
                     student_id: metrics.studentProfileId,
                     action_type: 'ACHIEVEMENT_REWARD',
                     points_before: beforePoints,
-                    points_delta: rewardValue,
+                    points_delta: rewardLightning,
                     points_after: runningExamPoints,
-                    note: `Thưởng mở khóa ${ach.title} (+${rewardValue} Sét ⚡)`,
+                    note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Sét ⚡)`,
                   },
                 });
-              } else {
+              }
+              if (rewardGem > 0) {
                 await tx.studentProfile.update({
                   where: { id: metrics.studentProfileId },
-                  data: { points: { increment: rewardValue } },
+                  data: { points: { increment: rewardGem } },
                 });
               }
             }
@@ -1127,6 +1227,7 @@ export class AchievementsService {
             highestTitleToEquip = tierConfig.badge_title;
           }
 
+          const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
           await this.notificationsService
             .createForUser({
               userId,
@@ -1134,12 +1235,8 @@ export class AchievementsService {
               category: 'REWARD',
               title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
               message: tierConfig
-                ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận +${rewardValue} ${
-                    rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
-                  }! Danh hiệu: "${tierConfig.badge_title}".`
-                : `Bạn đã đạt "${ach.description}" và nhận +${rewardValue} ${
-                    rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc Tri Thức 💎'
-                  }!`,
+                ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${tierConfig.badge_title}".`
+                : `Bạn đã đạt "${ach.description}" và nhận ${rewardLabel}!`,
               link: '/student/achievements',
             })
             .catch(() => {});
@@ -1149,6 +1246,8 @@ export class AchievementsService {
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
+            rewardLightning,
+            rewardGem,
             badgeTitle: tierConfig?.badge_title || null,
             unlockedAt: created.unlocked_at,
           });
@@ -1213,13 +1312,12 @@ export class AchievementsService {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
           const unlockInfo = unlockedMap.get(ach.id);
           const isUnlocked = Boolean(unlockInfo);
-          const rewardType = normalizeRewardType(
+          const parsedReward = parseRewardConfig(
             ach.reward_type || tierDef?.reward_type,
+            ach.reward_value ?? tierDef?.reward_value ?? 0,
           );
-          const rewardValue = Math.max(
-            0,
-            Number(ach.reward_value ?? tierDef?.reward_value ?? 0),
-          );
+          const { rewardType, rewardValue, rewardLightning, rewardGem } =
+            parsedReward;
 
           let tasks: Array<{
             id: string;
@@ -1276,6 +1374,8 @@ export class AchievementsService {
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
+            rewardLightning,
+            rewardGem,
             progress: isUnlocked ? 100 : progressPct,
             completedTasksCount: isUnlocked
               ? Math.max(1, completedTasksCount)
@@ -1305,11 +1405,11 @@ export class AchievementsService {
           total: items.length,
           unlockedCount: items.filter((i) => i.unlocked).length,
           totalRewardDiamonds: items
-            .filter((i) => i.unlocked && i.rewardType === 'GEM')
-            .reduce((sum, i) => sum + i.rewardValue, 0),
+            .filter((i) => i.unlocked)
+            .reduce((sum, i) => sum + i.rewardGem, 0),
           totalRewardLightning: items
-            .filter((i) => i.unlocked && i.rewardType === 'LIGHTNING')
-            .reduce((sum, i) => sum + i.rewardValue, 0),
+            .filter((i) => i.unlocked)
+            .reduce((sum, i) => sum + i.rewardLightning, 0),
           highestTitle,
         },
       };
@@ -1365,13 +1465,12 @@ export class AchievementsService {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
           const unlockInfo = unlockedByUser.get(ach.id);
           const isUnlocked = Boolean(unlockInfo);
-          const rewardType = normalizeRewardType(
+          const parsedReward = parseRewardConfig(
             ach.reward_type || tierDef?.reward_type,
+            ach.reward_value ?? tierDef?.reward_value ?? 0,
           );
-          const rewardValue = Math.max(
-            0,
-            Number(ach.reward_value ?? tierDef?.reward_value ?? 0),
-          );
+          const { rewardType, rewardValue, rewardLightning, rewardGem } =
+            parsedReward;
 
           const tasks = tierDef
             ? this.computeTierTasks(ach.code, extendedMetrics)
@@ -1411,6 +1510,8 @@ export class AchievementsService {
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
+            rewardLightning,
+            rewardGem,
             progress: progressPct,
             completedTasksCount: isUnlocked
               ? Math.max(1, completedTasksCount)
@@ -1440,11 +1541,11 @@ export class AchievementsService {
           total: items.length,
           unlockedCount: items.filter((i) => i.unlocked).length,
           totalRewardDiamonds: items
-            .filter((i) => i.unlocked && i.rewardType === 'GEM')
-            .reduce((sum, i) => sum + i.rewardValue, 0),
+            .filter((i) => i.unlocked)
+            .reduce((sum, i) => sum + i.rewardGem, 0),
           totalRewardLightning: items
-            .filter((i) => i.unlocked && i.rewardType === 'LIGHTNING')
-            .reduce((sum, i) => sum + i.rewardValue, 0),
+            .filter((i) => i.unlocked)
+            .reduce((sum, i) => sum + i.rewardLightning, 0),
           highestTitle,
         },
       };
@@ -1465,14 +1566,22 @@ export class AchievementsService {
     const category = String(body?.category || 'EXAM');
     const ruleType = String(body?.rule_type ?? body?.ruleType ?? 'CUSTOM');
     const threshold = Math.max(1, Number(body?.threshold) || 1);
-    const rewardType = normalizeRewardType(
-      body?.reward_type ?? body?.rewardType,
-    );
-    const rewardValue = Math.max(
-      0,
-      Number(body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount) ||
+    const rawLightning = body?.rewardLightning ?? body?.reward_lightning;
+    const rawGem = body?.rewardGem ?? body?.reward_gem;
+    let rewardType: string;
+    let rewardValue: number;
+    if (rawLightning !== undefined || rawGem !== undefined) {
+      const encoded = encodeRewardConfig(rawLightning ?? 0, rawGem ?? 0);
+      rewardType = encoded.reward_type;
+      rewardValue = encoded.reward_value;
+    } else {
+      rewardType = normalizeRewardType(body?.reward_type ?? body?.rewardType);
+      rewardValue = Math.max(
         0,
-    );
+        Number(body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount) ||
+          0,
+      );
+    }
     const isActive =
       body?.is_active !== undefined
         ? Boolean(body.is_active)
@@ -1559,11 +1668,41 @@ export class AchievementsService {
     const rawRewardType = body?.reward_type ?? body?.rewardType;
     const rawRewardValue =
       body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount;
+    const rawLightning = body?.rewardLightning ?? body?.reward_lightning;
+    const rawGem = body?.rewardGem ?? body?.reward_gem;
+    const hasSplitRewards = rawLightning !== undefined || rawGem !== undefined;
     const rawIsActive = body?.is_active ?? body?.isActive;
+
+    const resolveUpdatedReward = (
+      currentType: string,
+      currentValue: number,
+    ): { reward_type?: string; reward_value?: number } => {
+      if (hasSplitRewards) {
+        const current = parseRewardConfig(currentType, currentValue);
+        const nextLightning =
+          rawLightning !== undefined ? rawLightning : current.rewardLightning;
+        const nextGem = rawGem !== undefined ? rawGem : current.rewardGem;
+        return encodeRewardConfig(nextLightning, nextGem);
+      }
+      return {
+        reward_type:
+          rawRewardType !== undefined
+            ? normalizeRewardType(rawRewardType)
+            : undefined,
+        reward_value:
+          rawRewardValue !== undefined
+            ? Math.max(0, Number(rawRewardValue) || 0)
+            : undefined,
+      };
+    };
 
     const applyOfflineUpdate = (): AchievementRecord | null => {
       for (const [key, item] of this.mockAchievements.entries()) {
         if (item.id === id || item.code === id) {
+          const rewardUpdate = resolveUpdatedReward(
+            item.reward_type,
+            item.reward_value,
+          );
           const updated: AchievementRecord = {
             ...item,
             title:
@@ -1585,14 +1724,8 @@ export class AchievementsService {
               body?.threshold !== undefined
                 ? Math.max(1, Number(body.threshold) || 1)
                 : item.threshold,
-            reward_type:
-              rawRewardType !== undefined
-                ? normalizeRewardType(rawRewardType)
-                : item.reward_type,
-            reward_value:
-              rawRewardValue !== undefined
-                ? Math.max(0, Number(rawRewardValue) || 0)
-                : item.reward_value,
+            reward_type: rewardUpdate.reward_type ?? item.reward_type,
+            reward_value: rewardUpdate.reward_value ?? item.reward_value,
             badge_title:
               body?.badgeTitle !== undefined
                 ? String(body.badgeTitle || '').trim() || null
@@ -1613,6 +1746,11 @@ export class AchievementsService {
       });
       if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
 
+      const rewardUpdate = resolveUpdatedReward(
+        existing.reward_type,
+        existing.reward_value,
+      );
+
       return await this.prisma.achievement.update({
         where: { id },
         data: {
@@ -1631,14 +1769,8 @@ export class AchievementsService {
             body?.threshold !== undefined
               ? Math.max(1, Number(body.threshold) || 1)
               : undefined,
-          reward_type:
-            rawRewardType !== undefined
-              ? normalizeRewardType(rawRewardType)
-              : undefined,
-          reward_value:
-            rawRewardValue !== undefined
-              ? Math.max(0, Number(rawRewardValue) || 0)
-              : undefined,
+          reward_type: rewardUpdate.reward_type,
+          reward_value: rewardUpdate.reward_value,
           is_active:
             rawIsActive !== undefined ? Boolean(rawIsActive) : undefined,
         },
@@ -1725,13 +1857,12 @@ export class AchievementsService {
       const formattedAchievements = achievements
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
-          const rewardType = normalizeRewardType(
+          const parsedReward = parseRewardConfig(
             ach.reward_type || tierDef?.reward_type,
+            ach.reward_value ?? tierDef?.reward_value ?? 0,
           );
-          const rewardValue = Math.max(
-            0,
-            Number(ach.reward_value ?? tierDef?.reward_value ?? 0),
-          );
+          const { rewardType, rewardValue, rewardLightning, rewardGem } =
+            parsedReward;
           return {
             id: ach.id,
             code: ach.code,
@@ -1744,6 +1875,8 @@ export class AchievementsService {
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
+            rewardLightning,
+            rewardGem,
             badgeTitle: tierDef?.badge_title || null,
             tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
@@ -1788,13 +1921,12 @@ export class AchievementsService {
       const formattedAchievements = fallbackList
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
-          const rewardType = normalizeRewardType(
+          const parsedReward = parseRewardConfig(
             ach.reward_type || tierDef?.reward_type,
+            ach.reward_value ?? tierDef?.reward_value ?? 0,
           );
-          const rewardValue = Math.max(
-            0,
-            Number(ach.reward_value ?? tierDef?.reward_value ?? 0),
-          );
+          const { rewardType, rewardValue, rewardLightning, rewardGem } =
+            parsedReward;
           const unlocksCount =
             (unlockCountByAch.get(ach.id) || 0) +
             (ach.code && ach.code !== ach.id
@@ -1812,6 +1944,8 @@ export class AchievementsService {
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
+            rewardLightning,
+            rewardGem,
             badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
             tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
@@ -1863,13 +1997,11 @@ export class AchievementsService {
       if (!ach) throw new NotFoundException('Không tìm thấy thành tựu');
 
       const tierConfig = FIVE_TIERS_CONFIG[ach.code];
-      const rewardType = normalizeRewardType(
+      const parsedReward = parseRewardConfig(
         ach.reward_type || tierConfig?.reward_type,
+        ach.reward_value ?? tierConfig?.reward_value ?? 0,
       );
-      const rewardValue = Math.max(
-        0,
-        Number(ach.reward_value ?? tierConfig?.reward_value ?? 0),
-      );
+      const { rewardLightning, rewardGem } = parsedReward;
 
       const alreadyUnlocked = await this.prisma.userAchievement.findUnique({
         where: {
@@ -1893,51 +2025,45 @@ export class AchievementsService {
           },
         });
 
-        if (user.student_profile && rewardValue > 0) {
-          if (rewardType === 'LIGHTNING') {
-            const before = user.student_profile.exam_points ?? 0;
+        if (user.student_profile) {
+          if (rewardLightning > 0 || rewardGem > 0 || tierConfig?.badge_title) {
             await tx.studentProfile.update({
               where: { id: user.student_profile.id },
               data: {
-                exam_points: { increment: rewardValue },
-                ...(tierConfig?.badge_title
-                  ? { equipped_frame: tierConfig.badge_title }
+                ...(rewardLightning > 0
+                  ? { exam_points: { increment: rewardLightning } }
                   : {}),
-              },
-            });
-            await tx.examPointLog.create({
-              data: {
-                student_id: user.student_profile.id,
-                action_type: 'ACHIEVEMENT_REWARD',
-                points_before: before,
-                points_delta: rewardValue,
-                points_after: before + rewardValue,
-                note: `Quản trị viên trao tặng ${ach.title} (+${rewardValue} Sét ⚡)`,
-              },
-            });
-          } else {
-            await tx.studentProfile.update({
-              where: { id: user.student_profile.id },
-              data: {
-                points: { increment: rewardValue },
+                ...(rewardGem > 0 ? { points: { increment: rewardGem } } : {}),
                 ...(tierConfig?.badge_title
                   ? { equipped_frame: tierConfig.badge_title }
                   : {}),
               },
             });
           }
+          if (rewardLightning > 0) {
+            const before = user.student_profile.exam_points ?? 0;
+            await tx.examPointLog.create({
+              data: {
+                student_id: user.student_profile.id,
+                action_type: 'ACHIEVEMENT_REWARD',
+                points_before: before,
+                points_delta: rewardLightning,
+                points_after: before + rewardLightning,
+                note: `Quản trị viên trao tặng ${ach.title} (+${rewardLightning} Sét ⚡)`,
+              },
+            });
+          }
         }
       });
 
+      const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
       await this.notificationsService
         .createForUser({
           userId,
           type: 'success',
           category: 'REWARD',
           title: `Quản trị viên đã trao tặng thành tựu: ${ach.title} ${ach.icon}`,
-          message: `Bạn vừa được trao tặng "${ach.title}" (+${rewardValue} ${
-            rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
-          })!`,
+          message: `Bạn vừa được trao tặng "${ach.title}" (${rewardLabel})!`,
           link: '/student/achievements',
         })
         .catch(() => {});
@@ -1968,13 +2094,12 @@ export class AchievementsService {
       }
 
       const tierConfig = FIVE_TIERS_CONFIG[targetAch.code];
-      const rewardType = normalizeRewardType(
+      const parsedReward = parseRewardConfig(
         targetAch.reward_type || tierConfig?.reward_type,
+        targetAch.reward_value ?? tierConfig?.reward_value ?? 0,
       );
-      const rewardValue = Math.max(
-        0,
-        Number(targetAch.reward_value ?? tierConfig?.reward_value ?? 0),
-      );
+      const { rewardType, rewardValue, rewardLightning, rewardGem } =
+        parsedReward;
       const now = new Date();
 
       this.mockUserAchievements.unshift({
@@ -2006,9 +2131,9 @@ export class AchievementsService {
         ledger = { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
         this.offlineRewardLedger.set(userId, ledger);
       }
-      if (rewardType === 'LIGHTNING' && rewardValue > 0) {
+      if (rewardLightning > 0) {
         const before = 9 + ledger.lightning;
-        ledger.lightning += rewardValue;
+        ledger.lightning += rewardLightning;
         ledger.logs.unshift({
           id: `ach-award-${Date.now()}`,
           actionType: 'ACHIEVEMENT_REWARD',
@@ -2016,24 +2141,24 @@ export class AchievementsService {
           examTitle: targetAch.title,
           examScore: null,
           pointsBefore: before,
-          pointsDelta: rewardValue,
+          pointsDelta: rewardLightning,
           pointsAfter: 9 + ledger.lightning,
-          note: `Quản trị viên trao tặng ${targetAch.title} (+${rewardValue} Sét ⚡)`,
+          note: `Quản trị viên trao tặng ${targetAch.title} (+${rewardLightning} Sét ⚡)`,
           createdAt: now.toISOString(),
         });
-      } else if (rewardValue > 0) {
-        ledger.diamonds += rewardValue;
+      }
+      if (rewardGem > 0) {
+        ledger.diamonds += rewardGem;
       }
 
+      const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
       await this.notificationsService
         .createForUser({
           userId,
           type: 'success',
           category: 'REWARD',
           title: `Quản trị viên đã trao tặng thành tựu: ${targetAch.title} ${targetAch.icon}`,
-          message: `Bạn vừa được trao tặng "${targetAch.title}" (+${rewardValue} ${
-            rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
-          })!`,
+          message: `Bạn vừa được trao tặng "${targetAch.title}" (${rewardLabel})!`,
           link: '/student/achievements',
         })
         .catch(() => {});
