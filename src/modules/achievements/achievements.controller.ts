@@ -6,6 +6,7 @@ import {
   Patch,
   Delete,
   Param,
+  Query,
   Body,
   Req,
   UseGuards,
@@ -51,6 +52,24 @@ export class AchievementsController {
   getRuleCatalog() {
     const data = this.achievementsService.getRuleCatalog();
     return { success: true, data };
+  }
+
+  @Get('badges')
+  @ApiOperation({
+    summary:
+      'Lấy huy hiệu thành tựu cao nhất (Đồng/Bạc/Vàng/Bạch Kim/Huyền Thoại) theo danh sách userIds',
+  })
+  async getBadgesForUsers(@Query('userIds') userIdsRaw?: string) {
+    const userIds = String(userIdsRaw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const badgeMap =
+      await this.achievementsService.getHighestBadgeForUsers(userIds);
+    return {
+      success: true,
+      data: Object.fromEntries(badgeMap.entries()),
+    };
   }
 
   @Post('evaluate')
