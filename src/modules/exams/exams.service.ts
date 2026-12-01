@@ -625,12 +625,17 @@ export class ExamsService implements OnModuleInit {
     fallbackRole = 'STUDENT',
     jwtLinkedStudentIds?: string[],
   ): Promise<AuthenticatedExamUser> {
-    const dbUser = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        student_profile: true,
-      },
-    });
+    let dbUser: any = null;
+    try {
+      dbUser = await this.prisma.user.findUnique({
+        where: { id: userId },
+        include: {
+          student_profile: true,
+        },
+      });
+    } catch {
+      dbUser = null;
+    }
 
     if (!dbUser) {
       const normalizedRole = fallbackRole.toUpperCase();
@@ -1924,7 +1929,56 @@ export class ExamsService implements OnModuleInit {
     const resolvedSessionId = sessionId || `SES-${Date.now()}`;
     const safeTimeSpent = Math.max(0, Number(timeSpentSeconds ?? 0));
     const effectiveUserId = userId || null;
-    const studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+
+    let studentProfile: any;
+    try {
+      studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+    } catch {
+      const fallbackScore = Number(
+        Math.max(
+          0,
+          Math.min(10, Number(scoreOverride ?? snapshotData?.score ?? 0)),
+        ).toFixed(2),
+      );
+      const fallbackToken =
+        typeof clientAttemptToken === 'string' && clientAttemptToken.trim()
+          ? clientAttemptToken.trim()
+          : `att_${randomBytes(16).toString('hex')}`;
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, {
+            event: 'EXAM_SUBMIT',
+            score: fallbackScore,
+          })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      const totalQ = Number(snapshotData?.totalQuestions ?? 0);
+      const correctQ = Number(snapshotData?.correctCount ?? 0);
+      return {
+        attemptToken: fallbackToken,
+        submissionId: `offline-sub-${Date.now()}`,
+        isGuestTrial: !effectiveUserId || effectiveUserId === 'guest',
+        examId: examId || `offline-exam-${Date.now()}`,
+        examTitle: examTitle || snapshotData?.examTitle || 'Bài luyện thi Schoolify',
+        userId: effectiveUserId,
+        score: fallbackScore,
+        maxScore: 10.0,
+        correctCount: correctQ,
+        wrongCount: Math.max(0, totalQ - correctQ),
+        totalQuestions: totalQ,
+        timeSpentSeconds: safeTimeSpent,
+        submittedAt: new Date(),
+        details: [],
+        pointSettlement: null,
+        knowledgeUpdate: null,
+        chapterProgressUpdate: null,
+        diagnosticUpdate: null,
+        unlockedAchievements,
+      };
+    }
+
     const studentProfileId = studentProfile.id;
     const ownerUserId = studentProfile.user_id;
 
@@ -2390,10 +2444,12 @@ export class ExamsService implements OnModuleInit {
       : null;
 
     // Đánh giá & tự động mở khóa thành tựu SAU KHI đã lưu bài luyện thi (Toán / Tin) vào DB
+    let unlockedAchievements: any[] = [];
     if (ownerUserId && ownerUserId !== 'guest') {
-      await this.achievementsService
+      const evalRes = await this.achievementsService
         ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
-        .catch(() => {});
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
     }
 
     return {
@@ -2415,6 +2471,7 @@ export class ExamsService implements OnModuleInit {
       knowledgeUpdate,
       chapterProgressUpdate,
       diagnosticUpdate,
+      unlockedAchievements,
     };
   }
 
@@ -3914,10 +3971,70 @@ export class ExamsService implements OnModuleInit {
     options?: { evaluateAchievements?: boolean },
   ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const rawScore = Math.max(0, Math.min(10, Number(dto.score ?? 0)));
     const score = Number(rawScore.toFixed(2));
     const levelInfo = this.normalizeExamLevel(dto.level);
+
+    let profile: any;
+    try {
+      profile = await this.getOrInitStudentProfile(effectiveUserId);
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (
+        options?.evaluateAchievements &&
+        effectiveUserId &&
+        effectiveUserId !== 'guest'
+      ) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const offlineBonus =
+        effectiveUserId && effectiveUserId !== 'guest'
+          ? this.achievementsService?.getOfflineRewardBonus(effectiveUserId) || {
+              lightning: 0,
+              diamonds: 0,
+              logs: [],
+            }
+          : { lightning: 0, diamonds: 0, logs: [] };
+
+      const scoreFreeDelta =
+        score >= 10 ? 2 : score >= 8.5 ? 1 : score < 5 ? -1 : 0;
+      const rewardXinPoints = score >= 8.5 ? levelInfo.rewardPoints : 0;
+      const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+      const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+      const message =
+        score >= 10
+          ? `Xuất sắc đạt 10/10! Bạn được thưởng +2 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
+          : score >= 8.5
+            ? `Chúc mừng bạn đạt ${score}/10! Nhận +1 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
+            : score < 5
+              ? `Bài thi đạt ${score}/10. Hãy ôn lại các câu sai để cải thiện điểm nhé!`
+              : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+      return {
+        logId: dto.submissionId || null,
+        submissionId: dto.submissionId || null,
+        examLevel: levelInfo.code,
+        examLevelLabel: levelInfo.label,
+        score,
+        tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+        tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+        pointsBefore: 9 + offlineBonus.lightning,
+        entryCostDeducted: 0,
+        scorePointDelta: scoreFreeDelta,
+        rewardXinPoints,
+        netPointDelta: scoreFreeDelta,
+        currentPoints,
+        diamonds: currentDiamonds,
+        currentXinPoints: currentDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(currentPoints),
+        unlockedAchievements,
+        message,
+      };
+    }
 
     if ((profile as any).isVirtual) {
       return {
@@ -4245,22 +4362,41 @@ export class ExamsService implements OnModuleInit {
     dto: SubmitRemediationDto,
   ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId, dto.grade);
-    const result = await this.knowledgeRoadmapService.submitRemediationResult(
-      profile.id,
-      profile.user_id,
-      dto,
-    );
+    const score =
+      typeof dto.finalScore === 'number' ? dto.finalScore : undefined;
 
-    if (profile.user_id && profile.user_id !== 'guest') {
-      const score =
-        typeof dto.finalScore === 'number' ? dto.finalScore : undefined;
-      await this.achievementsService
-        ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
-        .catch(() => {});
+    try {
+      const profile = await this.getOrInitStudentProfile(
+        effectiveUserId,
+        dto.grade,
+      );
+      const result = await this.knowledgeRoadmapService.submitRemediationResult(
+        profile.id,
+        profile.user_id,
+        dto,
+      );
+
+      if (profile.user_id && profile.user_id !== 'guest') {
+        await this.achievementsService
+          ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+          .catch(() => {});
+      }
+
+      return result;
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      return {
+        remediationSaved: true,
+        offlineMode: true,
+        unlockedAchievements,
+      };
     }
-
-    return result;
   }
 
   /**

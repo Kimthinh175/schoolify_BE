@@ -666,13 +666,52 @@ export class ForumService {
    * - Tự động cập nhật comments_count trên bài viết & replies_count trên bình luận cha.
    * - Bắn Notification cho chủ bài viết và người được phản hồi.
    */
+  private extractUserIdFromReq(req?: any): string {
+    if (!req) return '';
+    if (req.user?.id) return String(req.user.id);
+    const authHeader: string =
+      req.headers?.authorization || req.headers?.Authorization || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const cookieTok =
+      typeof req.cookies?.access_token === 'string'
+        ? req.cookies.access_token.trim()
+        : '';
+    const candidate =
+      bearer.split('.').length === 3
+        ? bearer
+        : cookieTok.split('.').length === 3
+          ? cookieTok
+          : '';
+    if (candidate) {
+      try {
+        const payload = JSON.parse(
+          Buffer.from(candidate.split('.')[1], 'base64url').toString('utf8'),
+        ) as { sub?: string; id?: string };
+        if (payload.sub || payload.id) {
+          return String(payload.sub || payload.id);
+        }
+      } catch {
+        // ignore decode error
+      }
+    }
+    const headerUserId =
+      typeof req.headers?.['x-user-id'] === 'string'
+        ? req.headers['x-user-id'].trim()
+        : '';
+    return headerUserId;
+  }
+
   async createComment(
     postIdOrSlug: string,
     dto: CreateForumCommentDto,
     currentUser?: any,
+    req?: any,
   ) {
     let authorId =
       currentUser?.id ||
+      this.extractUserIdFromReq(req) ||
       dto.authorId ||
       dto.author_id ||
       dto.userId ||

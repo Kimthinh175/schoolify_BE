@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import {
   ApiBody,
@@ -97,8 +98,9 @@ export class ForumController {
     @Param('postId') postId: string,
     @Body() dto: CreateForumCommentDto,
     @CurrentUser() user: any,
+    @Req() req: any,
   ) {
-    const data = await this.forumService.createComment(postId, dto, user);
+    const data = await this.forumService.createComment(postId, dto, user, req);
     return {
       success: true,
       message: data.message,

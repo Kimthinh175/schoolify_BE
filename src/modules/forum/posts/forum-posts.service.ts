@@ -1231,11 +1231,30 @@ export class ForumPostsService {
         ? Array.from(new Set(dto.tags.map((t) => t.trim()).filter(Boolean)))
         : [subjectDisplay, `Lớp ${grade}`];
 
+    const resolved = await this.resolveRequester(
+      req,
+      currentUser,
+      undefined,
+      false,
+    ).catch(() => null);
+    const headerUserName =
+      typeof req?.headers?.['x-user-name'] === 'string'
+        ? decodeURIComponent(req.headers['x-user-name']).trim()
+        : '';
     const requesterName =
       currentUser?.fullname ||
       currentUser?.name ||
-      'Nguyễn Hoàng Minh (Học Sinh 12A1)';
-    const requesterId = currentUser?.id || 'seed-student-01';
+      resolved?.fullname ||
+      headerUserName ||
+      'Học sinh Schoolify';
+    const requesterId =
+      currentUser?.id ||
+      resolved?.id ||
+      (typeof req?.headers?.['x-user-id'] === 'string'
+        ? req.headers['x-user-id'].trim()
+        : '') ||
+      'seed-student-01';
+    const requesterEmail = currentUser?.email || resolved?.email || undefined;
 
     const mockPost = {
       id: `mock-post-${Date.now()}`,
@@ -1284,7 +1303,7 @@ export class ForumPostsService {
         ?.evaluateForUser(requesterId, {
           event: 'FORUM_POST',
           userName: requesterName,
-          userEmail: currentUser?.email,
+          userEmail: requesterEmail,
         })
         .catch(() => null);
       unlockedAchievements = evalRes?.newlyUnlocked || [];
