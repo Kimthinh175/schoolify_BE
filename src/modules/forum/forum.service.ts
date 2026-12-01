@@ -26,6 +26,7 @@ import { CreateForumCommentDto } from './dto/create-comment.dto';
 import { UpdateForumCommentDto } from './dto/update-comment.dto';
 import { ToggleReactionDto } from './dto/toggle-reaction.dto';
 import { CreateForumReportDto } from './dto/create-forum-report.dto';
+import { ForumModerationService } from './moderation/forum-moderation.service';
 
 const AUTHOR_SELECT = {
   id: true,
@@ -57,6 +58,7 @@ export class ForumService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly achievementsService?: AchievementsService,
+    @Optional() private readonly moderationService?: ForumModerationService,
   ) {}
 
   /**
@@ -1161,31 +1163,44 @@ export class ForumService {
         });
 
         if (!post) {
-          throw new NotFoundException(
-            `Không tìm thấy bài viết "${dto.targetId}".`,
-          );
+          // Nếu bài viết là bài seed/offline chưa có trong DB, vẫn ghi nhận sang hàng đợi kiểm duyệt Admin
+          return this.mockCreateReport(dto, reporterId, currentUser);
         }
         resolvedPostId = post.id;
       } else {
         const comment = await this.prisma.forumComment.findUnique({
           where: { id: dto.targetId },
-          select: { id: true },
+          select: { id: true, status: true },
         });
 
         if (
           !comment ||
           (comment as any).status === ForumCommentStatus.DELETED
         ) {
-          throw new NotFoundException(
-            `Không tìm thấy bình luận "${dto.targetId}".`,
-          );
+          return this.mockCreateReport(dto, reporterId, currentUser);
         }
         resolvedCommentId = comment.id;
       }
 
+      // Đảm bảo reporter_id tồn tại trong bảng users (tránh lỗi khóa ngoại khi dùng id alias)
+      let dbReporterId = reporterId;
+      const existingUser = await this.prisma.user.findUnique({
+        where: { id: dbReporterId },
+        select: { id: true },
+      });
+      if (!existingUser) {
+        const fallbackUser = await this.prisma.user.findFirst({
+          select: { id: true },
+        });
+        if (!fallbackUser) {
+          return this.mockCreateReport(dto, reporterId, currentUser);
+        }
+        dbReporterId = fallbackUser.id;
+      }
+
       const report = await this.prisma.forumReport.create({
         data: {
-          reporter_id: reporterId,
+          reporter_id: dbReporterId,
           target_type: dto.targetType,
           post_id: resolvedPostId,
           comment_id: resolvedCommentId,
@@ -1196,6 +1211,31 @@ export class ForumService {
             : Prisma.JsonNull,
           status: ForumReportStatus.PENDING,
         },
+        include: {
+          reporter: {
+            select: {
+              id: true,
+              fullname: true,
+              avatar_url: true,
+              role: true,
+            },
+          },
+          post: {
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              status: true,
+            },
+          },
+          comment: {
+            select: {
+              id: true,
+              content: true,
+              status: true,
+            },
+          },
+        },
       });
 
       return {
@@ -1204,16 +1244,13 @@ export class ForumService {
           'Cảm ơn bạn đã gửi báo cáo vi phạm. Quản trị viên sẽ sớm kiểm duyệt nội dung này để giữ gìn môi trường học tập lành mạnh.',
       };
     } catch (error) {
-      if (
-        error instanceof NotFoundException ||
-        error instanceof BadRequestException
-      ) {
+      if (error instanceof BadRequestException) {
         throw error;
       }
       this.logger.warn(
         `[ForumService] DB offline fallback createReport: ${error}`,
       );
-      return this.mockCreateReport(dto, reporterId);
+      return this.mockCreateReport(dto, reporterId, currentUser);
     }
   }
 
@@ -1425,8 +1462,25 @@ export class ForumService {
     }
   }
 
-  private mockCreateReport(dto: CreateForumReportDto, reporterId: string) {
-    const reportId = `mock-rep-${Date.now()}`;
+  private mockCreateReport(
+    dto: CreateForumReportDto,
+    reporterId: string,
+    currentUser?: any,
+  ) {
+    const reportId = `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const reporterName =
+      currentUser?.fullname ||
+      currentUser?.name ||
+      dto.reporterName ||
+      'Học sinh Schoolify';
+    const reporterRole =
+      currentUser?.role || dto.reporterRole || SystemRole.USER;
+    const targetTitle =
+      dto.targetTitle?.trim() ||
+      (dto.targetType === ForumTargetType.POST
+        ? `Bài viết #${dto.targetId}`
+        : `Bình luận #${dto.targetId}`);
+
     const mockReport = {
       id: reportId,
       reporter_id: reporterId,
@@ -1434,18 +1488,43 @@ export class ForumService {
       post_id: dto.targetType === ForumTargetType.POST ? dto.targetId : null,
       comment_id:
         dto.targetType === ForumTargetType.COMMENT ? dto.targetId : null,
+      target_title: targetTitle,
       reason: dto.reason || ForumReportReason.OTHER,
       description: dto.description || null,
       evidence_urls: dto.evidenceUrls || [],
       status: ForumReportStatus.PENDING,
       created_at: new Date(),
+      reporter: {
+        id: reporterId,
+        fullname: reporterName,
+        role: reporterRole,
+      },
+      post:
+        dto.targetType === ForumTargetType.POST
+          ? {
+              id: dto.targetId,
+              title: targetTitle,
+              slug: dto.targetId,
+              status: ForumPostStatus.PUBLISHED,
+            }
+          : null,
+      comment:
+        dto.targetType === ForumTargetType.COMMENT
+          ? {
+              id: dto.targetId,
+              content: targetTitle,
+              status: ForumCommentStatus.ACTIVE,
+            }
+          : null,
     };
+
     this.mockReportsStore.set(reportId, mockReport);
+    this.moderationService?.addFallbackReport(mockReport);
 
     return {
       report: mockReport,
       message:
-        'Cảm ơn bạn đã gửi báo cáo vi phạm. Quản trị viên sẽ sớm kiểm duyệt nội dung này để giữ gìn môi trường học tập lành mạnh. (Offline Mode)',
+        'Cảm ơn bạn đã gửi báo cáo vi phạm. Quản trị viên sẽ sớm kiểm duyệt nội dung này để giữ gìn môi trường học tập lành mạnh.',
     };
   }
 }

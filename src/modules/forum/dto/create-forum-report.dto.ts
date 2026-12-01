@@ -51,4 +51,28 @@ export class CreateForumReportDto {
   @IsString()
   @IsOptional()
   userId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Tiêu đề bài viết hoặc trích đoạn bình luận bị báo cáo',
+    example: 'Toán 12: Tìm m để hàm số bậc ba đồng biến...',
+  })
+  @IsString()
+  @IsOptional()
+  targetTitle?: string;
+
+  @ApiPropertyOptional({
+    description: 'Tên hiển thị của người báo cáo (dùng khi chạy fallback/offline)',
+    example: 'Nguyễn Hoàng Minh',
+  })
+  @IsString()
+  @IsOptional()
+  reporterName?: string;
+
+  @ApiPropertyOptional({
+    description: 'Vai trò người báo cáo (Học sinh / Giáo viên / Admin)',
+    example: 'Học sinh',
+  })
+  @IsString()
+  @IsOptional()
+  reporterRole?: string;
 }

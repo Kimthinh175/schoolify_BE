@@ -37,18 +37,36 @@ export class ForumModerationService {
       id: 'mock-rep-01',
       reporter_id: 'seed-student-01',
       target_type: ForumTargetType.POST,
-      post_id: 'demo-post-1',
+      post_id: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
       comment_id: null,
+      target_title:
+        'Toán 11: Tìm số nghiệm của phương trình sin(2x) - √3cos(2x) = 1 trên khoảng (0; 2π)',
       reason: ForumReportReason.SPAM,
       description: 'Nội dung có chứa liên kết quảng cáo không phù hợp',
+      evidence_urls: [],
       status: ForumReportStatus.PENDING,
-      created_at: new Date(),
+      created_at: new Date(Date.now() - 15 * 60 * 1000),
       reporter: {
         id: 'seed-student-01',
         fullname: 'Lê Văn Phúc',
         role: 'USER',
       },
+      post: {
+        id: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
+        title:
+          'Toán 11: Tìm số nghiệm của phương trình sin(2x) - √3cos(2x) = 1 trên khoảng (0; 2π)',
+        slug: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
+        status: ForumPostStatus.PUBLISHED,
+      },
     });
+  }
+
+  /**
+   * Đăng ký một báo cáo mới vào kho chung (dùng khi DB offline hoặc báo cáo bài viết seed)
+   */
+  addFallbackReport(report: any) {
+    if (!report?.id) return;
+    this.mockReports.set(report.id, report);
   }
 
   private checkSuperAdmin(currentUser?: any) {
@@ -352,20 +370,41 @@ export class ForumModerationService {
         this.prisma.forumReport.count({ where }),
       ]);
 
+      const fallbackList = Array.from(this.mockReports.values()).filter((r) => {
+        if (r.id === 'mock-rep-01' && reports.length > 0) return false;
+        if (query.status && r.status !== query.status) return false;
+        if (query.targetType && r.target_type !== query.targetType) return false;
+        return !reports.some((dbRep) => dbRep.id === r.id);
+      });
+
+      const merged = [...fallbackList, ...reports].sort(
+        (a, b) =>
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime(),
+      );
+      const mergedTotal = total + fallbackList.length;
+
       return {
-        data: reports,
-        total,
+        data: merged,
+        total: mergedTotal,
         page,
         limit,
-        total_pages: Math.ceil(total / limit),
+        total_pages: Math.ceil(mergedTotal / limit) || 1,
       };
     } catch (error) {
       this.logger.warn(`[ForumModeration] DB offline fallback getReports: ${error}`);
-      const list = Array.from(this.mockReports.values()).filter((r) => {
-        if (query.status && r.status !== query.status) return false;
-        if (query.targetType && r.target_type !== query.targetType) return false;
-        return true;
-      });
+      const list = Array.from(this.mockReports.values())
+        .filter((r) => {
+          if (query.status && r.status !== query.status) return false;
+          if (query.targetType && r.target_type !== query.targetType)
+            return false;
+          return true;
+        })
+        .sort(
+          (a, b) =>
+            new Date(b.created_at || 0).getTime() -
+            new Date(a.created_at || 0).getTime(),
+        );
       return {
         data: list,
         total: list.length,
@@ -394,6 +433,32 @@ export class ForumModerationService {
       });
 
       if (!report) {
+        if (this.mockReports.has(reportId)) {
+          const existing = this.mockReports.get(reportId);
+          const updated = {
+            ...existing,
+            status: dto.status,
+            moderation_action: dto.moderationAction || 'NONE',
+            admin_note: dto.adminNote || null,
+            resolved_by_id: resolverId,
+            resolved_at: new Date(),
+          };
+          this.mockReports.set(reportId, updated);
+          if (
+            dto.moderationAction === 'HIDE_CONTENT' &&
+            existing?.target_type === ForumTargetType.POST &&
+            existing?.post_id
+          ) {
+            this.mockHiddenPosts.add(existing.post_id);
+          }
+          return {
+            report: updated,
+            message:
+              dto.status === ForumReportStatus.RESOLVED
+                ? 'Đã duyệt và xử lý báo cáo vi phạm thành công'
+                : 'Đã từ chối báo cáo vi phạm',
+          };
+        }
         throw new NotFoundException(`Không tìm thấy báo cáo vi phạm "${reportId}".`);
       }
 
