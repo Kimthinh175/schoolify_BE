@@ -8,4 +8,4 @@ import { AchievementsService } from './achievements.service';
   providers: [AchievementsService],
   exports: [AchievementsService],
 })
-export class AchievementsModule {}
+export class AchievementsModule { }

@@ -1251,32 +1251,32 @@ async function seedForumData(
         comment_id?: string;
         reaction_type: ForumReactionType;
       }[] = [
-        {
-          user_id: teacherUserId,
-          target_type: ForumTargetType.POST,
-          post_id: post.id,
-          reaction_type: ForumReactionType.LIKE,
-        },
-        {
-          user_id: adminUserId,
-          target_type: ForumTargetType.POST,
-          post_id: post.id,
-          reaction_type:
-            idx % 2 === 0 ? ForumReactionType.HELPFUL : ForumReactionType.LOVE,
-        },
-        {
-          user_id: studentUserId,
-          target_type: ForumTargetType.COMMENT,
-          comment_id: rootComment.id,
-          reaction_type: ForumReactionType.HELPFUL,
-        },
-        {
-          user_id: adminUserId,
-          target_type: ForumTargetType.COMMENT,
-          comment_id: rootComment.id,
-          reaction_type: ForumReactionType.LIKE,
-        },
-      ];
+          {
+            user_id: teacherUserId,
+            target_type: ForumTargetType.POST,
+            post_id: post.id,
+            reaction_type: ForumReactionType.LIKE,
+          },
+          {
+            user_id: adminUserId,
+            target_type: ForumTargetType.POST,
+            post_id: post.id,
+            reaction_type:
+              idx % 2 === 0 ? ForumReactionType.HELPFUL : ForumReactionType.LOVE,
+          },
+          {
+            user_id: studentUserId,
+            target_type: ForumTargetType.COMMENT,
+            comment_id: rootComment.id,
+            reaction_type: ForumReactionType.HELPFUL,
+          },
+          {
+            user_id: adminUserId,
+            target_type: ForumTargetType.COMMENT,
+            comment_id: rootComment.id,
+            reaction_type: ForumReactionType.LIKE,
+          },
+        ];
 
       if (nestedReplyId) {
         reactionRows.push({
