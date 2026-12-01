@@ -28,6 +28,8 @@ import {
   QuestionFormat,
   QuestionIssueType,
 } from '@prisma/client';
+import { OnModuleInit } from '@nestjs/common';
+import { ensureGrade12DgnlThptBankSeeded } from './grade12-dgnl-thpt-seed.constant';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import {
   CurriculumChapterDef,
@@ -44,6 +46,20 @@ export const EXAM_LEVEL_COSTS = {
   MEDIUM: 4,   // Trung bình: 4đ/bài -> 9đ làm được 2 bài
   ADVANCED: 9, // Giỏi: 9đ/bài -> 9đ làm được 1 bài
 } as const;
+
+export type ExamTrackType =
+  | 'STANDARD'
+  | 'DGNL_PRACTICE'
+  | 'DGNL_TEST'
+  | 'GRADUATION_REVIEW'
+  | 'GRADUATION_EXAM';
+
+interface StructuredPartSpec {
+  format: QuestionFormat;
+  count: number;
+  pointsPerQuestion: number;
+  partTitle: string;
+}
 
 export interface AuthenticatedExamUser {
   id: string;
@@ -63,18 +79,23 @@ export function generateSecureAttemptToken(): string {
   return `att_${randomBytes(16).toString('hex')}`;
 }
 
+interface CachedQuestionPoolMeta {
+  id: string;
+  chapter_id: number | null;
+  bloom_level: BloomLevel | null;
+  topic_tag: string | null;
+  question_format?: QuestionFormat | null;
+}
+
 @Injectable()
-export class ExamsService {
+export class ExamsService implements OnModuleInit {
+  private static seededGrade12Bank = false;
+
   private readonly questionPoolCache = new Map<
     string,
     {
       expiresAt: number;
-      items: Array<{
-        id: string;
-        chapter_id: number | null;
-        bloom_level: BloomLevel | null;
-        topic_tag: string | null;
-      }>;
+      items: CachedQuestionPoolMeta[];
     }
   >();
 
@@ -92,6 +113,19 @@ export class ExamsService {
     private readonly prisma: PrismaService,
     private readonly knowledgeRoadmapService: KnowledgeRoadmapService,
   ) {}
+
+  async onModuleInit() {
+    if (ExamsService.seededGrade12Bank) return;
+    ExamsService.seededGrade12Bank = true;
+    try {
+      const inserted = await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
+      if (inserted > 0) {
+        this.invalidateQuestionPoolCache();
+      }
+    } catch {
+      // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+  }
 
   /**
    * Băm chuỗi thành số nguyên 32-bit không dấu (FNV-1a + Murmur3 avalanche)
@@ -149,7 +183,10 @@ export class ExamsService {
    * Lấy danh sách metadata (id, chapter_id, bloom_level, topic_tag) của toàn bộ bể câu hỏi theo môn + khối lớp.
    * Đọc từ Covering Index (Index-Only Scan) và cache trên RAM 5 phút để chịu tải >100,000 users với ~0ms latency.
    */
-  private async getCachedSubjectGradePoolMeta(subject: string, grade: number) {
+  private async getCachedSubjectGradePoolMeta(
+    subject: string,
+    grade: number,
+  ): Promise<CachedQuestionPoolMeta[]> {
     const cacheKey = `${subject}:g${grade}`;
     const now = Date.now();
     const cached = this.questionPoolCache.get(cacheKey);
@@ -170,17 +207,26 @@ export class ExamsService {
         chapter_id: true,
         bloom_level: true,
         topic_tag: true,
+        question_format: true,
       },
       orderBy: {
         id: 'asc',
       },
     });
 
+    const normalized: CachedQuestionPoolMeta[] = rows.map((r) => ({
+      id: r.id,
+      chapter_id: r.chapter_id,
+      bloom_level: r.bloom_level,
+      topic_tag: r.topic_tag,
+      question_format: r.question_format ?? QuestionFormat.SINGLE_CHOICE,
+    }));
+
     this.questionPoolCache.set(cacheKey, {
       expiresAt: now + 5 * 60 * 1000,
-      items: rows,
+      items: normalized,
     });
-    return rows;
+    return normalized;
   }
 
   /**
@@ -716,18 +762,33 @@ export class ExamsService {
       level,
     } = dto;
 
+    const rawExamTrack = String(dto.examTrack || '')
+      .trim()
+      .toUpperCase();
+    const normalizedExamTrack: ExamTrackType =
+      rawExamTrack === 'DGNL_PRACTICE' ||
+      rawExamTrack === 'DGNL_TEST' ||
+      rawExamTrack === 'GRADUATION_REVIEW' ||
+      rawExamTrack === 'GRADUATION_EXAM'
+        ? (rawExamTrack as ExamTrackType)
+        : 'STANDARD';
+    const isIndependentGrade12Track = normalizedExamTrack !== 'STANDARD';
+
     // 0. BẢO MẬT & KIỂM TRA ĐIỂM NĂNG LƯỢNG TẠI BACKEND (SERVER-SIDE POINT ENFORCEMENT)
     // Chỉ SUPER_ADMIN / ADMIN từ JWT đã xác thực mới được miễn kiểm tra điểm; không tin dto.skipPointCheck từ client.
     const normRole = String(userRole || '').trim().toUpperCase();
     const isPrivileged = normRole === 'ADMIN' || normRole === 'SUPER_ADMIN';
+    const effectiveLevelRaw = isIndependentGrade12Track
+      ? normalizedExamTrack
+      : level || 'BASIC';
 
     if (!isPrivileged) {
       const effectiveUserId = userId || null;
       const profile = await this.getOrInitStudentProfile(
         effectiveUserId,
-        grade ? Number(grade) : 12,
+        isIndependentGrade12Track ? 12 : grade ? Number(grade) : 12,
       );
-      const levelInfo = this.normalizeExamLevel(level || 'BASIC');
+      const levelInfo = this.normalizeExamLevel(effectiveLevelRaw);
       const currentPoints = Number(profile.exam_points ?? 0);
       const currentDiamonds = Number(profile.points ?? 0);
 
@@ -766,11 +827,11 @@ export class ExamsService {
               student_id: profile.id,
               action_type: 'START_EXAM',
               exam_level: levelInfo.code,
-              exam_title: `Đề thi ${dto.subject || 'Toán học'} - Cấp độ ${levelInfo.label}`,
+              exam_title: `Đề thi ${dto.subject || 'Toán học'} - ${levelInfo.label}`,
               points_before: currentPoints,
               points_delta: -levelInfo.costPoints,
               points_after: pointsAfter,
-              note: `Trừ ${levelInfo.costPoints} Tia Sáng (⚡) khi tạo đề thi cấp độ ${levelInfo.label}`,
+              note: `Trừ ${levelInfo.costPoints} Tia Sáng (⚡) khi tạo đề thi ${levelInfo.label}`,
             },
           });
         } else if (canPayWithDiamonds) {
@@ -785,11 +846,11 @@ export class ExamsService {
               student_id: profile.id,
               action_type: 'START_EXAM_DIAMONDS',
               exam_level: levelInfo.code,
-              exam_title: `Đề thi ${dto.subject || 'Toán học'} - Cấp độ ${levelInfo.label}`,
+              exam_title: `Đề thi ${dto.subject || 'Toán học'} - ${levelInfo.label}`,
               points_before: Math.round(currentDiamonds),
               points_delta: -levelInfo.costPoints,
               points_after: Math.round(diamondsAfter),
-              note: `Trừ ${levelInfo.costPoints} Ngọc Tri Thức (💎) khi tạo đề thi cấp độ ${levelInfo.label}`,
+              note: `Trừ ${levelInfo.costPoints} Ngọc Tri Thức (💎) khi tạo đề thi ${levelInfo.label}`,
             },
           });
         }
@@ -797,15 +858,26 @@ export class ExamsService {
     }
 
     const resolvedSubject = subject || 'toan-hoc';
-    const resolvedGrade = grade ? Number(grade) : 12;
-    const targetCount = Math.max(1, Number(totalQuestions || 10));
-    const normalizedLevelCode = this.normalizeExamLevel(level || 'BASIC').code;
+    const resolvedGrade = isIndependentGrade12Track ? 12 : grade ? Number(grade) : 12;
+    const structuredPartSpecs = this.resolveStructuredPartSpecs(
+      normalizedExamTrack,
+      resolvedSubject,
+      dto.partMix,
+    );
+    const targetCount = structuredPartSpecs
+      ? structuredPartSpecs.reduce((sum, p) => sum + p.count, 0)
+      : Math.max(1, Number(totalQuestions || 10));
+    const normalizedLevelCode = this.normalizeExamLevel(effectiveLevelRaw).code;
     const preferredBloomSet = new Set<BloomLevel>(
-      normalizedLevelCode === 'ADVANCED'
-        ? [BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
-        : normalizedLevelCode === 'MEDIUM'
-          ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG]
-          : [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU],
+      normalizedLevelCode === 'DGNL_TEST'
+        ? [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+        : normalizedLevelCode === 'DGNL_PRACTICE' || normalizedLevelCode === 'GRADUATION_EXAM'
+          ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+          : normalizedLevelCode === 'ADVANCED'
+            ? [BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+            : normalizedLevelCode === 'MEDIUM'
+              ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG]
+              : [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU],
     );
 
     const diffToBloomMap: Record<string, BloomLevel> = {
@@ -829,19 +901,45 @@ export class ExamsService {
 
     const normalizedTopicFilter =
       topicTag && topicTag !== 'ALL' ? topicTag.trim().toLowerCase() : null;
-    const targetChapterNum = chapterId ? Number(chapterId) : null;
+    const isFullSyllabusTrack =
+      normalizedExamTrack === 'DGNL_TEST' || normalizedExamTrack === 'GRADUATION_EXAM';
+    const targetChapterNum = isFullSyllabusTrack
+      ? null
+      : chapterId && Number(chapterId) > 0
+        ? Number(chapterId)
+        : null;
+    const rawFormatFilter = String(dto.questionFormatFilter || 'ALL')
+      .trim()
+      .toUpperCase();
+    const explicitFormatFilter: QuestionFormat | null =
+      rawFormatFilter === 'SINGLE_CHOICE' || rawFormatFilter === 'MULTIPLE_CHOICE'
+        ? QuestionFormat.SINGLE_CHOICE
+        : rawFormatFilter === 'TRUE_FALSE'
+          ? QuestionFormat.TRUE_FALSE
+          : rawFormatFilter === 'SHORT_ANSWER'
+            ? QuestionFormat.SHORT_ANSWER
+            : null;
+
+    const formatFilteredSubjectPool = explicitFormatFilter
+      ? (() => {
+          const matched = subjectGradePool.filter(
+            (q) => (q.question_format || QuestionFormat.SINGLE_CHOICE) === explicitFormatFilter,
+          );
+          return matched.length > 0 ? matched : subjectGradePool;
+        })()
+      : subjectGradePool;
 
     // Phân tầng bể câu hỏi:
     // Tier 1: Đúng chương + đúng topicTag (nếu có) + đúng Bloom mục tiêu
     // Tier 2: Đúng chương + đúng topicTag (nếu có) + mọi Bloom trong chương
     // Tier 3: Đúng chương + mọi topicTag trong chương
     // Tier 4: Cùng môn + cùng khối lớp (fallback cuối cùng nếu chương chưa đủ câu)
-    const tier1Pool: typeof subjectGradePool = [];
-    const tier2Pool: typeof subjectGradePool = [];
-    const tier3Pool: typeof subjectGradePool = [];
-    const tier4Pool: typeof subjectGradePool = [];
+    const tier1Pool: CachedQuestionPoolMeta[] = [];
+    const tier2Pool: CachedQuestionPoolMeta[] = [];
+    const tier3Pool: CachedQuestionPoolMeta[] = [];
+    const tier4Pool: CachedQuestionPoolMeta[] = [];
 
-    for (const item of subjectGradePool) {
+    for (const item of formatFilteredSubjectPool) {
       const matchChapter =
         targetChapterNum === null || Number(item.chapter_id) === targetChapterNum;
       const matchTopic =
@@ -912,24 +1010,32 @@ export class ExamsService {
     const poolKey = [
       resolvedSubject,
       `g${resolvedGrade}`,
+      normalizedExamTrack !== 'STANDARD' ? normalizedExamTrack : null,
       `ch${targetChapterNum ?? 'all'}`,
       normalizedLevelCode,
       explicitBloom || 'ALL',
+      explicitFormatFilter || 'ALL',
       normalizedTopicFilter || 'ALL',
     ]
+      .filter(Boolean)
       .join(':')
       .slice(0, 180);
 
     const identitySeed = studentProfileId || effectiveUid || dto.clientSeed || 'guest-default';
     const isAssessmentMode =
-      normalizedLevelCode === 'ASSESSMENT' ||
-      String(dto.practiceMode || '').toUpperCase() === 'ASSESSMENT';
+      !isIndependentGrade12Track &&
+      (normalizedLevelCode === 'ASSESSMENT' ||
+        String(dto.practiceMode || '').toUpperCase() === 'ASSESSMENT');
 
     // =========================================================================
     // PHA 2: BỐC MẪU ĐA CHU KỲ (MULTI-EPOCH COPRIME LCG STRIDE + BOUNDARY COOLDOWN)
     // =========================================================================
-    let primaryCandidatePool: typeof subjectGradePool;
+    let primaryCandidatePool: CachedQuestionPoolMeta[];
     let sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
 
     if (isAssessmentMode) {
       const diagSample = await this.sampleDiagnosticAssessmentPool({
@@ -943,6 +1049,23 @@ export class ExamsService {
       });
       primaryCandidatePool = diagSample.eligiblePool;
       sampledMeta = diagSample.sampledMeta;
+    } else if (structuredPartSpecs && structuredPartSpecs.length > 0) {
+      const structured = await this.sampleStructuredExamParts({
+        subjectGradePool: formatFilteredSubjectPool,
+        parts: structuredPartSpecs,
+        targetChapterNum,
+        normalizedTopicFilter,
+        studentProfileId,
+        identitySeed,
+        basePoolKey: poolKey,
+        wrongQuestionIdSet,
+        weakTopicSet,
+      });
+      primaryCandidatePool = formatFilteredSubjectPool;
+      sampledMeta = structured.sampledMeta;
+      for (const [qid, secMeta] of structured.sectionMetaByQuestionId.entries()) {
+        sectionMetaByQuestionId.set(qid, secMeta);
+      }
     } else {
       primaryCandidatePool =
         tier1Pool.length >= targetCount
@@ -1001,21 +1124,53 @@ export class ExamsService {
     const subjectTitle = subjectLabelMap[resolvedSubject] || resolvedSubject.toUpperCase();
 
     const sessionId = `SES-${Date.now()}`;
+    const resolvedDuration = isAssessmentMode
+      ? 15
+      : durationMinutes !== undefined
+        ? Number(durationMinutes)
+        : normalizedExamTrack === 'GRADUATION_EXAM'
+          ? resolvedSubject === 'tin-hoc'
+            ? 50
+            : 90
+          : normalizedExamTrack === 'DGNL_TEST'
+            ? resolvedSubject === 'tin-hoc'
+              ? 45
+              : 60
+            : 45;
+
     const examTitle = isAssessmentMode
       ? `Đánh giá năng lực ${subjectTitle} Lớp ${resolvedGrade} (${semesterInfo.shortLabel})`
-      : chapterDef
-        ? `Luyện Chuyên Đề: ${chapterDef.name} (Lớp ${resolvedGrade})`
-        : topicTag && topicTag !== 'ALL'
-          ? `Đề Luyện Chuyên Đề: ${topicTag} - Khối ${resolvedGrade}`
-          : `Đề Luyện Thi Ma Trận ${resolvedSubject.toUpperCase()} - Khối ${resolvedGrade}`;
+      : normalizedExamTrack === 'DGNL_PRACTICE'
+        ? `Ôn luyện Đánh giá năng lực 12 — ${subjectTitle}${chapterDef ? ` · ${chapterDef.shortName}` : ''}`
+        : normalizedExamTrack === 'DGNL_TEST'
+          ? `Bài test Đánh giá năng lực 12 — ${subjectTitle}`
+          : normalizedExamTrack === 'GRADUATION_REVIEW'
+            ? `Bài ôn tập Thi tốt nghiệp 12 — ${subjectTitle}${chapterDef ? ` · ${chapterDef.shortName}` : ''}`
+            : normalizedExamTrack === 'GRADUATION_EXAM'
+              ? `Đề luyện thi Tốt nghiệp THPT 12 (Chuẩn 2025) — ${subjectTitle}`
+              : chapterDef
+                ? `Luyện Chuyên Đề: ${chapterDef.name} (Lớp ${resolvedGrade})`
+                : topicTag && topicTag !== 'ALL'
+                  ? `Đề Luyện Chuyên Đề: ${topicTag} - Khối ${resolvedGrade}`
+                  : `Đề Luyện Thi Ma Trận ${resolvedSubject.toUpperCase()} - Khối ${resolvedGrade}`;
 
     return {
       sessionId,
       examTitle,
+      examTrack: normalizedExamTrack,
       subjectSlug: subject,
-      grade: grade ? Number(grade) : 12,
-      durationMinutes: isAssessmentMode ? 15 : durationMinutes || 45,
+      grade: resolvedGrade,
+      durationMinutes: resolvedDuration,
       totalQuestions: selectedQuestions.length,
+      sections: structuredPartSpecs
+        ? structuredPartSpecs.map((part, pIdx) => ({
+            partIndex: pIdx + 1,
+            partTitle: part.partTitle,
+            format: part.format,
+            count: part.count,
+            pointsPerQuestion: part.pointsPerQuestion,
+          }))
+        : undefined,
       poolStats: {
         poolKey: isAssessmentMode ? `${resolvedSubject}:g${resolvedGrade}:DIAGNOSTIC` : poolKey,
         poolSize: primaryCandidatePool.length,
@@ -1027,6 +1182,7 @@ export class ExamsService {
         const trapTag = q.trap_tag || this.getTrapTagByContext(q.bloom_level, q.subject);
         const qFormat = q.question_format || QuestionFormat.SINGLE_CHOICE;
         const servedEpoch = epochByQuestionId.get(q.id) ?? 0;
+        const secMeta = sectionMetaByQuestionId.get(q.id);
 
         // =====================================================================
         // PHA 4: TỰ ĐỘNG ĐẢO VỊ TRÍ ĐÁP ÁN A/B/C/D KHI SANG VÒNG LẶP MỚI (EPOCH >= 1)
@@ -1087,7 +1243,18 @@ export class ExamsService {
           title: q.title || `Câu ${idx + 1} (${cognitiveTag}): ${topic}`,
           content: q.question,
           explanation: q.explanation || '',
-          points: Number(q.default_points || 0.25),
+          points:
+            secMeta?.pointsPerQuestion ??
+            Number(
+              q.default_points ||
+                (qFormat === QuestionFormat.TRUE_FALSE
+                  ? 1.0
+                  : qFormat === QuestionFormat.SHORT_ANSWER
+                    ? 0.5
+                    : 0.25),
+            ),
+          partIndex: secMeta?.partIndex,
+          partTitle: secMeta?.partTitle,
           correctChoice,
           shortAnswerCorrect,
           statements,
@@ -1102,6 +1269,246 @@ export class ExamsService {
         };
       }),
     };
+  }
+
+  private resolveStructuredPartSpecs(
+    examTrack: ExamTrackType,
+    subjectSlug: string,
+    customPartMix?: Array<{
+      format: string;
+      count: number;
+      pointsPerQuestion?: number;
+      partTitle?: string;
+    }>,
+  ): StructuredPartSpec[] | null {
+    if (Array.isArray(customPartMix) && customPartMix.length > 0) {
+      const normalized = customPartMix
+        .map((p, idx) => {
+          const fmtRaw = String(p.format || 'SINGLE_CHOICE').toUpperCase();
+          const format =
+            fmtRaw === 'TRUE_FALSE'
+              ? QuestionFormat.TRUE_FALSE
+              : fmtRaw === 'SHORT_ANSWER'
+                ? QuestionFormat.SHORT_ANSWER
+                : QuestionFormat.SINGLE_CHOICE;
+          const count = Math.max(0, Number(p.count || 0));
+          const pointsPerQuestion =
+            p.pointsPerQuestion !== undefined
+              ? Number(p.pointsPerQuestion)
+              : format === QuestionFormat.TRUE_FALSE
+                ? 1.0
+                : format === QuestionFormat.SHORT_ANSWER
+                  ? 0.5
+                  : 0.25;
+          return {
+            format,
+            count,
+            pointsPerQuestion,
+            partTitle: p.partTitle || `Phần ${idx + 1}`,
+          };
+        })
+        .filter((p) => p.count > 0);
+      return normalized.length > 0 ? normalized : null;
+    }
+
+    if (examTrack === 'GRADUATION_EXAM') {
+      if (subjectSlug === 'tin-hoc') {
+        return [
+          {
+            format: QuestionFormat.SINGLE_CHOICE,
+            count: 24,
+            pointsPerQuestion: 0.25,
+            partTitle: 'Phần I. Trắc nghiệm nhiều phương án lựa chọn (24 câu)',
+          },
+          {
+            format: QuestionFormat.TRUE_FALSE,
+            count: 4,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần II. Trắc nghiệm Đúng / Sai (Phần chung & CS/ICT)',
+          },
+        ];
+      }
+      return [
+        {
+          format: QuestionFormat.SINGLE_CHOICE,
+          count: 12,
+          pointsPerQuestion: 0.25,
+          partTitle: 'Phần I. Trắc nghiệm nhiều phương án lựa chọn (12 câu)',
+        },
+        {
+          format: QuestionFormat.TRUE_FALSE,
+          count: 4,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần II. Trắc nghiệm Đúng / Sai (4 câu · 16 ý)',
+        },
+        {
+          format: QuestionFormat.SHORT_ANSWER,
+          count: 6,
+          pointsPerQuestion: 0.5,
+          partTitle: 'Phần III. Trắc nghiệm trả lời ngắn (6 câu)',
+        },
+      ];
+    }
+
+    if (examTrack === 'DGNL_TEST') {
+      if (subjectSlug === 'tin-hoc') {
+        return [
+          {
+            format: QuestionFormat.SINGLE_CHOICE,
+            count: 24,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần I. Tư duy logic & Kiến thức cốt lõi Tin học 12',
+          },
+          {
+            format: QuestionFormat.TRUE_FALSE,
+            count: 6,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần II. Đánh giá tình huống hệ thống & thuật toán (Đúng / Sai)',
+          },
+        ];
+      }
+      return [
+        {
+          format: QuestionFormat.SINGLE_CHOICE,
+          count: 25,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần I. Tư duy định lượng & Xử lý số liệu Toán 12',
+        },
+        {
+          format: QuestionFormat.SHORT_ANSWER,
+          count: 8,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần II. Giải quyết vấn đề — Điền đáp án',
+        },
+        {
+          format: QuestionFormat.TRUE_FALSE,
+          count: 2,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần III. Kiểm chứng mệnh đề tư duy phản biện',
+        },
+      ];
+    }
+
+    return null;
+  }
+
+  private async sampleStructuredExamParts<
+    T extends {
+      id: string;
+      chapter_id: number | null;
+      topic_tag: string | null;
+      question_format?: QuestionFormat | null;
+    },
+  >(params: {
+    subjectGradePool: T[];
+    parts: StructuredPartSpec[];
+    targetChapterNum: number | null;
+    normalizedTopicFilter: string | null;
+    studentProfileId: string | null;
+    identitySeed: string;
+    basePoolKey: string;
+    wrongQuestionIdSet: Set<string>;
+    weakTopicSet: Set<string>;
+  }): Promise<{
+    sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    sectionMetaByQuestionId: Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >;
+  }> {
+    const {
+      subjectGradePool,
+      parts,
+      targetChapterNum,
+      normalizedTopicFilter,
+      studentProfileId,
+      identitySeed,
+      basePoolKey,
+      wrongQuestionIdSet,
+      weakTopicSet,
+    } = params;
+
+    const pickedIdSet = new Set<string>();
+    const sampledMeta: Array<{ id: string; servedEpoch: number }> = [];
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    for (let idx = 0; idx < parts.length; idx++) {
+      const part = parts[idx];
+      const partIndex = idx + 1;
+      const formatPoolAll = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          (q.question_format || QuestionFormat.SINGLE_CHOICE) === part.format,
+      );
+
+      const prioritizedFormatPool = formatPoolAll.filter((q) => {
+        const matchChapter =
+          targetChapterNum === null || Number(q.chapter_id) === targetChapterNum;
+        const matchTopic =
+          !normalizedTopicFilter ||
+          Boolean(q.topic_tag && q.topic_tag.toLowerCase().includes(normalizedTopicFilter));
+        return matchChapter && matchTopic;
+      });
+
+      const candidateForFormat =
+        prioritizedFormatPool.length >= part.count
+          ? prioritizedFormatPool
+          : formatPoolAll.length > 0
+            ? formatPoolAll
+            : subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+
+      const chosenPrimary = await this.sampleAdaptivePoolWithCursor({
+        pool: candidateForFormat,
+        targetCount: part.count,
+        studentProfileId,
+        identitySeed,
+        poolKey: `${basePoolKey}:p${partIndex}:${part.format}`,
+        wrongQuestionIdSet,
+        weakTopicSet,
+      });
+
+      for (const picked of chosenPrimary) {
+        if (!pickedIdSet.has(picked.id)) {
+          pickedIdSet.add(picked.id);
+          sampledMeta.push({ id: picked.id, servedEpoch: picked.servedEpoch });
+          sectionMetaByQuestionId.set(picked.id, {
+            partIndex,
+            partTitle: part.partTitle,
+            pointsPerQuestion: part.pointsPerQuestion,
+          });
+        }
+      }
+
+      if (chosenPrimary.length < part.count) {
+        const deficit = part.count - chosenPrimary.length;
+        const remainingUnused = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+        const chosenFallback = await this.sampleAdaptivePoolWithCursor({
+          pool: remainingUnused,
+          targetCount: deficit,
+          studentProfileId,
+          identitySeed,
+          poolKey: `${basePoolKey}:p${partIndex}:fb`,
+          wrongQuestionIdSet,
+          weakTopicSet,
+        });
+        for (const picked of chosenFallback) {
+          if (!pickedIdSet.has(picked.id)) {
+            pickedIdSet.add(picked.id);
+            sampledMeta.push({ id: picked.id, servedEpoch: picked.servedEpoch });
+            sectionMetaByQuestionId.set(picked.id, {
+              partIndex,
+              partTitle: part.partTitle,
+              pointsPerQuestion: part.pointsPerQuestion,
+            });
+          }
+        }
+      }
+    }
+
+    return { sampledMeta, sectionMetaByQuestionId };
   }
 
   private normalizeMatrixSubjectSlug(raw?: string): string {
@@ -1729,12 +2136,37 @@ export class ExamsService {
 
     if (gradedFromDb) {
       const hasTrueFalse = details.some((d) => d.questionFormat === 'TRUE_FALSE');
-      if (hasTrueFalse) {
+      const hasMixedWeights =
+        hasTrueFalse ||
+        details.some(
+          (d) =>
+            Math.abs(Number(d.maxPoints || 0) - Number(details[0]?.maxPoints || 0)) > 0.001,
+        );
+      if (hasMixedWeights) {
         const totalEarned = details.reduce((s, d) => s + Number(d.pointsEarned || 0), 0);
+        const snapQuestions = Array.isArray(snapshotData?.originalExam?.questions)
+          ? snapshotData.originalExam.questions
+          : null;
+        const snapshotSumMax =
+          snapQuestions && snapQuestions.length === totalQuestions
+            ? snapQuestions.reduce(
+                (s: number, sq: any) =>
+                  s +
+                  Number(
+                    sq?.score ??
+                      sq?.points ??
+                      (sq?.type === 'TRUE_FALSE' ? 1.0 : sq?.type === 'SHORT_ANSWER' ? 0.5 : 0.25),
+                  ),
+                0,
+              )
+            : 0;
         const avgMax =
           details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) / Math.max(1, details.length);
-        const totalMax = details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
-          Math.max(0, totalQuestions - details.length) * avgMax;
+        const totalMax =
+          snapshotSumMax > 0
+            ? snapshotSumMax
+            : details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
+              Math.max(0, totalQuestions - details.length) * avgMax;
         score = totalMax > 0 ? Number(Math.min(10, (totalEarned / totalMax) * 10).toFixed(2)) : 0;
       } else {
         score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
@@ -1781,8 +2213,27 @@ export class ExamsService {
     )
       .trim()
       .toUpperCase();
+    const rawTrackSubmit = String(
+      dto.examTrack ||
+        snapshotData?.examTrack ||
+        snapshotData?.originalExam?.examTrack ||
+        '',
+    )
+      .trim()
+      .toUpperCase();
+    const resolvedExamTrack: ExamTrackType =
+      rawTrackSubmit === 'DGNL_PRACTICE' ||
+      rawTrackSubmit === 'DGNL_TEST' ||
+      rawTrackSubmit === 'GRADUATION_REVIEW' ||
+      rawTrackSubmit === 'GRADUATION_EXAM'
+        ? (rawTrackSubmit as ExamTrackType)
+        : 'STANDARD';
+    const isIndependentGrade12Track = resolvedExamTrack !== 'STANDARD';
+
     const resolvedLevelCode = this.normalizeExamLevel(
-      level || snapshotData?.level || snapshotData?.originalExam?.level || 'BASIC',
+      isIndependentGrade12Track
+        ? resolvedExamTrack
+        : level || snapshotData?.level || snapshotData?.originalExam?.level || 'BASIC',
     ).code;
 
     const resolvedTitle =
@@ -1819,9 +2270,9 @@ export class ExamsService {
       }
     }
 
-    // Cập nhật tiến độ Lộ trình Chương kiểu Duolingo (StudentChapterProgress)
+    // Cập nhật tiến độ Lộ trình Chương kiểu Duolingo (StudentChapterProgress) — chỉ cho luyện theo chương SGK
     let chapterProgressUpdate: any = null;
-    if (resolvedPracticeMode === 'TOPIC' && resolvedChapterIdNum > 0) {
+    if (resolvedPracticeMode === 'TOPIC' && resolvedChapterIdNum > 0 && !isIndependentGrade12Track) {
       chapterProgressUpdate = await this.upsertChapterProgressAfterExam({
         studentProfileId: isVirtualGuest ? null : studentProfileId,
         subjectSlug: resolvedSubjectSlug,
@@ -1832,9 +2283,10 @@ export class ExamsService {
       });
     }
 
-    // Chẩn đoán năng lực đầu vào (ASSESSMENT): lưu bảng StudentSubjectDiagnostic & tự động mở khóa cấp độ phù hợp
+    // Chẩn đoán năng lực đầu vào (ASSESSMENT): chỉ áp dụng cho bài test đầu vào, KHÔNG ghi đè bởi DGNL_TEST / GRADUATION
     const isDiagnosticExam =
-      resolvedLevelCode === 'ASSESSMENT' || resolvedPracticeMode === 'ASSESSMENT';
+      !isIndependentGrade12Track &&
+      (resolvedLevelCode === 'ASSESSMENT' || resolvedPracticeMode === 'ASSESSMENT');
     let diagnosticUpdate: any = null;
     if (isDiagnosticExam) {
       diagnosticUpdate = await this.applyDiagnosticResult({
@@ -1854,6 +2306,7 @@ export class ExamsService {
       sessionId: resolvedSessionId,
       examId: resolvedExamId,
       examTitle: resolvedTitle,
+      examTrack: resolvedExamTrack,
       subjectSlug: resolvedSubjectSlug,
       grade: resolvedGradeNum,
       chapterId: resolvedChapterIdNum || undefined,
@@ -1902,6 +2355,7 @@ export class ExamsService {
         attempt_token: attemptToken,
         student_id: studentProfileId,
         exam_title: resolvedTitle,
+        exam_type: isDiagnosticExam ? 'DIAGNOSTIC' : resolvedExamTrack,
         score: score,
         total_points: 10.0,
         time_spent_seconds: safeTimeSpent,
@@ -2658,7 +3112,17 @@ export class ExamsService {
   }
 
   normalizeExamLevel(rawLevel?: string): {
-    code: 'ASSESSMENT' | 'BASIC' | 'MEDIUM' | 'ADVANCED' | 'PROVINCIAL' | 'NATIONAL';
+    code:
+      | 'ASSESSMENT'
+      | 'BASIC'
+      | 'MEDIUM'
+      | 'ADVANCED'
+      | 'PROVINCIAL'
+      | 'NATIONAL'
+      | 'DGNL_PRACTICE'
+      | 'DGNL_TEST'
+      | 'GRADUATION_REVIEW'
+      | 'GRADUATION_EXAM';
     label: string;
     costPoints: number;
     rewardPoints: number;
@@ -2667,6 +3131,50 @@ export class ExamsService {
     const norm = String(rawLevel || 'BASIC')
       .trim()
       .toUpperCase();
+
+    if (norm === 'DGNL_PRACTICE') {
+      return {
+        code: 'DGNL_PRACTICE',
+        label: 'Ôn luyện ĐGNL 12',
+        costPoints: EXAM_LEVEL_COSTS.BASIC,
+        rewardPoints: 2,
+        maxDailyExams: 3,
+      };
+    }
+
+    if (norm === 'DGNL_TEST') {
+      return {
+        code: 'DGNL_TEST',
+        label: 'Bài test ĐGNL 12',
+        costPoints: EXAM_LEVEL_COSTS.MEDIUM,
+        rewardPoints: 5,
+        maxDailyExams: 2,
+      };
+    }
+
+    if (norm === 'GRADUATION_REVIEW' || norm === 'ON_TAP_TOT_NGHIEP') {
+      return {
+        code: 'GRADUATION_REVIEW',
+        label: 'Ôn tập Tốt nghiệp 12',
+        costPoints: EXAM_LEVEL_COSTS.BASIC,
+        rewardPoints: 2,
+        maxDailyExams: 3,
+      };
+    }
+
+    if (
+      norm === 'GRADUATION_EXAM' ||
+      norm === 'THPT_2025' ||
+      norm === 'LUYEN_THI_TOT_NGHIEP'
+    ) {
+      return {
+        code: 'GRADUATION_EXAM',
+        label: 'Luyện thi Tốt nghiệp THPT',
+        costPoints: EXAM_LEVEL_COSTS.MEDIUM,
+        rewardPoints: 5,
+        maxDailyExams: 2,
+      };
+    }
 
     if (
       norm.includes('ASSESSMENT') ||
@@ -2930,7 +3438,7 @@ export class ExamsService {
             data: {
               user_id: userId,
               grade_level: grade ? `Lớp ${grade}` : null,
-              points: 10,
+              points: 0,
               exam_points: pkgInfo.dailyFreeAllowance,
               active_package: 'FREE',
               last_daily_grant_date: today,
@@ -4159,12 +4667,14 @@ export class ExamsService {
           Boolean(prevRow?.basic_completed);
 
         // 2. Lộ trình Trung bình (MEDIUM): Chương 1 cần qua Chương 1 Cơ bản, sau đó đi tiếp độc lập theo chuỗi Trung bình
-        const mediumUnlocked =
-          mediumManual ||
-          mediumCompleted ||
-          (isFirstInTrack && Boolean(firstRow?.basic_completed)) ||
-          (isCurrentSemesterEntry && Boolean(firstHk2Row?.basic_completed)) ||
-          (idx > 0 && Boolean(prevRow?.medium_completed));
+        const mediumUnlocked = this.isMediumUnlockedForChapter({
+          idx,
+          row,
+          prevRow,
+          firstRow,
+          firstHk2Row,
+          isCurrentSemesterEntry,
+        });
 
         // 3. Lộ trình Nâng cao (ADVANCED): Chương 1 cần qua Chương 1 Trung bình, sau đó đi tiếp độc lập theo chuỗi Nâng cao
         const advancedUnlocked =
@@ -4319,8 +4829,29 @@ export class ExamsService {
     };
   }
 
+  private isMediumUnlockedForChapter(params: {
+    idx: number;
+    row: any;
+    prevRow: any;
+    firstRow: any;
+    firstHk2Row: any;
+    isCurrentSemesterEntry: boolean;
+  }): boolean {
+    const { idx, row, prevRow, firstRow, firstHk2Row, isCurrentSemesterEntry } = params;
+    return (
+      Boolean(row?.medium_unlocked_manually) ||
+      Boolean(row?.medium_completed) ||
+      (idx === 0 && Boolean(firstRow?.basic_completed)) ||
+      (isCurrentSemesterEntry && Boolean(firstHk2Row?.basic_completed)) ||
+      (idx > 0 && Boolean(prevRow?.medium_completed))
+    );
+  }
+
   /**
-   * Mở khóa nhảy cóc tới một chương học sinh đang học thực tế trên lớp ("Nhảy tới chương này") theo đúng mức độ đang xem
+   * Mở khóa nhảy cóc tới một chương học sinh đang học thực tế trên lớp ("Nhảy tới chương này") theo đúng mức độ đang xem:
+   * - Chỉ cho phép nhảy chương ở mức Cơ bản (BASIC) và Trung bình (MEDIUM).
+   * - Mức Nâng cao (ADVANCED / Khó) bắt buộc chinh phục lần lượt từng chương.
+   * - Chỉ được nhảy chương khi cấp độ tương ứng đã được mở khóa trên nhánh chuyên đề đó.
    */
   async unlockChapterJump(userId: string, dto: UnlockChapterJumpDto) {
     const profile = await this.getOrInitStudentProfile(userId, dto.grade);
@@ -4332,16 +4863,75 @@ export class ExamsService {
     const safeGrade =
       dto.grade === 10 || dto.grade === 11 || dto.grade === 12 ? dto.grade : 12;
     const targetLevel = this.normalizeExamLevel(dto.level || 'BASIC').code;
-    const chapterDef = getCurriculumChapters(normalizedSubject, safeGrade).find(
+    const allChapters = getCurriculumChapters(normalizedSubject, safeGrade);
+    const chapterDef = allChapters.find(
       (c) => c.id === Number(dto.chapterId),
     );
+    if (!chapterDef) {
+      throw new NotFoundException('Không tìm thấy chương này trong chương trình học.');
+    }
+
+    if (targetLevel === 'ADVANCED') {
+      throw new ForbiddenException(
+        'Mức Nâng cao bắt buộc làm lần lượt từng chương, không hỗ trợ nhảy chương.',
+      );
+    }
+
+    if (targetLevel !== 'BASIC' && targetLevel !== 'MEDIUM') {
+      throw new ForbiddenException(
+        'Chỉ hỗ trợ nhảy chương ở cấp độ Cơ bản và Trung bình.',
+      );
+    }
+
+    if (targetLevel === 'MEDIUM') {
+      const semesterInfo = getCurrentRealTimeSemester();
+      const trackChapters = allChapters
+        .filter((c) => c.track === chapterDef.track)
+        .sort((a, b) => a.trackOrder - b.trackOrder);
+      const progressRows = await this.prisma.studentChapterProgress.findMany({
+        where: {
+          student_id: profile.id,
+          subject: normalizedSubject,
+          grade: safeGrade,
+        },
+      });
+      const progressMap = new Map<number, (typeof progressRows)[number]>();
+      for (const r of progressRows) progressMap.set(r.chapter_id, r);
+
+      const firstChapter = trackChapters[0];
+      const firstRow = firstChapter ? progressMap.get(firstChapter.id) : null;
+      const firstHk2Chapter = trackChapters.find((c) => c.semester === 2);
+      const firstHk2Row = firstHk2Chapter
+        ? progressMap.get(firstHk2Chapter.id)
+        : null;
+
+      const trackHasMediumUnlocked = trackChapters.some((ch, idx) => {
+        const row = progressMap.get(ch.id);
+        const prevCh = idx > 0 ? trackChapters[idx - 1] : null;
+        const prevRow = prevCh ? progressMap.get(prevCh.id) : null;
+        const isCurrentSemesterEntry =
+          semesterInfo.semester === 2 && firstHk2Chapter?.id === ch.id;
+        return this.isMediumUnlockedForChapter({
+          idx,
+          row,
+          prevRow,
+          firstRow,
+          firstHk2Row,
+          isCurrentSemesterEntry,
+        });
+      });
+
+      if (!trackHasMediumUnlocked) {
+        throw new ForbiddenException(
+          'Bạn mới mở mức Cơ bản ở nhánh này — cần hoàn thành mức Cơ bản để mở khóa mức Trung bình trước khi nhảy chương.',
+        );
+      }
+    }
 
     const levelManualPatch =
-      targetLevel === 'ADVANCED'
-        ? { advanced_unlocked_manually: true }
-        : targetLevel === 'MEDIUM'
-          ? { medium_unlocked_manually: true }
-          : { unlocked_manually: true, basic_unlocked_manually: true };
+      targetLevel === 'MEDIUM'
+        ? { medium_unlocked_manually: true }
+        : { unlocked_manually: true, basic_unlocked_manually: true };
 
     const record = await this.prisma.studentChapterProgress.upsert({
       where: {
@@ -4357,7 +4947,7 @@ export class ExamsService {
         subject: normalizedSubject,
         grade: safeGrade,
         chapter_id: Number(dto.chapterId),
-        track: chapterDef?.track || 'DEFAULT',
+        track: chapterDef.track || 'DEFAULT',
         ...levelManualPatch,
       },
       update: {
@@ -4371,7 +4961,7 @@ export class ExamsService {
       grade: safeGrade,
       level: targetLevel,
       chapterId: record.chapter_id,
-      chapterName: chapterDef?.name || `Chương ${dto.chapterId}`,
+      chapterName: chapterDef.name || `Chương ${dto.chapterId}`,
     };
   }
 

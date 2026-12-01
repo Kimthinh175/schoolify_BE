@@ -182,6 +182,7 @@ model User {
   user_achievements       UserAchievement[]
   notification_preference UserNotificationPreference?
   notification_issue_reports NotificationIssueReport[]
+  user_review             UserReview?
 
   @@index([google_id])
   @@map("users")
@@ -1200,4 +1201,32 @@ model UserAchievement {
   @@unique([user_id, achievement_id])
   @@index([user_id, unlocked_at])
   @@map("user_achievements")
+}
+
+// ----------------------------------------------------
+// VERIFIED STUDENT REVIEWS (POST-EXAM TESTIMONIALS)
+// ----------------------------------------------------
+
+model UserReview {
+  id                     String   @id @default(uuid())
+  user_id                String   @unique
+  author_name            String   @db.VarChar(120)
+  author_avatar          String?  @db.VarChar(500)
+  grade_level            String?  @db.VarChar(32)
+  school_name            String?  @db.VarChar(255)
+  rating                 Int      @default(5)
+  content                String   @db.Text
+  verified_submission_id String?
+  verified_exam_title    String?  @db.VarChar(255)
+  verified_exam_score    Float?
+  completed_exam_count   Int      @default(1)
+  is_published           Boolean  @default(true)
+  created_at             DateTime @default(now())
+  updated_at             DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([is_published, created_at(sort: Desc)])
+  @@index([rating])
+  @@map("user_reviews")
 }

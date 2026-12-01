@@ -63,7 +63,7 @@ export class UsersService {
       });
 
       await tx.studentProfile.create({
-        data: { user_id: user.id, grade_level: data.grade_level || null, points: 100 },
+        data: { user_id: user.id, grade_level: data.grade_level || null, points: 0 },
       });
 
       return tx.user.findUnique({
@@ -476,7 +476,7 @@ export class UsersService {
       await this.prisma.studentProfile.create({
         data: {
           user_id: id,
-          points: 10,
+          points: 0,
           exam_points: 9,
           ...studentProfilePatch,
         },
