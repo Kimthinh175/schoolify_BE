@@ -76,10 +76,17 @@ export class ForumService {
 
   private async emitAdminReportNotification(params: {
     reporterName: string;
+    reporterRole?: string;
     targetType: ForumTargetType;
     targetTitle: string;
     reason?: string;
   }) {
+    const normalizedRole = String(params.reporterRole || '').toUpperCase();
+    // Chỉ thông báo sang Admin khi tài khoản học sinh / người dùng báo cáo
+    if (normalizedRole === 'SUPER_ADMIN' || normalizedRole === 'ADMIN') {
+      return;
+    }
+
     const targetKind =
       params.targetType === ForumTargetType.POST ? 'bài viết' : 'bình luận';
     const shortTitle =
@@ -1279,6 +1286,8 @@ export class ForumService {
           report.reporter?.fullname ||
           dto.reporterName ||
           'Học sinh Schoolify',
+        reporterRole:
+          currentUser?.role || report.reporter?.role || dto.reporterRole,
         targetType: dto.targetType,
         targetTitle:
           report.post?.title ||
@@ -1572,6 +1581,7 @@ export class ForumService {
     this.moderationService?.addFallbackReport(mockReport);
     void this.emitAdminReportNotification({
       reporterName,
+      reporterRole: String(reporterRole),
       targetType: dto.targetType,
       targetTitle,
       reason: dto.reason,
