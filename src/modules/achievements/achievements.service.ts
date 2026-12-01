@@ -121,6 +121,14 @@ export interface UnlockedAchievementEvent {
   unlockedAt: Date | string;
 }
 
+export interface UserAchievementBadge {
+  code: string;
+  title: string;
+  icon: string;
+  badgeTitle: string | null;
+  category: string;
+}
+
 const TIER_PRIORITY: Record<string, number> = {
   TIER_BRONZE: 1,
   TIER_SILVER: 2,
@@ -134,18 +142,18 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     code: 'TIER_BRONZE',
     title: 'Thành Tựu Đồng',
     description:
-      'Hoàn thành 1 trong các điều kiện: Đăng nhập lần đầu, hoặc Hoàn thành bài học đầu tiên, hoặc Đăng bài viết diễn đàn đầu tiên.',
+      'Hoàn thành đủ cả 3 điều kiện: Đăng nhập lần đầu, Hoàn thành bài luyện thi đầu tiên và Đăng bài viết diễn đàn đầu tiên.',
     icon: '🥉',
     category: 'TIER',
     rule_type: 'TIER_BRONZE',
-    threshold: 1,
+    threshold: 3,
     reward_type: 'LIGHTNING',
     reward_value: 2,
     badge_title: 'Tân Binh Học Đường',
     order: 1,
     tasks: [
       { id: 'LOGIN', label: 'Đăng nhập lần đầu', target: 1 },
-      { id: 'LESSON', label: 'Hoàn thành bài học đầu tiên', target: 1 },
+      { id: 'LESSON', label: 'Hoàn thành bài luyện thi đầu tiên', target: 1 },
       { id: 'FORUM_POST', label: 'Đăng bài trên diễn đàn đầu tiên', target: 1 },
     ],
   },
@@ -153,17 +161,17 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     code: 'TIER_SILVER',
     title: 'Thành Tựu Bạc',
     description:
-      'Hoàn thành 1 trong các điều kiện: Hoàn thành 7 bài giải, hoặc Đăng 2 bài viết diễn đàn, hoặc Học liên tục 3 ngày.',
+      'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 7 bài luyện thi, Đăng 2 bài viết diễn đàn và Học liên tục 3 ngày.',
     icon: '🥈',
     category: 'TIER',
     rule_type: 'TIER_SILVER',
-    threshold: 1,
+    threshold: 3,
     reward_type: 'LIGHTNING',
     reward_value: 5,
     badge_title: 'Học Sinh Chuyên Cần',
     order: 2,
     tasks: [
-      { id: 'SOLUTIONS', label: 'Hoàn thành 7 bài giải', target: 7 },
+      { id: 'SOLUTIONS', label: 'Hoàn thành 7 bài luyện thi', target: 7 },
       { id: 'FORUM_POSTS', label: 'Đăng 2 bài viết diễn đàn', target: 2 },
       { id: 'STREAK', label: 'Học liên tục 3 ngày', target: 3 },
     ],
@@ -172,17 +180,17 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     code: 'TIER_GOLD',
     title: 'Thành Tựu Vàng',
     description:
-      'Hoàn thành 1 trong các điều kiện: Hoàn thành 15 bài giải, hoặc Đạt điểm ≥ 8 bài kiểm tra, hoặc Học liên tục 7 ngày.',
+      'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 15 bài luyện thi, Đạt điểm ≥ 8 bài kiểm tra và Học liên tục 7 ngày.',
     icon: '🥇',
     category: 'TIER',
     rule_type: 'TIER_GOLD',
-    threshold: 1,
+    threshold: 3,
     reward_type: 'GEM',
     reward_value: 2,
     badge_title: 'Chiến Binh Xuất Sắc',
     order: 3,
     tasks: [
-      { id: 'SOLUTIONS', label: 'Hoàn thành 15 bài giải', target: 15 },
+      { id: 'SOLUTIONS', label: 'Hoàn thành 15 bài luyện thi', target: 15 },
       { id: 'HIGH_SCORE_8', label: 'Đạt điểm ≥ 8 bài kiểm tra', target: 1 },
       { id: 'STREAK', label: 'Học liên tục 7 ngày', target: 7 },
     ],
@@ -191,17 +199,17 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     code: 'TIER_PLATINUM',
     title: 'Thành Tựu Bạch Kim',
     description:
-      'Hoàn thành 1 trong các điều kiện: Hoàn thành 20 bài giải, hoặc Đăng 7 bài viết diễn đàn, hoặc Học liên tục 20 ngày.',
+      'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 20 bài luyện thi, Đăng 7 bài viết diễn đàn và Học liên tục 20 ngày.',
     icon: '💠',
     category: 'TIER',
     rule_type: 'TIER_PLATINUM',
-    threshold: 1,
+    threshold: 3,
     reward_type: 'GEM',
     reward_value: 2,
     badge_title: 'Bậc Thầy Tri Thức',
     order: 4,
     tasks: [
-      { id: 'SOLUTIONS', label: 'Hoàn thành 20 bài giải', target: 20 },
+      { id: 'SOLUTIONS', label: 'Hoàn thành 20 bài luyện thi', target: 20 },
       { id: 'FORUM_POSTS', label: 'Đăng 7 bài viết diễn đàn', target: 7 },
       { id: 'STREAK', label: 'Học liên tục 20 ngày', target: 20 },
     ],
@@ -210,17 +218,17 @@ export const FIVE_TIERS_CONFIG: Record<string, TierConfig> = {
     code: 'TIER_LEGENDARY',
     title: 'Thành Tựu Huyền Thoại',
     description:
-      'Hoàn thành 1 trong các điều kiện: Hoàn thành 30 bài giải, hoặc Học liên tục 30 ngày, hoặc Đạt Top 1 bảng xếp hạng đầu tiên.',
+      'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 30 bài luyện thi, Học liên tục 30 ngày và Đạt Top 1 bảng xếp hạng đầu tiên.',
     icon: '👑',
     category: 'TIER',
     rule_type: 'TIER_LEGENDARY',
-    threshold: 1,
+    threshold: 3,
     reward_type: 'GEM',
     reward_value: 3,
     badge_title: 'Huyền Thoại Schoolify',
     order: 5,
     tasks: [
-      { id: 'SOLUTIONS', label: 'Hoàn thành 30 bài giải', target: 30 },
+      { id: 'SOLUTIONS', label: 'Hoàn thành 30 bài luyện thi', target: 30 },
       { id: 'STREAK', label: 'Học liên tục 30 ngày', target: 30 },
       {
         id: 'TOP1_LEADERBOARD',
@@ -883,7 +891,7 @@ export class AchievementsService {
           },
           {
             id: 'LESSON',
-            label: 'Hoàn thành bài học đầu tiên',
+            label: 'Hoàn thành bài luyện thi đầu tiên',
             current: Math.min(1, metrics.solutionsCount || 0),
             target: 1,
             completed: (metrics.solutionsCount || 0) >= 1,
@@ -901,7 +909,7 @@ export class AchievementsService {
         return [
           {
             id: 'SOLUTIONS',
-            label: 'Hoàn thành 7 bài giải',
+            label: 'Hoàn thành 7 bài luyện thi',
             current: metrics.solutionsCount || 0,
             target: 7,
             completed: (metrics.solutionsCount || 0) >= 7,
@@ -926,7 +934,7 @@ export class AchievementsService {
         return [
           {
             id: 'SOLUTIONS',
-            label: 'Hoàn thành 15 bài giải',
+            label: 'Hoàn thành 15 bài luyện thi',
             current: metrics.solutionsCount || 0,
             target: 15,
             completed: (metrics.solutionsCount || 0) >= 15,
@@ -951,7 +959,7 @@ export class AchievementsService {
         return [
           {
             id: 'SOLUTIONS',
-            label: 'Hoàn thành 20 bài giải',
+            label: 'Hoàn thành 20 bài luyện thi',
             current: metrics.solutionsCount || 0,
             target: 20,
             completed: (metrics.solutionsCount || 0) >= 20,
@@ -976,7 +984,7 @@ export class AchievementsService {
         return [
           {
             id: 'SOLUTIONS',
-            label: 'Hoàn thành 30 bài giải',
+            label: 'Hoàn thành 30 bài luyện thi',
             current: metrics.solutionsCount || 0,
             target: 30,
             completed: (metrics.solutionsCount || 0) >= 30,
@@ -1041,7 +1049,7 @@ export class AchievementsService {
 
       if (tierConfig) {
         const tasks = this.computeTierTasks(ach.code, metrics);
-        isEligible = tasks.some((t) => t.completed);
+        isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
       } else {
         const progress = getMetricNumber(metrics, ach.rule_type);
         isEligible = progress >= (ach.threshold || 1);
@@ -1167,7 +1175,7 @@ export class AchievementsService {
 
         if (tierConfig) {
           const tasks = this.computeTierTasks(ach.code, metrics);
-          isEligible = tasks.some((t) => t.completed);
+          isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
         } else {
           const progress = getMetricNumber(metrics, ach.rule_type);
           isEligible = progress >= Math.max(1, ach.threshold || 1);
@@ -1340,14 +1348,17 @@ export class AchievementsService {
             completedTasksCount = tasks.filter((t) => t.completed).length;
             progressPct = isUnlocked
               ? 100
-              : Math.max(
-                  ...tasks.map((t) =>
-                    Math.min(
+              : Math.min(
+                  100,
+                  Math.round(
+                    (tasks.reduce(
+                      (sum, t) =>
+                        sum + Math.min(1, t.current / Math.max(1, t.target)),
+                      0,
+                    ) /
+                      Math.max(1, tasks.length)) *
                       100,
-                      Math.round((t.current / Math.max(1, t.target)) * 100),
-                    ),
                   ),
-                  0,
                 );
           } else {
             const rawVal = metrics
@@ -1369,7 +1380,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? 1 : ach.threshold,
+            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
             badgeTitle: tierDef?.badge_title || null,
             rewardType,
             rewardValue,
@@ -1378,9 +1389,11 @@ export class AchievementsService {
             rewardGem,
             progress: isUnlocked ? 100 : progressPct,
             completedTasksCount: isUnlocked
-              ? Math.max(1, completedTasksCount)
+              ? tierDef
+                ? tierDef.tasks.length
+                : Math.max(1, completedTasksCount)
               : completedTasksCount,
-            totalTasksCount: tierDef ? 1 : tasks.length || 1,
+            totalTasksCount: tierDef ? tierDef.tasks.length : tasks.length || 1,
             tasks,
             unlocked: isUnlocked,
             unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
@@ -1480,14 +1493,17 @@ export class AchievementsService {
           if (isUnlocked) {
             progressPct = 100;
           } else if (tierDef && tasks.length > 0) {
-            progressPct = Math.max(
-              ...tasks.map((t) =>
-                Math.min(
+            progressPct = Math.min(
+              100,
+              Math.round(
+                (tasks.reduce(
+                  (sum, t) =>
+                    sum + Math.min(1, t.current / Math.max(1, t.target)),
+                  0,
+                ) /
+                  Math.max(1, tasks.length)) *
                   100,
-                  Math.round((t.current / Math.max(1, t.target)) * 100),
-                ),
               ),
-              0,
             );
           } else {
             const rawVal = getMetricNumber(extendedMetrics, ach.rule_type);
@@ -1505,7 +1521,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? 1 : ach.threshold,
+            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
             badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
             rewardType,
             rewardValue,
@@ -1514,9 +1530,11 @@ export class AchievementsService {
             rewardGem,
             progress: progressPct,
             completedTasksCount: isUnlocked
-              ? Math.max(1, completedTasksCount)
+              ? tierDef
+                ? tierDef.tasks.length
+                : Math.max(1, completedTasksCount)
               : completedTasksCount,
-            totalTasksCount: tierDef ? 1 : tasks.length || 1,
+            totalTasksCount: tierDef ? tierDef.tasks.length : tasks.length || 1,
             tasks,
             unlocked: isUnlocked,
             unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
@@ -1871,7 +1889,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? 1 : ach.threshold,
+            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -1940,7 +1958,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? 1 : ach.threshold,
+            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -2164,6 +2182,83 @@ export class AchievementsService {
         .catch(() => {});
 
       return { success: true };
+    }
+  }
+
+  /**
+   * Trả về huy hiệu cao nhất mà từng user đang sở hữu (phục vụ gắn huy hiệu lên bài đăng & bình luận Diễn đàn).
+   * Ưu tiên 5 cấp bậc TIER cao nhất (Huyền Thoại > Bạch Kim > Vàng > Bạc > Đồng), sau đó mới tới thành tựu mở khóa gần nhất.
+   */
+  async getHighestBadgeForUsers(
+    userIds: string[],
+  ): Promise<Map<string, UserAchievementBadge>> {
+    const result = new Map<string, UserAchievementBadge>();
+    const uniqueIds = Array.from(
+      new Set(userIds.map((id) => String(id || '').trim()).filter(Boolean)),
+    );
+    if (uniqueIds.length === 0) return result;
+
+    const pickBetterBadge = (
+      current: UserAchievementBadge | undefined,
+      candidate: UserAchievementBadge,
+    ): UserAchievementBadge => {
+      if (!current) return candidate;
+      const curRank = TIER_PRIORITY[current.code] || 0;
+      const nextRank = TIER_PRIORITY[candidate.code] || 0;
+      if (nextRank > curRank) return candidate;
+      return current;
+    };
+
+    try {
+      const rows = await this.prisma.userAchievement.findMany({
+        where: { user_id: { in: uniqueIds } },
+        orderBy: { unlocked_at: 'desc' },
+        include: {
+          achievement: {
+            select: {
+              code: true,
+              title: true,
+              icon: true,
+              category: true,
+            },
+          },
+        },
+      });
+
+      for (const row of rows) {
+        if (!row.achievement) continue;
+        const tierDef = FIVE_TIERS_CONFIG[row.achievement.code];
+        const candidate: UserAchievementBadge = {
+          code: row.achievement.code,
+          title: row.achievement.title,
+          icon: row.achievement.icon || '🏆',
+          badgeTitle: tierDef?.badge_title || row.achievement.title,
+          category: row.achievement.category,
+        };
+        result.set(
+          row.user_id,
+          pickBetterBadge(result.get(row.user_id), candidate),
+        );
+      }
+
+      return result;
+    } catch {
+      for (const ua of this.mockUserAchievements) {
+        if (!uniqueIds.includes(ua.user_id) || !ua.achievement) continue;
+        const tierDef = FIVE_TIERS_CONFIG[ua.achievement.code];
+        const candidate: UserAchievementBadge = {
+          code: ua.achievement.code,
+          title: ua.achievement.title,
+          icon: ua.achievement.icon || '🏆',
+          badgeTitle: tierDef?.badge_title || ua.achievement.title,
+          category: ua.achievement.category,
+        };
+        result.set(
+          ua.user_id,
+          pickBetterBadge(result.get(ua.user_id), candidate),
+        );
+      }
+      return result;
     }
   }
 }

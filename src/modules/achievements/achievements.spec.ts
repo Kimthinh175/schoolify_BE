@@ -113,7 +113,7 @@ describe('AchievementsModule (Unit Tests)', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       forumPost: {
-        count: jest.fn().mockResolvedValue(0),
+        count: jest.fn().mockResolvedValue(1),
       },
       forumComment: {
         count: jest.fn().mockResolvedValue(0),
@@ -150,7 +150,15 @@ describe('AchievementsModule (Unit Tests)', () => {
     service = module.get<AchievementsService>(AchievementsService);
   });
 
-  it('auto-unlocks LIGHTNING tier (1-of-3) and GEM achievement inside $transaction', async () => {
+  it('does NOT unlock TIER_BRONZE until ALL 3 conditions are completed', async () => {
+    prisma.forumPost.count.mockResolvedValueOnce(0);
+    const partialRes = await service.evaluateForUser('u1', { event: 'LOGIN' });
+    expect(partialRes.newlyUnlocked.map((a) => a.code)).not.toContain(
+      'TIER_BRONZE',
+    );
+  });
+
+  it('auto-unlocks LIGHTNING tier (all 3-of-3) and GEM achievement inside $transaction', async () => {
     const res = await service.evaluateForUser('u1', { event: 'LOGIN' });
     expect(res.newlyUnlocked).toHaveLength(2);
     expect(res.newlyUnlocked.map((a) => a.code)).toEqual([

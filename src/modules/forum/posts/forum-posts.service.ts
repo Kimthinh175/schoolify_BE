@@ -27,7 +27,10 @@ try {
   // Fallback sang lưu file tĩnh local
 }
 import { createHmac, randomBytes } from 'crypto';
-import { AchievementsService } from '../../achievements/achievements.service';
+import {
+  AchievementsService,
+  UserAchievementBadge,
+} from '../../achievements/achievements.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
@@ -470,6 +473,7 @@ export class ForumPostsService {
     post: any,
     bookmarkedSet: Set<string>,
     reactionMap: Map<string, ForumReactionType>,
+    badgeMap?: Map<string, UserAchievementBadge>,
   ) {
     const subjectDisplay = this.normalizeSubjectDisplay(post.subject);
     const subjectSlug =
@@ -543,17 +547,25 @@ export class ForumPostsService {
       time_ago: timeAgo,
       timeAgo,
       author: post.author
-        ? {
-            id: post.author.id,
-            fullname: post.author.fullname,
-            avatar_url:
-              post.author.avatar_url ||
-              'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
-            role: authorRoleCode,
-            role_label: authorRoleLabel,
-            grade: authorGradeLabel,
-            badge_title: post.author.student_profile?.equipped_frame || null,
-          }
+        ? (() => {
+            const authorIdStr = String(post.author.id || post.author_id || '');
+            const ownedBadge = badgeMap?.get(authorIdStr) || null;
+            return {
+              id: post.author.id,
+              fullname: post.author.fullname,
+              avatar_url:
+                post.author.avatar_url ||
+                'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
+              role: authorRoleCode,
+              role_label: authorRoleLabel,
+              grade: authorGradeLabel,
+              badge_title:
+                ownedBadge?.badgeTitle ||
+                post.author.student_profile?.equipped_frame ||
+                null,
+              achievement_badge: ownedBadge,
+            };
+          })()
         : null,
     };
   }
@@ -778,8 +790,17 @@ export class ForumPostsService {
       posts = mockList.slice(skip, skip + limit);
     }
 
+    const postAuthorIds = posts
+      .map((p) => String(p.author?.id || p.author_id || ''))
+      .filter(Boolean);
+    const badgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(postAuthorIds)
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+
     const items = posts.map((post) =>
-      this.formatPostResponse(post, bookmarkedSet, reactionMap),
+      this.formatPostResponse(post, bookmarkedSet, reactionMap, badgeMap),
     );
 
     const totalPages = Math.max(1, Math.ceil(totalItems / limit));
@@ -1025,10 +1046,18 @@ export class ForumPostsService {
       relatedPostsRaw = [];
     }
 
+    const detailAuthorId = String(post.author?.id || post.author_id || '');
+    const detailBadgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(detailAuthorId ? [detailAuthorId] : [])
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+
     const formattedPost = this.formatPostResponse(
       { ...post, views_count: currentViewsCount },
       bookmarkedSet,
       reactionMap,
+      detailBadgeMap,
     );
 
     return {
@@ -1150,7 +1179,19 @@ export class ForumPostsService {
         unlockedAchievements = evalRes?.newlyUnlocked || [];
       }
 
-      const formatted = this.formatPostResponse(created, new Set(), new Map());
+      const createdBadgeMap =
+        (await this.achievementsService
+          ?.getHighestBadgeForUsers(
+            created.author_id ? [created.author_id] : [],
+          )
+          .catch(() => new Map<string, UserAchievementBadge>())) ||
+        new Map<string, UserAchievementBadge>();
+      const formatted = this.formatPostResponse(
+        created,
+        new Set(),
+        new Map(),
+        createdBadgeMap,
+      );
       return {
         post: formatted,
         unlockedAchievements,
@@ -1249,7 +1290,17 @@ export class ForumPostsService {
       unlockedAchievements = evalRes?.newlyUnlocked || [];
     }
 
-    const formatted = this.formatPostResponse(mockPost, new Set(), new Map());
+    const mockBadgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(requesterId ? [requesterId] : [])
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+    const formatted = this.formatPostResponse(
+      mockPost,
+      new Set(),
+      new Map(),
+      mockBadgeMap,
+    );
     return {
       post: formatted,
       unlockedAchievements,
