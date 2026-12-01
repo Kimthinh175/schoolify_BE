@@ -283,4 +283,53 @@ describe('AchievementsModule (Unit Tests)', () => {
       data: { points: { increment: 7 } },
     });
   });
+
+  it('auto-unlocks custom achievement (rule_type=CUSTOM, category=LEARNING) and returns custom badge for Forum', async () => {
+    jest
+      .spyOn(
+        service as unknown as { persistOfflineStoreToDisk: () => void },
+        'persistOfflineStoreToDisk',
+      )
+      .mockImplementation(() => {});
+
+    prisma.achievement.create.mockRejectedValueOnce(new Error('DB offline'));
+    const created = await service.createAchievement({
+      code: 'TRY_TEST',
+      title: 'thành tựu đỉnh',
+      description: 'Hoàn thành 1 bài luyện thi',
+      icon: '🏆',
+      category: 'LEARNING',
+      ruleType: 'CUSTOM',
+      threshold: 1,
+      rewardGem: 2,
+      badgeTitle: 'tân binh',
+    });
+    expect(created).toMatchObject({
+      code: 'TRY_TEST',
+      badge_title: 'tân binh',
+    });
+
+    prisma.achievement.findMany.mockRejectedValueOnce(new Error('DB offline'));
+    const evalRes = await service.evaluateForUser('u-custom-1', {
+      event: 'EXAM_SUBMIT',
+      score: 7.5,
+    });
+    const tryEvt = evalRes.newlyUnlocked.find((a) => a.code === 'TRY_TEST');
+    expect(tryEvt).toBeDefined();
+    expect(tryEvt).toMatchObject({
+      code: 'TRY_TEST',
+      badgeTitle: 'tân binh',
+      rewardGem: 2,
+    });
+
+    prisma.userAchievement.findMany.mockRejectedValueOnce(
+      new Error('DB offline'),
+    );
+    const badges = await service.getHighestBadgeForUsers(['u-custom-1']);
+    expect(badges.get('u-custom-1')).toMatchObject({
+      code: 'TRY_TEST',
+      badgeTitle: 'tân binh',
+      icon: '🏆',
+    });
+  });
 });

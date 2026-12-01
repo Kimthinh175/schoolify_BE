@@ -473,9 +473,110 @@ function getPrismaErrorCode(err: unknown): string | undefined {
   return undefined;
 }
 
-function getMetricNumber(metrics: ComputedMetrics, ruleType: string): number {
-  const val = (metrics as unknown as Record<string, unknown>)[ruleType];
-  return typeof val === 'number' ? val : 0;
+function resolveEffectiveRuleType(
+  rawRuleType?: string | null,
+  category?: string | null,
+  description?: string | null,
+): string {
+  const rule = String(rawRuleType || '')
+    .trim()
+    .toUpperCase();
+  if (rule && rule !== 'CUSTOM') return rule;
+
+  const desc = String(description || '').toLowerCase();
+  const cat = String(category || '')
+    .trim()
+    .toUpperCase();
+
+  if (desc.includes('10 điểm') || desc.includes('10/10')) {
+    return 'PERFECT_SCORE';
+  }
+  if (desc.includes('8.5')) {
+    return 'HIGH_SCORE_COUNT';
+  }
+  if (
+    desc.includes('8 điểm') ||
+    desc.includes('≥ 8') ||
+    desc.includes('>= 8')
+  ) {
+    return 'HIGH_SCORE_8_COUNT';
+  }
+  if (desc.includes('đăng bài') || desc.includes('bài viết')) {
+    return 'FORUM_POST_COUNT';
+  }
+  if (
+    desc.includes('bình luận') ||
+    desc.includes('trả lời') ||
+    desc.includes('thảo luận')
+  ) {
+    return 'FORUM_COMMENT_COUNT';
+  }
+  if (
+    desc.includes('liên tục') ||
+    desc.includes('chuỗi') ||
+    desc.includes('điểm danh')
+  ) {
+    return 'STREAK_DAYS';
+  }
+  if (desc.includes('đăng nhập')) {
+    return 'LOGIN_COUNT';
+  }
+  if (desc.includes('top 1') || desc.includes('xếp hạng')) {
+    return 'TOP1_LEADERBOARD';
+  }
+  if (
+    desc.includes('luyện thi') ||
+    desc.includes('bài thi') ||
+    desc.includes('bài học') ||
+    desc.includes('bài giải') ||
+    cat === 'LEARNING' ||
+    cat === 'EXAM'
+  ) {
+    return 'EXAM_COUNT';
+  }
+  if (cat === 'FORUM') return 'FORUM_POST_COUNT';
+  if (cat === 'SCORE') return 'HIGH_SCORE_8_COUNT';
+  if (cat === 'STREAK') return 'STREAK_DAYS';
+  if (cat === 'LEADERBOARD') return 'TOP1_LEADERBOARD';
+
+  return rule || 'CUSTOM';
+}
+
+function getMetricNumber(
+  metrics: ComputedMetrics,
+  ruleType: string,
+  category?: string | null,
+  description?: string | null,
+): number {
+  const effective = resolveEffectiveRuleType(ruleType, category, description);
+  switch (effective) {
+    case 'EXAM_COUNT':
+      return metrics.solutionsCount || metrics.EXAM_COUNT || 0;
+    case 'HIGH_SCORE_8_COUNT':
+      return metrics.highScore8Count || 0;
+    case 'HIGH_SCORE_COUNT':
+      return metrics.highScoreCount || metrics.HIGH_SCORE_COUNT || 0;
+    case 'PERFECT_SCORE':
+      return metrics.perfectScoreCount || metrics.PERFECT_SCORE || 0;
+    case 'FORUM_POST_COUNT':
+      return metrics.forumPostsCount || 0;
+    case 'FORUM_COMMENT_COUNT':
+      return metrics.forumCommentCount || metrics.FORUM_COMMENT_COUNT || 0;
+    case 'DAILY_CLAIM':
+    case 'STREAK_DAYS':
+      return Math.max(
+        metrics.streakDays || 0,
+        metrics.dailyClaimCount || metrics.DAILY_CLAIM || 0,
+      );
+    case 'LOGIN_COUNT':
+      return metrics.hasLoggedIn ? 1 : 0;
+    case 'TOP1_LEADERBOARD':
+      return metrics.isTop1Leaderboard ? 1 : 0;
+    default: {
+      const val = (metrics as unknown as Record<string, unknown>)[effective];
+      return typeof val === 'number' ? val : 0;
+    }
+  }
 }
 
 @Injectable()
@@ -1150,7 +1251,12 @@ export class AchievementsService {
         const tasks = this.computeTierTasks(ach.code, metrics);
         isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
       } else {
-        const progress = getMetricNumber(metrics, ach.rule_type);
+        const progress = getMetricNumber(
+          metrics,
+          ach.rule_type,
+          ach.category,
+          ach.description,
+        );
         isEligible = progress >= (ach.threshold || 1);
       }
 
@@ -1209,8 +1315,12 @@ export class AchievementsService {
         ledger.diamonds += rewardGem;
       }
 
-      if (tierConfig?.badge_title) {
-        ledger.highestTitle = tierConfig.badge_title;
+      const resolvedBadgeTitle =
+        ach.badge_title || tierConfig?.badge_title || null;
+      if (resolvedBadgeTitle) {
+        if (tierConfig?.badge_title || !ledger.highestTitle) {
+          ledger.highestTitle = resolvedBadgeTitle;
+        }
       }
 
       const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
@@ -1220,8 +1330,8 @@ export class AchievementsService {
           type: 'success',
           category: 'REWARD',
           title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
-          message: tierConfig
-            ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${tierConfig.badge_title}".`
+          message: resolvedBadgeTitle
+            ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận ${rewardLabel}! Danh hiệu: "${resolvedBadgeTitle}".`
             : `Bạn đã đạt "${ach.description}" và nhận ${rewardLabel}!`,
           link: '/student/achievements',
         })
@@ -1234,7 +1344,7 @@ export class AchievementsService {
         rewardAmount: rewardValue,
         rewardLightning,
         rewardGem,
-        badgeTitle: tierConfig?.badge_title || null,
+        badgeTitle: resolvedBadgeTitle,
         unlockedAt: now.toISOString(),
       });
     }
@@ -1280,7 +1390,12 @@ export class AchievementsService {
           const tasks = this.computeTierTasks(ach.code, metrics);
           isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
         } else {
-          const progress = getMetricNumber(metrics, ach.rule_type);
+          const progress = getMetricNumber(
+            metrics,
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
           isEligible = progress >= Math.max(1, ach.threshold || 1);
         }
 
@@ -1465,7 +1580,12 @@ export class AchievementsService {
                 );
           } else {
             const rawVal = metrics
-              ? getMetricNumber(metrics, ach.rule_type)
+              ? getMetricNumber(
+                  metrics,
+                  ach.rule_type,
+                  ach.category,
+                  ach.description,
+                )
               : 0;
             progressPct = isUnlocked
               ? 100
@@ -1609,7 +1729,12 @@ export class AchievementsService {
               ),
             );
           } else {
-            const rawVal = getMetricNumber(extendedMetrics, ach.rule_type);
+            const rawVal = getMetricNumber(
+              extendedMetrics,
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            );
             progressPct = Math.min(
               100,
               Math.round((rawVal / Math.max(1, ach.threshold || 1)) * 100),
@@ -2308,12 +2433,15 @@ export class AchievementsService {
     if (uniqueIds.length === 0) return result;
 
     const pickBetterBadge = (
-      current: UserAchievementBadge | undefined,
-      candidate: UserAchievementBadge,
-    ): UserAchievementBadge => {
+      current:
+        (UserAchievementBadge & { hasExplicitTitle?: boolean }) | undefined,
+      candidate: UserAchievementBadge & { hasExplicitTitle?: boolean },
+    ): UserAchievementBadge & { hasExplicitTitle?: boolean } => {
       if (!current) return candidate;
-      const curRank = TIER_PRIORITY[current.code] || 0;
-      const nextRank = TIER_PRIORITY[candidate.code] || 0;
+      const curRank =
+        TIER_PRIORITY[current.code] || (current.hasExplicitTitle ? 0.5 : 0);
+      const nextRank =
+        TIER_PRIORITY[candidate.code] || (candidate.hasExplicitTitle ? 0.5 : 0);
       if (nextRank > curRank) return candidate;
       return current;
     };
@@ -2334,38 +2462,77 @@ export class AchievementsService {
         },
       });
 
+      const ranked = new Map<
+        string,
+        UserAchievementBadge & { hasExplicitTitle?: boolean }
+      >();
       for (const row of rows) {
         if (!row.achievement) continue;
         const tierDef = FIVE_TIERS_CONFIG[row.achievement.code];
-        const candidate: UserAchievementBadge = {
+        const storedAch = this.mockAchievements.get(row.achievement.code);
+        const explicitTitle =
+          storedAch?.badge_title || tierDef?.badge_title || null;
+        const candidate: UserAchievementBadge & {
+          hasExplicitTitle?: boolean;
+        } = {
           code: row.achievement.code,
           title: row.achievement.title,
           icon: row.achievement.icon || '🏆',
-          badgeTitle: tierDef?.badge_title || row.achievement.title,
+          badgeTitle: explicitTitle || row.achievement.title,
           category: row.achievement.category,
+          hasExplicitTitle: Boolean(explicitTitle),
         };
-        result.set(
+        ranked.set(
           row.user_id,
-          pickBetterBadge(result.get(row.user_id), candidate),
+          pickBetterBadge(ranked.get(row.user_id), candidate),
         );
+      }
+
+      for (const [uid, badge] of ranked.entries()) {
+        result.set(uid, {
+          code: badge.code,
+          title: badge.title,
+          icon: badge.icon,
+          badgeTitle: badge.badgeTitle,
+          category: badge.category,
+        });
       }
 
       return result;
     } catch {
+      const ranked = new Map<
+        string,
+        UserAchievementBadge & { hasExplicitTitle?: boolean }
+      >();
       for (const ua of this.mockUserAchievements) {
         if (!uniqueIds.includes(ua.user_id) || !ua.achievement) continue;
+        const storedAch = this.mockAchievements.get(ua.achievement.code);
         const tierDef = FIVE_TIERS_CONFIG[ua.achievement.code];
-        const candidate: UserAchievementBadge = {
+        const explicitTitle =
+          storedAch?.badge_title || tierDef?.badge_title || null;
+        const candidate: UserAchievementBadge & {
+          hasExplicitTitle?: boolean;
+        } = {
           code: ua.achievement.code,
-          title: ua.achievement.title,
-          icon: ua.achievement.icon || '🏆',
-          badgeTitle: tierDef?.badge_title || ua.achievement.title,
-          category: ua.achievement.category,
+          title: storedAch?.title || ua.achievement.title,
+          icon: storedAch?.icon || ua.achievement.icon || '🏆',
+          badgeTitle: explicitTitle || ua.achievement.title,
+          category: storedAch?.category || ua.achievement.category,
+          hasExplicitTitle: Boolean(explicitTitle),
         };
-        result.set(
+        ranked.set(
           ua.user_id,
-          pickBetterBadge(result.get(ua.user_id), candidate),
+          pickBetterBadge(ranked.get(ua.user_id), candidate),
         );
+      }
+      for (const [uid, badge] of ranked.entries()) {
+        result.set(uid, {
+          code: badge.code,
+          title: badge.title,
+          icon: badge.icon,
+          badgeTitle: badge.badgeTitle,
+          category: badge.category,
+        });
       }
       return result;
     }
