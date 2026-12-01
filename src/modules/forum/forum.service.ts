@@ -81,12 +81,6 @@ export class ForumService {
     targetTitle: string;
     reason?: string;
   }) {
-    const normalizedRole = String(params.reporterRole || '').toUpperCase();
-    // Chỉ thông báo sang Admin khi tài khoản học sinh / người dùng báo cáo
-    if (normalizedRole === 'SUPER_ADMIN' || normalizedRole === 'ADMIN') {
-      return;
-    }
-
     const targetKind =
       params.targetType === ForumTargetType.POST ? 'bài viết' : 'bình luận';
     const shortTitle =
