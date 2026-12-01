@@ -1737,6 +1737,7 @@ export class ForumPostsService {
   async uploadForumAttachment(
     file: Express.Multer.File | undefined,
     req?: any,
+    requestedFolder?: string,
   ) {
     if (!file || !file.buffer) {
       throw new BadRequestException({
@@ -1768,10 +1769,18 @@ export class ForumPostsService {
       });
     }
 
-    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-    const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-    const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
-    const folder = 'schoolify_forum';
+    const cleanEnv = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
+    const cloudName = cleanEnv(process.env.CLOUDINARY_CLOUD_NAME);
+    const apiKey = cleanEnv(process.env.CLOUDINARY_API_KEY);
+    const apiSecret = cleanEnv(process.env.CLOUDINARY_API_SECRET);
+    const allowedFolders = new Set([
+      'schoolify_forum',
+      'schoolify_forum/reports',
+    ]);
+    const folder =
+      requestedFolder && allowedFolders.has(requestedFolder.trim())
+        ? requestedFolder.trim()
+        : 'schoolify_forum';
 
     const hasRealCloudinary =
       Boolean(cloudinary && streamifier && cloudName && apiKey && apiSecret) &&

@@ -316,11 +316,16 @@ export class ForumPostsController {
   async uploadForumImage(
     @UploadedFile() file: Express.Multer.File,
     @Req() req: any,
+    @Query('folder') folder?: string,
   ) {
-    const data = await this.forumPostsService.uploadForumAttachment(file, req);
+    const data = await this.forumPostsService.uploadForumAttachment(
+      file,
+      req,
+      folder,
+    );
     return {
       success: true,
-      message: 'Tải ảnh chụp đề bài lên thành công!',
+      message: 'Tải ảnh lên Cloudinary thành công!',
       data,
     };
   }
