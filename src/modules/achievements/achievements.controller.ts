@@ -29,6 +29,15 @@ import {
   UpdateAchievementDto,
 } from './dto/achievement.dto';
 
+interface RequestUser {
+  id?: string;
+  role?: string;
+}
+
+interface RequestWithHeaders {
+  headers?: Record<string, string | string[] | undefined>;
+}
+
 @ApiTags('Achievements (Thành tựu & Huy hiệu)')
 @Controller(['achievements', 'api/v1/achievements'])
 export class AchievementsController {
@@ -39,8 +48,15 @@ export class AchievementsController {
   @ApiOperation({
     summary: 'Danh sách thành tựu toàn hệ thống (kèm tiến độ nếu đã đăng nhập)',
   })
-  async list(@CurrentUser() user: any, @Req() req: any) {
-    const userId = user?.id || (req?.headers?.['x-user-id'] as string) || null;
+  async list(
+    @CurrentUser() user: RequestUser | undefined,
+    @Req() req: RequestWithHeaders,
+  ) {
+    const rawHeaderUserId = req?.headers?.['x-user-id'];
+    const headerUserId = Array.isArray(rawHeaderUserId)
+      ? rawHeaderUserId[0]
+      : rawHeaderUserId;
+    const userId = user?.id || headerUserId || null;
     const data = await this.achievementsService.listAchievements(userId);
     return { success: true, data };
   }
@@ -50,8 +66,10 @@ export class AchievementsController {
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Kiểm tra và lấy thành tựu của bản thân' })
-  async myAchievements(@CurrentUser() user: any) {
-    const data = await this.achievementsService.listAchievements(user.id);
+  async myAchievements(@CurrentUser() user: RequestUser) {
+    const data = await this.achievementsService.listAchievements(
+      user?.id || null,
+    );
     return { success: true, data };
   }
 
@@ -104,7 +122,9 @@ export class AchievementsController {
   @Roles(SystemRole.SUPER_ADMIN)
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Trao tặng thành tựu thủ công cho học sinh (Admin)' })
+  @ApiOperation({
+    summary: 'Trao tặng thành tựu thủ công cho học sinh (Admin)',
+  })
   async award(@Body() body: AwardAchievementDto) {
     const data = await this.achievementsService.awardAchievement(
       body.userId,
@@ -118,7 +138,9 @@ export class AchievementsController {
   @Roles(SystemRole.SUPER_ADMIN)
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Khôi phục / Nạp lại 5 cấp danh hiệu chuẩn (Admin)' })
+  @ApiOperation({
+    summary: 'Khôi phục / Nạp lại 5 cấp danh hiệu chuẩn (Admin)',
+  })
   async seedDefaults() {
     await this.achievementsService.ensureSeedCatalog();
     return {

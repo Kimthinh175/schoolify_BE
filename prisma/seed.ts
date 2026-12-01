@@ -1531,7 +1531,9 @@ async function main() {
 }
 
 async function seedDefaultAchievements() {
-  console.log('🏆 Đang nạp danh mục Thành tựu & Danh hiệu chuẩn (reward_type + reward_value)...');
+  console.log(
+    '🏆 Đang nạp danh mục Thành tựu & Danh hiệu chuẩn (reward_type + reward_value)...',
+  );
   const catalog = [
     {
       code: 'TIER_BRONZE',
@@ -1662,7 +1664,8 @@ async function seedDefaultAchievements() {
     {
       code: 'FORUM_HELPER_5',
       title: 'Người Bạn Đồng Hành',
-      description: 'Đóng góp 5 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      description:
+        'Đóng góp 5 lời giải hoặc bình luận học thuật trên Diễn đàn.',
       icon: '💬',
       category: 'FORUM',
       rule_type: 'FORUM_COMMENT_COUNT',
@@ -1673,7 +1676,8 @@ async function seedDefaultAchievements() {
     {
       code: 'FORUM_MENTOR_20',
       title: 'Cố Vấn Cộng Đồng',
-      description: 'Đóng góp 20 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      description:
+        'Đóng góp 20 lời giải hoặc bình luận học thuật trên Diễn đàn.',
       icon: '🎓',
       category: 'FORUM',
       rule_type: 'FORUM_COMMENT_COUNT',
@@ -1702,7 +1706,9 @@ async function seedDefaultAchievements() {
       },
     });
   }
-  console.log(`✅ Đã đồng bộ ${catalog.length} thành tựu & danh hiệu vào PostgreSQL!`);
+  console.log(
+    `✅ Đã đồng bộ ${catalog.length} thành tựu & danh hiệu vào PostgreSQL!`,
+  );
 }
 
 main()

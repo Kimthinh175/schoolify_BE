@@ -4,10 +4,34 @@ import { AchievementsService } from './achievements.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../../database/prisma.service';
 
+interface MockPrismaClient {
+  user: { findUnique: jest.Mock };
+  achievement: {
+    findMany: jest.Mock;
+    upsert: jest.Mock;
+    create: jest.Mock;
+    findUnique: jest.Mock;
+    update: jest.Mock;
+  };
+  userAchievement: {
+    findMany: jest.Mock;
+    findUnique: jest.Mock;
+    create: jest.Mock;
+    count: jest.Mock;
+  };
+  studentProfile: { findFirst: jest.Mock; update: jest.Mock };
+  forumPost: { count: jest.Mock };
+  forumComment: { count: jest.Mock };
+  examSubmission: { count: jest.Mock; findMany: jest.Mock };
+  studentChapterProgress: { count: jest.Mock };
+  examPointLog: { count: jest.Mock; findMany: jest.Mock; create: jest.Mock };
+  $transaction: jest.Mock;
+}
+
 describe('AchievementsModule (Unit Tests)', () => {
   let controller: AchievementsController;
   let service: AchievementsService;
-  let prisma: any;
+  let prisma: MockPrismaClient;
   let notificationsService: { createForUser: jest.Mock };
 
   beforeEach(async () => {
@@ -61,22 +85,27 @@ describe('AchievementsModule (Unit Tests)', () => {
           },
         ]),
         upsert: jest.fn().mockResolvedValue({}),
-        create: jest.fn().mockImplementation(({ data }) =>
-          Promise.resolve({ id: 'ach-new', created_at: new Date(), ...data }),
-        ),
+        create: jest
+          .fn()
+          .mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+            Promise.resolve({ id: 'ach-new', created_at: new Date(), ...data }),
+          ),
         findUnique: jest.fn(),
         update: jest.fn(),
       },
       userAchievement: {
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockImplementation(({ data }) =>
-          Promise.resolve({
-            id: `ua-${data.achievement_id}`,
-            ...data,
-            unlocked_at: new Date(),
-          }),
-        ),
+        create: jest
+          .fn()
+          .mockImplementation(
+            ({ data }: { data: { achievement_id: string } }) =>
+              Promise.resolve({
+                id: `ua-${data.achievement_id}`,
+                ...data,
+                unlocked_at: new Date(),
+              }),
+          ),
         count: jest.fn().mockResolvedValue(0),
       },
       studentProfile: {
@@ -101,7 +130,11 @@ describe('AchievementsModule (Unit Tests)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({}),
       },
-      $transaction: jest.fn().mockImplementation(async (cb) => cb(prisma)),
+      $transaction: jest
+        .fn()
+        .mockImplementation((cb: (tx: MockPrismaClient) => Promise<unknown>) =>
+          cb(prisma),
+        ),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -129,15 +162,15 @@ describe('AchievementsModule (Unit Tests)', () => {
       where: { id: 'sp-1' },
       data: { exam_points: { increment: 2 } },
     });
-    expect(prisma.examPointLog.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          student_id: 'sp-1',
-          action_type: 'ACHIEVEMENT_REWARD',
-          points_delta: 2,
-        }),
-      }),
-    );
+    expect(prisma.examPointLog.create).toHaveBeenCalledTimes(1);
+    const pointLogCall = prisma.examPointLog.create.mock.calls[0] as [
+      { data: Record<string, unknown> },
+    ];
+    expect(pointLogCall[0].data).toMatchObject({
+      student_id: 'sp-1',
+      action_type: 'ACHIEVEMENT_REWARD',
+      points_delta: 2,
+    });
     expect(prisma.studentProfile.update).toHaveBeenCalledWith({
       where: { id: 'sp-1' },
       data: { points: { increment: 5 } },
@@ -179,12 +212,14 @@ describe('AchievementsModule (Unit Tests)', () => {
       rewardValue: 3,
     });
     expect(res.success).toBe(true);
-    expect(prisma.achievement.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        code: 'FORUM_STAR',
-        reward_type: 'LIGHTNING',
-        reward_value: 3,
-      }),
+    expect(prisma.achievement.create).toHaveBeenCalledTimes(1);
+    const createCall = prisma.achievement.create.mock.calls[0] as [
+      { data: Record<string, unknown> },
+    ];
+    expect(createCall[0].data).toMatchObject({
+      code: 'FORUM_STAR',
+      reward_type: 'LIGHTNING',
+      reward_value: 3,
     });
   });
 });

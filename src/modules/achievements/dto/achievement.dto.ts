@@ -12,17 +12,25 @@ import {
 export type AchievementRewardType = 'LIGHTNING' | 'GEM';
 
 export class CreateAchievementDto {
-  @ApiProperty({ example: 'QUIZ_MASTER_10', description: 'Mã định danh duy nhất (in hoa)' })
+  @ApiProperty({
+    example: 'QUIZ_MASTER_10',
+    description: 'Mã định danh duy nhất (in hoa)',
+  })
   @IsString()
   @IsNotEmpty()
   code: string;
 
-  @ApiProperty({ example: 'Bậc Thầy Luyện Đề', description: 'Tên hiển thị thành tựu' })
+  @ApiProperty({
+    example: 'Bậc Thầy Luyện Đề',
+    description: 'Tên hiển thị thành tựu',
+  })
   @IsString()
   @IsNotEmpty()
   title: string;
 
-  @ApiPropertyOptional({ example: 'Hoàn thành 10 bài luyện thi đạt từ 8 điểm trở lên.' })
+  @ApiPropertyOptional({
+    example: 'Hoàn thành 10 bài luyện thi đạt từ 8 điểm trở lên.',
+  })
   @IsOptional()
   @IsString()
   description?: string;

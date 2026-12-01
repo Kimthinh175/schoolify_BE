@@ -34,10 +34,89 @@ export interface TierConfig {
 }
 
 export interface EvaluateAchievementContext {
-  event?: 'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
+  event?:
+    'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
   score?: number;
   userName?: string;
   userEmail?: string;
+}
+
+export interface AchievementRecord {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  icon: string;
+  category: string;
+  rule_type: string;
+  threshold: number;
+  reward_type: string;
+  reward_value: number;
+  badge_title?: string | null;
+  is_active: boolean;
+  created_at: Date;
+}
+
+export interface MockUserAchievementRecord {
+  id: string;
+  user_id: string;
+  user: {
+    id: string;
+    fullname: string;
+    email: string;
+    avatar_url: string | null;
+    role: string;
+  };
+  achievement_id: string;
+  achievement: {
+    id: string;
+    code: string;
+    title: string;
+    icon: string;
+    category: string;
+    reward_type: AchievementRewardType;
+    reward_value: number;
+  };
+  progress: number;
+  unlocked_at: Date;
+}
+
+export interface ComputedMetrics {
+  hasLoggedIn: boolean;
+  forumPostsCount: number;
+  forumCommentCount: number;
+  solutionsCount: number;
+  highScore8Count: number;
+  highScoreCount: number;
+  perfectScoreCount: number;
+  dailyClaimCount: number;
+  streakDays: number;
+  isTop1Leaderboard: boolean;
+  EXAM_COUNT: number;
+  HIGH_SCORE_COUNT: number;
+  PERFECT_SCORE: number;
+  DAILY_CLAIM: number;
+  FORUM_COMMENT_COUNT: number;
+}
+
+export interface UnlockedAchievementEvent {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  icon: string;
+  category: string;
+  rule_type: string;
+  threshold: number;
+  reward_type: string;
+  reward_value: number;
+  is_active: boolean;
+  created_at: Date;
+  rewardType: AchievementRewardType;
+  rewardValue: number;
+  rewardAmount: number;
+  badgeTitle: string | null;
+  unlockedAt: Date | string;
 }
 
 const TIER_PRIORITY: Record<string, number> = {
@@ -262,15 +341,37 @@ const DEFAULT_ACHIEVEMENT_CATALOG: Array<{
   },
 ];
 
-function normalizeRewardType(raw?: unknown): AchievementRewardType {
-  return String(raw || 'GEM').toUpperCase() === 'LIGHTNING' ? 'LIGHTNING' : 'GEM';
+function normalizeRewardType(raw?: string | null): AchievementRewardType {
+  return (raw || 'GEM').toUpperCase() === 'LIGHTNING' ? 'LIGHTNING' : 'GEM';
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string') return msg;
+  }
+  return 'Unknown error';
+}
+
+function getPrismaErrorCode(err: unknown): string | undefined {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return undefined;
+}
+
+function getMetricNumber(metrics: ComputedMetrics, ruleType: string): number {
+  const val = (metrics as unknown as Record<string, unknown>)[ruleType];
+  return typeof val === 'number' ? val : 0;
 }
 
 @Injectable()
 export class AchievementsService {
   private readonly logger = new Logger(AchievementsService.name);
 
-  private mockAchievements = new Map<string, any>(
+  private mockAchievements = new Map<string, AchievementRecord>(
     DEFAULT_ACHIEVEMENT_CATALOG.map((item, idx) => [
       item.code,
       {
@@ -290,7 +391,7 @@ export class AchievementsService {
     ]),
   );
 
-  private mockUserAchievements: any[] = [
+  private mockUserAchievements: MockUserAchievementRecord[] = [
     {
       id: 'ua-1',
       user_id: 'usr-1',
@@ -488,8 +589,10 @@ export class AchievementsService {
           },
         });
       }
-    } catch (err: any) {
-      this.logger.warn(`[ensureSeedCatalog] DB offline fallback: ${err?.message}`);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[ensureSeedCatalog] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       DEFAULT_ACHIEVEMENT_CATALOG.forEach((item, idx) => {
         if (!this.mockAchievements.has(item.code)) {
           this.mockAchievements.set(item.code, {
@@ -641,8 +744,8 @@ export class AchievementsService {
       (topPointProfile &&
         topPointProfile.user_id === userId &&
         topPointProfile.points > 0) ||
-        studentProfile?.equipped_frame?.toUpperCase().includes('TOP1') ||
-        studentProfile?.equipped_frame?.toUpperCase().includes('LEGENDARY'),
+      studentProfile?.equipped_frame?.toUpperCase().includes('TOP1') ||
+      studentProfile?.equipped_frame?.toUpperCase().includes('LEGENDARY'),
     );
 
     return {
@@ -666,7 +769,7 @@ export class AchievementsService {
     };
   }
 
-  private computeTierTasks(tierCode: string, metrics: any) {
+  private computeTierTasks(tierCode: string, metrics: ComputedMetrics) {
     switch (tierCode) {
       case 'TIER_BRONZE':
         return [
@@ -803,7 +906,7 @@ export class AchievementsService {
     context?: EvaluateAchievementContext,
   ) {
     const m = this.getOrInitOfflineMetrics(userId, context);
-    const metrics = {
+    const metrics: ComputedMetrics = {
       ...m,
       EXAM_COUNT: m.solutionsCount,
       HIGH_SCORE_COUNT: m.highScoreCount,
@@ -817,7 +920,7 @@ export class AchievementsService {
         .filter((u) => u.user_id === userId)
         .map((u) => u.achievement_id),
     );
-    const newlyUnlocked: any[] = [];
+    const newlyUnlocked: UnlockedAchievementEvent[] = [];
 
     let ledger = this.offlineRewardLedger.get(userId);
     if (!ledger) {
@@ -839,9 +942,7 @@ export class AchievementsService {
         const tasks = this.computeTierTasks(ach.code, metrics);
         isEligible = tasks.some((t) => t.completed);
       } else {
-        const progress = Number(
-          metrics[ach.rule_type as keyof typeof metrics] || 0,
-        );
+        const progress = getMetricNumber(metrics, ach.rule_type);
         isEligible = progress >= (ach.threshold || 1);
       }
 
@@ -849,7 +950,7 @@ export class AchievementsService {
 
       const now = new Date();
       const rewardType = normalizeRewardType(
-        ach.reward_type ?? tierConfig?.reward_type,
+        ach.reward_type || tierConfig?.reward_type,
       );
       const rewardValue = Math.max(
         0,
@@ -939,7 +1040,7 @@ export class AchievementsService {
    * Dùng Prisma $transaction khi ghi user_achievements + cộng thưởng để chống cộng trùng.
    */
   async evaluateForUser(userId: string, context?: EvaluateAchievementContext) {
-    if (!userId) return { newlyUnlocked: [] };
+    if (!userId) return { newlyUnlocked: [] as UnlockedAchievementEvent[] };
 
     this.recordOfflineActivity(userId, context);
 
@@ -954,7 +1055,7 @@ export class AchievementsService {
       const unlockedSet = new Set(
         existingUnlocked.map((u) => u.achievement_id),
       );
-      const newlyUnlocked: any[] = [];
+      const newlyUnlocked: UnlockedAchievementEvent[] = [];
       let highestTitleToEquip: string | null = null;
       let runningExamPoints = metrics.studentProfile?.exam_points ?? 0;
 
@@ -968,16 +1069,14 @@ export class AchievementsService {
           const tasks = this.computeTierTasks(ach.code, metrics);
           isEligible = tasks.some((t) => t.completed);
         } else {
-          const progress = Number(
-            metrics[ach.rule_type as keyof typeof metrics] || 0,
-          );
+          const progress = getMetricNumber(metrics, ach.rule_type);
           isEligible = progress >= Math.max(1, ach.threshold || 1);
         }
 
         if (!isEligible) continue;
 
         const rewardType = normalizeRewardType(
-          ach.reward_type ?? tierConfig?.reward_type,
+          ach.reward_type || tierConfig?.reward_type,
         );
         const rewardValue = Math.max(
           0,
@@ -1053,9 +1152,8 @@ export class AchievementsService {
             badgeTitle: tierConfig?.badge_title || null,
             unlockedAt: created.unlocked_at,
           });
-        } catch (txErr: any) {
-          // Bỏ qua lỗi unique P2002 nếu request song song đã mở khóa trước đó
-          if (txErr?.code === 'P2002') {
+        } catch (txErr: unknown) {
+          if (getPrismaErrorCode(txErr) === 'P2002') {
             unlockedSet.add(ach.id);
             continue;
           }
@@ -1073,9 +1171,9 @@ export class AchievementsService {
       }
 
       return { newlyUnlocked };
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.logger.warn(
-        `[evaluateForUser] DB offline fallback for ${userId}: ${err?.message}`,
+        `[evaluateForUser] DB offline fallback for ${userId}: ${getErrorMessage(err)}`,
       );
       return this.evaluateOfflineForUser(userId, context);
     }
@@ -1093,7 +1191,7 @@ export class AchievementsService {
         string,
         { progress: number; unlocked_at: Date }
       >();
-      let metrics: any = null;
+      let metrics: ComputedMetrics | null = null;
 
       if (userId) {
         await this.evaluateForUser(userId);
@@ -1116,7 +1214,7 @@ export class AchievementsService {
           const unlockInfo = unlockedMap.get(ach.id);
           const isUnlocked = Boolean(unlockInfo);
           const rewardType = normalizeRewardType(
-            ach.reward_type ?? tierDef?.reward_type,
+            ach.reward_type || tierDef?.reward_type,
           );
           const rewardValue = Math.max(
             0,
@@ -1155,7 +1253,7 @@ export class AchievementsService {
                 );
           } else {
             const rawVal = metrics
-              ? Number(metrics[ach.rule_type as keyof typeof metrics] || 0)
+              ? getMetricNumber(metrics, ach.rule_type)
               : 0;
             progressPct = isUnlocked
               ? 100
@@ -1215,8 +1313,10 @@ export class AchievementsService {
           highestTitle,
         },
       };
-    } catch (err: any) {
-      this.logger.warn(`[listAchievements] DB offline fallback: ${err?.message}`);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[listAchievements] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       if (userId) {
         await this.evaluateOfflineForUser(userId);
       }
@@ -1235,7 +1335,7 @@ export class AchievementsService {
             streakDays: 0,
             isTop1Leaderboard: false,
           };
-      const extendedMetrics = {
+      const extendedMetrics: ComputedMetrics = {
         ...userMetrics,
         EXAM_COUNT: userMetrics.solutionsCount,
         HIGH_SCORE_COUNT: userMetrics.highScoreCount,
@@ -1266,7 +1366,7 @@ export class AchievementsService {
           const unlockInfo = unlockedByUser.get(ach.id);
           const isUnlocked = Boolean(unlockInfo);
           const rewardType = normalizeRewardType(
-            ach.reward_type ?? tierDef?.reward_type,
+            ach.reward_type || tierDef?.reward_type,
           );
           const rewardValue = Math.max(
             0,
@@ -1291,10 +1391,7 @@ export class AchievementsService {
               0,
             );
           } else {
-            const rawVal = Number(
-              extendedMetrics[ach.rule_type as keyof typeof extendedMetrics] ||
-                0,
-            );
+            const rawVal = getMetricNumber(extendedMetrics, ach.rule_type);
             progressPct = Math.min(
               100,
               Math.round((rawVal / Math.max(1, ach.threshold || 1)) * 100),
@@ -1373,7 +1470,8 @@ export class AchievementsService {
     );
     const rewardValue = Math.max(
       0,
-      Number(body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount) || 0,
+      Number(body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount) ||
+        0,
     );
     const isActive =
       body?.is_active !== undefined
@@ -1397,13 +1495,15 @@ export class AchievementsService {
           is_active: isActive,
         },
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof BadRequestException) throw err;
-      if (err?.code === 'P2002') {
+      if (getPrismaErrorCode(err) === 'P2002') {
         throw new BadRequestException(`Mã thành tựu "${code}" đã tồn tại`);
       }
-      this.logger.warn(`[createAchievement] DB offline fallback: ${err?.message}`);
-      const created = {
+      this.logger.warn(
+        `[createAchievement] DB offline fallback: ${getErrorMessage(err)}`,
+      );
+      const created: AchievementRecord = {
         id: `ach-${Date.now()}`,
         code,
         title,
@@ -1431,7 +1531,7 @@ export class AchievementsService {
       if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
       await this.prisma.achievement.delete({ where: { id } });
       return { deletedId: id };
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof NotFoundException) {
         for (const [key, item] of this.mockAchievements.entries()) {
           if (item.id === id || item.code === id) {
@@ -1441,7 +1541,9 @@ export class AchievementsService {
         }
         throw err;
       }
-      this.logger.warn(`[deleteAchievement] DB offline fallback: ${err?.message}`);
+      this.logger.warn(
+        `[deleteAchievement] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       for (const [key, item] of this.mockAchievements.entries()) {
         if (item.id === id || item.code === id) {
           this.mockAchievements.delete(key);
@@ -1459,10 +1561,10 @@ export class AchievementsService {
       body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount;
     const rawIsActive = body?.is_active ?? body?.isActive;
 
-    const applyOfflineUpdate = () => {
+    const applyOfflineUpdate = (): AchievementRecord | null => {
       for (const [key, item] of this.mockAchievements.entries()) {
         if (item.id === id || item.code === id) {
-          const updated = {
+          const updated: AchievementRecord = {
             ...item,
             title:
               body?.title !== undefined
@@ -1523,7 +1625,8 @@ export class AchievementsService {
           icon: body?.icon !== undefined ? String(body.icon) : undefined,
           category:
             body?.category !== undefined ? String(body.category) : undefined,
-          rule_type: rawRuleType !== undefined ? String(rawRuleType) : undefined,
+          rule_type:
+            rawRuleType !== undefined ? String(rawRuleType) : undefined,
           threshold:
             body?.threshold !== undefined
               ? Math.max(1, Number(body.threshold) || 1)
@@ -1540,11 +1643,13 @@ export class AchievementsService {
             rawIsActive !== undefined ? Boolean(rawIsActive) : undefined,
         },
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       const offlineResult = applyOfflineUpdate();
       if (offlineResult) return offlineResult;
       if (err instanceof NotFoundException) throw err;
-      this.logger.warn(`[updateAchievement] DB offline fallback: ${err?.message}`);
+      this.logger.warn(
+        `[updateAchievement] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       throw new NotFoundException('Không tìm thấy thành tựu');
     }
   }
@@ -1560,8 +1665,10 @@ export class AchievementsService {
           data: { is_active: !existing.is_active },
         });
       }
-    } catch (err: any) {
-      this.logger.warn(`[toggleAchievement] DB offline fallback: ${err?.message}`);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[toggleAchievement] DB offline fallback: ${getErrorMessage(err)}`,
+      );
     }
 
     for (const [, item] of this.mockAchievements.entries()) {
@@ -1619,7 +1726,7 @@ export class AchievementsService {
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
           const rewardType = normalizeRewardType(
-            ach.reward_type ?? tierDef?.reward_type,
+            ach.reward_type || tierDef?.reward_type,
           );
           const rewardValue = Math.max(
             0,
@@ -1665,8 +1772,10 @@ export class AchievementsService {
           unlockedAt: u.unlocked_at.toISOString(),
         })),
       };
-    } catch (err: any) {
-      this.logger.warn(`[getAdminStats] DB offline fallback: ${err?.message}`);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[getAdminStats] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       const fallbackList = Array.from(this.mockAchievements.values());
       const unlockCountByAch = new Map<string, number>();
       for (const ua of this.mockUserAchievements) {
@@ -1680,7 +1789,7 @@ export class AchievementsService {
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
           const rewardType = normalizeRewardType(
-            ach.reward_type ?? tierDef?.reward_type,
+            ach.reward_type || tierDef?.reward_type,
           );
           const rewardValue = Math.max(
             0,
@@ -1707,8 +1816,7 @@ export class AchievementsService {
             tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
             unlocksCount,
-            createdAt:
-              ach.created_at?.toISOString?.() || new Date().toISOString(),
+            createdAt: ach.created_at.toISOString(),
             order: TIER_PRIORITY[ach.code] || 99,
           };
         })
@@ -1730,8 +1838,7 @@ export class AchievementsService {
           achievementTitle: u.achievement?.title || '',
           achievementIcon: u.achievement?.icon || '🏆',
           achievementCode: u.achievement?.code || '',
-          unlockedAt:
-            u.unlocked_at?.toISOString?.() || new Date().toISOString(),
+          unlockedAt: u.unlocked_at.toISOString(),
         })),
       };
     }
@@ -1751,12 +1858,13 @@ export class AchievementsService {
         this.prisma.achievement.findUnique({ where: { id: achievementId } }),
       ]);
 
-      if (!user) throw new NotFoundException('Không tìm thấy tài khoản người dùng');
+      if (!user)
+        throw new NotFoundException('Không tìm thấy tài khoản người dùng');
       if (!ach) throw new NotFoundException('Không tìm thấy thành tựu');
 
       const tierConfig = FIVE_TIERS_CONFIG[ach.code];
       const rewardType = normalizeRewardType(
-        ach.reward_type ?? tierConfig?.reward_type,
+        ach.reward_type || tierConfig?.reward_type,
       );
       const rewardValue = Math.max(
         0,
@@ -1835,14 +1943,16 @@ export class AchievementsService {
         .catch(() => {});
 
       return { success: true };
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (
         err instanceof NotFoundException ||
         err instanceof BadRequestException
       ) {
         throw err;
       }
-      this.logger.warn(`[awardAchievement] DB offline fallback: ${err?.message}`);
+      this.logger.warn(
+        `[awardAchievement] DB offline fallback: ${getErrorMessage(err)}`,
+      );
       const targetAch = Array.from(this.mockAchievements.values()).find(
         (a) => a.id === achievementId || a.code === achievementId,
       );
@@ -1859,7 +1969,7 @@ export class AchievementsService {
 
       const tierConfig = FIVE_TIERS_CONFIG[targetAch.code];
       const rewardType = normalizeRewardType(
-        targetAch.reward_type ?? tierConfig?.reward_type,
+        targetAch.reward_type || tierConfig?.reward_type,
       );
       const rewardValue = Math.max(
         0,
