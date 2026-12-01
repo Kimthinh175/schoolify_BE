@@ -5,20 +5,29 @@ import {
   Param,
   Patch,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
   ApiBody,
   ApiOperation,
   ApiParam,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { SystemRole } from '@prisma/client';
 import { ForumModerationService } from './forum-moderation.service';
 import { GetReportsQueryDto } from './dto/get-reports-query.dto';
 import { ResolveReportDto } from './dto/resolve-report.dto';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
+import { Roles } from '../../auth/decorators/roles.decorator';
+import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../auth/guards/roles.guard';
 
 @ApiTags('Forum Moderation (Kiểm duyệt diễn đàn Admin)')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(SystemRole.SUPER_ADMIN)
 @Controller(['api/v1/forum/moderation', 'forum/moderation'])
 export class ForumModerationController {
   constructor(

@@ -106,7 +106,11 @@ export class ForumModerationService {
   }
 
   private checkSuperAdmin(currentUser?: any) {
-    if (!currentUser) return; // Cho phép test offline nếu chưa có context
+    if (!currentUser) {
+      throw new ForbiddenException(
+        'Vui lòng đăng nhập tài khoản Quản trị viên (SUPER_ADMIN) để thực hiện thao tác kiểm duyệt.',
+      );
+    }
     const role = currentUser.role;
     const isSuperAdmin =
       role === SystemRole.SUPER_ADMIN || role === 'SUPER_ADMIN' || role === 'ADMIN';

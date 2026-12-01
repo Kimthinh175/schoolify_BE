@@ -1,6 +1,5 @@
 import { Injectable, UnauthorizedException, BadRequestException, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { OAuth2Client } from 'google-auth-library';
 import { UsersService } from '../users/users.service';
@@ -58,69 +57,34 @@ export class AuthService {
   }
 
   async login(dto: LoginDto) {
-    try {
-      const user = await this.usersService.findByEmail(dto.email);
-      if (user) {
-        const isMatch = await bcrypt.compare(dto.password, user.password_hash);
-        if (!isMatch) {
-          throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
-        }
-
-        if (!user.status) {
-          throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
-        }
-
-        await this.usersService.updateLastLogin(user.id).catch(() => {});
-
-        const payload = {
-          sub: user.id,
-          email: user.email,
-          role: user.role,
-        };
-
-        const accessToken = await this.jwtService.signAsync(payload);
-
-        return {
-          user: this.sanitizeUser(user),
-          accessToken,
-        };
-      }
-    } catch (err: any) {
-      if (err instanceof UnauthorizedException) {
-        throw err;
-      }
-      this.logger.warn(`[login] DB offline fallback: ${err?.message}`);
+    const user = await this.usersService.findByEmail(dto.email);
+    if (!user) {
+      throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
 
-    const normEmail = (dto.email || '').trim().toLowerCase();
-    const isAdminEmail =
-      normEmail === 'admin' ||
-      normEmail === 'admin@schoolify.top' ||
-      normEmail === 'admin@schoolify.edu.vn' ||
-      normEmail === 'thinh@schoolify.edu.vn';
-
-    if (isAdminEmail && dto.password === '123456') {
-      const fallbackUser = {
-        id: 'usr-admin-default-01',
-        email: normEmail.includes('@') ? normEmail : 'admin@schoolify.top',
-        fullname: 'Kim Thịnh (Super Admin)',
-        role: SystemRole.SUPER_ADMIN,
-        status: true,
-        created_at: new Date(),
-        updated_at: new Date(),
-      };
-      const accessToken = await this.jwtService.signAsync({
-        sub: fallbackUser.id,
-        email: fallbackUser.email,
-        role: fallbackUser.role,
-      });
-      return {
-        user: fallbackUser,
-        accessToken,
-      };
+    const isMatch = await bcrypt.compare(dto.password, user.password_hash);
+    if (!isMatch) {
+      throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
 
-    throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
+    if (!user.status) {
+      throw new UnauthorizedException('Tài khoản của bạn đã bị khóa');
+    }
+
+    await this.usersService.updateLastLogin(user.id);
+
+    const payload = {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload);
+
+    return {
+      user: this.sanitizeUser(user),
+      accessToken,
+    };
   }
 
   /**
