@@ -23,6 +23,11 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AchievementsService } from './achievements.service';
+import {
+  AwardAchievementDto,
+  CreateAchievementDto,
+  UpdateAchievementDto,
+} from './dto/achievement.dto';
 
 @ApiTags('Achievements (Thành tựu & Huy hiệu)')
 @Controller(['achievements', 'api/v1/achievements'])
@@ -67,7 +72,7 @@ export class AchievementsController {
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Tạo mốc thành tựu mới (Admin)' })
-  async create(@Body() body: any) {
+  async create(@Body() body: CreateAchievementDto) {
     const data = await this.achievementsService.createAchievement(body);
     return { success: true, data };
   }
@@ -78,7 +83,7 @@ export class AchievementsController {
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Cập nhật thành tựu (Admin)' })
-  async update(@Param('id') id: string, @Body() body: any) {
+  async update(@Param('id') id: string, @Body() body: UpdateAchievementDto) {
     const data = await this.achievementsService.updateAchievement(id, body);
     return { success: true, data };
   }
@@ -100,7 +105,7 @@ export class AchievementsController {
   @ApiCookieAuth('access_token')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Trao tặng thành tựu thủ công cho học sinh (Admin)' })
-  async award(@Body() body: { userId: string; achievementId: string }) {
+  async award(@Body() body: AwardAchievementDto) {
     const data = await this.achievementsService.awardAchievement(
       body.userId,
       body.achievementId,
@@ -116,7 +121,10 @@ export class AchievementsController {
   @ApiOperation({ summary: 'Khôi phục / Nạp lại 5 cấp danh hiệu chuẩn (Admin)' })
   async seedDefaults() {
     await this.achievementsService.ensureSeedCatalog();
-    return { success: true, message: 'Đã nạp và đồng bộ danh mục thành tựu thành công' };
+    return {
+      success: true,
+      message: 'Đã nạp và đồng bộ danh mục thành tựu thành công',
+    };
   }
 
   @Delete(':id')

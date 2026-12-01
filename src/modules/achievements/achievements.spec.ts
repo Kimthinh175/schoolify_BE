@@ -8,8 +8,13 @@ describe('AchievementsModule (Unit Tests)', () => {
   let controller: AchievementsController;
   let service: AchievementsService;
   let prisma: any;
+  let notificationsService: { createForUser: jest.Mock };
 
   beforeEach(async () => {
+    notificationsService = {
+      createForUser: jest.fn().mockResolvedValue({}),
+    };
+
     prisma = {
       user: {
         findUnique: jest.fn().mockResolvedValue({
@@ -25,10 +30,23 @@ describe('AchievementsModule (Unit Tests)', () => {
         }),
       },
       achievement: {
-        count: jest.fn().mockResolvedValue(1),
         findMany: jest.fn().mockResolvedValue([
           {
-            id: 'ach-1',
+            id: 'ach-bronze',
+            code: 'TIER_BRONZE',
+            title: 'Thành Tựu Đồng',
+            description: 'Hoàn thành 1 trong 3 điều kiện',
+            icon: '🥉',
+            category: 'TIER',
+            rule_type: 'TIER_BRONZE',
+            threshold: 1,
+            reward_type: 'LIGHTNING',
+            reward_value: 2,
+            is_active: true,
+            created_at: new Date(),
+          },
+          {
+            id: 'ach-exam',
             code: 'FIRST_EXAM',
             title: 'Bước Chân Đầu Tiên',
             description: 'Hoàn thành 1 đề',
@@ -36,26 +54,40 @@ describe('AchievementsModule (Unit Tests)', () => {
             category: 'EXAM',
             rule_type: 'EXAM_COUNT',
             threshold: 1,
-            reward_diamonds: 5,
+            reward_type: 'GEM',
+            reward_value: 5,
             is_active: true,
+            created_at: new Date(),
           },
         ]),
-        upsert: jest.fn(),
+        upsert: jest.fn().mockResolvedValue({}),
+        create: jest.fn().mockImplementation(({ data }) =>
+          Promise.resolve({ id: 'ach-new', created_at: new Date(), ...data }),
+        ),
+        findUnique: jest.fn(),
+        update: jest.fn(),
       },
       userAchievement: {
         findMany: jest.fn().mockResolvedValue([]),
-        create: jest.fn().mockResolvedValue({
-          id: 'ua-1',
-          user_id: 'u1',
-          achievement_id: 'ach-1',
-          progress: 100,
-          unlocked_at: new Date(),
-        }),
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(({ data }) =>
+          Promise.resolve({
+            id: `ua-${data.achievement_id}`,
+            ...data,
+            unlocked_at: new Date(),
+          }),
+        ),
+        count: jest.fn().mockResolvedValue(0),
       },
       studentProfile: {
-        findUnique: jest.fn().mockResolvedValue({ id: 'sp-1' }),
         findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
+      },
+      forumPost: {
+        count: jest.fn().mockResolvedValue(0),
+      },
+      forumComment: {
+        count: jest.fn().mockResolvedValue(0),
       },
       examSubmission: {
         count: jest.fn().mockResolvedValue(1),
@@ -67,13 +99,9 @@ describe('AchievementsModule (Unit Tests)', () => {
       examPointLog: {
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({}),
       },
-      forumPost: {
-        count: jest.fn().mockResolvedValue(0),
-      },
-      forumComment: {
-        count: jest.fn().mockResolvedValue(0),
-      },
+      $transaction: jest.fn().mockImplementation(async (cb) => cb(prisma)),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -81,10 +109,7 @@ describe('AchievementsModule (Unit Tests)', () => {
       providers: [
         AchievementsService,
         { provide: PrismaService, useValue: prisma },
-        {
-          provide: NotificationsService,
-          useValue: { createForUser: jest.fn().mockResolvedValue({}) },
-        },
+        { provide: NotificationsService, useValue: notificationsService },
       ],
     }).compile();
 
@@ -92,19 +117,74 @@ describe('AchievementsModule (Unit Tests)', () => {
     service = module.get<AchievementsService>(AchievementsService);
   });
 
-  it('auto-unlocks achievement and rewards diamonds when threshold is met', async () => {
-    const res = await service.evaluateForUser('u1');
-    expect(res.newlyUnlocked).toHaveLength(1);
-    expect(res.newlyUnlocked[0].code).toBe('FIRST_EXAM');
+  it('auto-unlocks LIGHTNING tier (1-of-3) and GEM achievement inside $transaction', async () => {
+    const res = await service.evaluateForUser('u1', { event: 'LOGIN' });
+    expect(res.newlyUnlocked).toHaveLength(2);
+    expect(res.newlyUnlocked.map((a) => a.code)).toEqual([
+      'TIER_BRONZE',
+      'FIRST_EXAM',
+    ]);
+
+    expect(prisma.studentProfile.update).toHaveBeenCalledWith({
+      where: { id: 'sp-1' },
+      data: { exam_points: { increment: 2 } },
+    });
+    expect(prisma.examPointLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          student_id: 'sp-1',
+          action_type: 'ACHIEVEMENT_REWARD',
+          points_delta: 2,
+        }),
+      }),
+    );
     expect(prisma.studentProfile.update).toHaveBeenCalledWith({
       where: { id: 'sp-1' },
       data: { points: { increment: 5 } },
     });
+    expect(notificationsService.createForUser).toHaveBeenCalledTimes(2);
   });
 
-  it('lists achievements for authenticated user', async () => {
+  it('skips duplicate rewards gracefully on P2002 unique violation', async () => {
+    prisma.userAchievement.create.mockRejectedValueOnce({ code: 'P2002' });
+    const res = await service.evaluateForUser('u1');
+    expect(res.newlyUnlocked).toHaveLength(1);
+    expect(res.newlyUnlocked[0].code).toBe('FIRST_EXAM');
+  });
+
+  it('lists achievements with rewardType and rewardValue for authenticated user', async () => {
     const res = await controller.myAchievements({ id: 'u1' });
     expect(res.success).toBe(true);
-    expect(res.data.items).toHaveLength(1);
+    expect(res.data.items).toHaveLength(2);
+    expect(res.data.items[0]).toMatchObject({
+      code: 'TIER_BRONZE',
+      rewardType: 'LIGHTNING',
+      rewardValue: 2,
+    });
+    expect(res.data.items[1]).toMatchObject({
+      code: 'FIRST_EXAM',
+      rewardType: 'GEM',
+      rewardValue: 5,
+    });
+  });
+
+  it('creates a new achievement using reward_type and reward_value', async () => {
+    const res = await controller.create({
+      code: 'FORUM_STAR',
+      title: 'Ngôi Sao Diễn Đàn',
+      category: 'FORUM',
+      ruleType: 'FORUM_COMMENT_COUNT',
+      threshold: 10,
+      rewardType: 'LIGHTNING',
+      rewardValue: 3,
+    });
+    expect(res.success).toBe(true);
+    expect(prisma.achievement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        code: 'FORUM_STAR',
+        reward_type: 'LIGHTNING',
+        reward_value: 3,
+      }),
+    });
   });
 });

@@ -1139,17 +1139,18 @@ model SeasonDistributionLog {
 // ----------------------------------------------------
 
 model Achievement {
-  id              String   @id @default(uuid())
-  code            String   @unique
-  title           String
-  description     String
-  icon            String   @default("🏆")
-  category        String   @default("EXAM") // EXAM | SCORE | STREAK | FORUM
-  rule_type       String   // EXAM_COUNT | PERFECT_SCORE | HIGH_SCORE_COUNT | FORUM_COMMENT_COUNT | DAILY_CLAIM
-  threshold       Int      @default(1)
-  reward_diamonds Int      @default(10)
-  is_active       Boolean  @default(true)
-  created_at      DateTime @default(now())
+  id           String   @id @default(uuid())
+  code         String   @unique
+  title        String
+  description  String
+  icon         String   @default("🏆")
+  category     String   @default("EXAM") // TIER | EXAM | SCORE | STREAK | FORUM | LEARNING | LEADERBOARD | SPECIAL
+  rule_type    String   // TIER_BRONZE..TIER_LEGENDARY | EXAM_COUNT | PERFECT_SCORE | HIGH_SCORE_COUNT | FORUM_COMMENT_COUNT | DAILY_CLAIM | CUSTOM
+  threshold    Int      @default(1)
+  reward_type  String   @default("GEM") // LIGHTNING | GEM
+  reward_value Int      @default(1)
+  is_active    Boolean  @default(true)
+  created_at   DateTime @default(now())
 
   user_achievements UserAchievement[]
 

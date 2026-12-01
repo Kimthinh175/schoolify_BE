@@ -1,0 +1,191 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
+
+export type AchievementRewardType = 'LIGHTNING' | 'GEM';
+
+export class CreateAchievementDto {
+  @ApiProperty({ example: 'QUIZ_MASTER_10', description: 'Mã định danh duy nhất (in hoa)' })
+  @IsString()
+  @IsNotEmpty()
+  code: string;
+
+  @ApiProperty({ example: 'Bậc Thầy Luyện Đề', description: 'Tên hiển thị thành tựu' })
+  @IsString()
+  @IsNotEmpty()
+  title: string;
+
+  @ApiPropertyOptional({ example: 'Hoàn thành 10 bài luyện thi đạt từ 8 điểm trở lên.' })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiPropertyOptional({ example: '🏆' })
+  @IsOptional()
+  @IsString()
+  icon?: string;
+
+  @ApiPropertyOptional({ example: 'EXAM' })
+  @IsOptional()
+  @IsString()
+  category?: string;
+
+  @ApiPropertyOptional({ example: 'EXAM_COUNT' })
+  @IsOptional()
+  @IsString()
+  rule_type?: string;
+
+  @ApiPropertyOptional({ example: 'EXAM_COUNT' })
+  @IsOptional()
+  @IsString()
+  ruleType?: string;
+
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  threshold?: number;
+
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'], default: 'GEM' })
+  @IsOptional()
+  @IsIn(['LIGHTNING', 'GEM'])
+  reward_type?: AchievementRewardType;
+
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'], default: 'GEM' })
+  @IsOptional()
+  @IsIn(['LIGHTNING', 'GEM'])
+  rewardType?: AchievementRewardType;
+
+  @ApiPropertyOptional({ example: 5 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_value?: number;
+
+  @ApiPropertyOptional({ example: 5 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardValue?: number;
+
+  @ApiPropertyOptional({ example: 5 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardAmount?: number;
+
+  @ApiPropertyOptional({ example: 'Tân Binh Học Đường' })
+  @IsOptional()
+  @IsString()
+  badgeTitle?: string | null;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  is_active?: boolean;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateAchievementDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  icon?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  category?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  rule_type?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  ruleType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  threshold?: number;
+
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'] })
+  @IsOptional()
+  @IsIn(['LIGHTNING', 'GEM'])
+  reward_type?: AchievementRewardType;
+
+  @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM'] })
+  @IsOptional()
+  @IsIn(['LIGHTNING', 'GEM'])
+  rewardType?: AchievementRewardType;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  reward_value?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardValue?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  rewardAmount?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  badgeTitle?: string | null;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  is_active?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class AwardAchievementDto {
+  @ApiProperty({ example: 'usr-student-01' })
+  @IsString()
+  @IsNotEmpty()
+  userId: string;
+
+  @ApiProperty({ example: 'ach-1' })
+  @IsString()
+  @IsNotEmpty()
+  achievementId: string;
+}
