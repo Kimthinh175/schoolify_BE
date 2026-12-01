@@ -11,6 +11,19 @@ describe('AchievementsModule (Unit Tests)', () => {
 
   beforeEach(async () => {
     prisma = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'u1',
+          created_at: new Date(),
+          last_login_at: new Date(),
+          student_profile: {
+            id: 'sp-1',
+            points: 0,
+            exam_points: 9,
+            equipped_frame: null,
+          },
+        }),
+      },
       achievement: {
         count: jest.fn().mockResolvedValue(1),
         findMany: jest.fn().mockResolvedValue([
@@ -35,18 +48,27 @@ describe('AchievementsModule (Unit Tests)', () => {
           id: 'ua-1',
           user_id: 'u1',
           achievement_id: 'ach-1',
-          progress: 1,
+          progress: 100,
           unlocked_at: new Date(),
         }),
       },
       studentProfile: {
         findUnique: jest.fn().mockResolvedValue({ id: 'sp-1' }),
+        findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
       examSubmission: {
         count: jest.fn().mockResolvedValue(1),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      studentChapterProgress: {
+        count: jest.fn().mockResolvedValue(0),
       },
       examPointLog: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      forumPost: {
         count: jest.fn().mockResolvedValue(0),
       },
       forumComment: {

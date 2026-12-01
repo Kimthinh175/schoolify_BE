@@ -10,23 +10,35 @@ import {
   ForumCommentStatus,
   ForumPostStatus,
   ForumReactionType,
+  ForumReportReason,
+  ForumReportStatus,
+  ForumTargetType,
   Prisma,
   SystemRole,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   CommentSortOption,
   GetPostCommentsQueryDto,
 } from './dto/get-post-comments.dto';
 import { CreateForumCommentDto } from './dto/create-comment.dto';
 import { UpdateForumCommentDto } from './dto/update-comment.dto';
+import { ToggleReactionDto } from './dto/toggle-reaction.dto';
+import { CreateForumReportDto } from './dto/create-forum-report.dto';
+import { ForumModerationService } from './moderation/forum-moderation.service';
 
 const AUTHOR_SELECT = {
   id: true,
   fullname: true,
   avatar_url: true,
   role: true,
+  student_profile: {
+    select: {
+      equipped_frame: true,
+    },
+  },
 } satisfies Prisma.UserSelect;
 
 const REACTION_SELECT = {
@@ -47,7 +59,43 @@ export class ForumService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly achievementsService?: AchievementsService,
-  ) { }
+    @Optional() private readonly moderationService?: ForumModerationService,
+    @Optional() private readonly notificationsService?: NotificationsService,
+  ) {}
+
+  private getReportReasonLabelVi(reason?: string): string {
+    const map: Record<string, string> = {
+      SPAM: 'Spam / Quảng cáo',
+      OFFENSIVE_LANGUAGE: 'Ngôn từ thiếu chuẩn mực',
+      MISINFORMATION: 'Sai kiến thức nghiêm trọng',
+      HARASSMENT: 'Quấy rối / Công kích cá nhân',
+      OTHER: 'Lý do khác',
+    };
+    return map[String(reason || '').toUpperCase()] || 'Vi phạm cộng đồng';
+  }
+
+  private async emitAdminReportNotification(params: {
+    reporterName: string;
+    targetType: ForumTargetType;
+    targetTitle: string;
+    reason?: string;
+  }) {
+    const targetKind =
+      params.targetType === ForumTargetType.POST ? 'bài viết' : 'bình luận';
+    const shortTitle =
+      params.targetTitle.length > 70
+        ? `${params.targetTitle.slice(0, 70)}...`
+        : params.targetTitle;
+    const reasonLabel = this.getReportReasonLabelVi(params.reason);
+
+    await this.notificationsService?.notifyAdmins({
+      type: 'warning',
+      category: 'COMMUNITY',
+      title: 'Báo cáo vi phạm mới trên Diễn đàn',
+      message: `${params.reporterName} vừa báo cáo ${targetKind} "${shortTitle}" (Lý do: ${reasonLabel}).`,
+      link: '/admin/forum?tab=REPORTS',
+    });
+  }
 
   /**
    * Lấy danh sách lời giải & thảo luận phân cấp cha-con (2 cấp) của một bài viết.
@@ -153,7 +201,9 @@ export class ForumService {
           parent_id: reply.parent_id,
           depth: reply.depth,
           content: reply.content,
-          attachments: reply.attachments,
+          attachments: Array.isArray(reply.attachments)
+            ? reply.attachments.filter((a: any) => typeof a === 'string')
+            : [],
           likes_count: reply.likes_count,
           is_accepted: reply.is_accepted,
           is_edited: reply.is_edited,
@@ -174,7 +224,9 @@ export class ForumService {
           parent_id: null,
           depth: root.depth,
           content: root.content,
-          attachments: root.attachments,
+          attachments: Array.isArray(root.attachments)
+            ? root.attachments.filter((a: any) => typeof a === 'string')
+            : [],
           likes_count: root.likes_count,
           replies_count: formattedReplies.length,
           is_accepted: isAccepted,
@@ -243,19 +295,97 @@ export class ForumService {
         },
       };
     } catch (error) {
-      if (error instanceof NotFoundException) {
-        throw error;
+      // 1. Kiểm tra xem bài này có comment người dùng đã gửi trong mockCommentsStore không
+      const userMockComments: any[] = [];
+      for (const c of this.mockCommentsStore.values()) {
+        if (
+          (c.post_id === postIdOrSlug || c.postId === postIdOrSlug) &&
+          c.status !== ForumCommentStatus.DELETED
+        ) {
+          userMockComments.push(c);
+        }
       }
-      this.logger.warn(
-        `[ForumService] PostgreSQL chưa bật hoặc đang offline, trả về dữ liệu seed phân cấp cha-con cho postId="${postIdOrSlug}".`,
-      );
-      return this.buildOfflineSeedPreview(
-        postIdOrSlug,
-        page,
-        limit,
-        sort,
-        currentUserId,
-      );
+      if (userMockComments.length > 0) {
+        // Phân cấp root vs reply
+        const rootComments = userMockComments.filter((c) => !c.parent_id);
+        const replies = userMockComments.filter((c) => Boolean(c.parent_id));
+        const formatted = rootComments.map((r) => ({
+          ...r,
+          replies: replies.filter((sub) => sub.parent_id === r.id),
+        }));
+
+        return {
+          post: {
+            id: postIdOrSlug,
+            title: postIdOrSlug,
+            slug: postIdOrSlug,
+            is_solved: false,
+            is_locked: false,
+            accepted_comment_id: null,
+          },
+          accepted_comment: null,
+          items: formatted,
+          comments: formatted,
+          meta: {
+            page,
+            limit,
+            sort,
+            total_root_comments: rootComments.length,
+            total_replies: replies.length,
+            total_all_comments: userMockComments.length,
+            total_pages: 1,
+            has_accepted_answer: false,
+            accepted_comment_id: null,
+          },
+        };
+      }
+
+      // 2. Chỉ hiển thị seed comments nếu đây là bài seed mẫu có lời giải mẫu:
+      const cleanKey = postIdOrSlug.toLowerCase();
+      const isSeedWithComments =
+        cleanKey.includes('hoi-bai-toan-12') ||
+        cleanKey.includes('noi-quy-dien-dan') ||
+        cleanKey === 'forum-seed-post-01' ||
+        cleanKey === 'forum-seed-post-02';
+
+      if (isSeedWithComments) {
+        this.logger.warn(
+          `[ForumService] PostgreSQL chưa bật hoặc đang offline, trả về dữ liệu seed phân cấp cha-con cho postId="${postIdOrSlug}".`,
+        );
+        return this.buildOfflineSeedPreview(
+          postIdOrSlug,
+          page,
+          limit,
+          sort,
+          currentUserId,
+        );
+      }
+
+      // 3. Đối với các bài viết mới tạo khác: chưa có ai bình luận -> trả về mảng rỗng []!
+      return {
+        post: {
+          id: postIdOrSlug,
+          title: postIdOrSlug,
+          slug: postIdOrSlug,
+          is_solved: false,
+          is_locked: false,
+          accepted_comment_id: null,
+        },
+        accepted_comment: null,
+        items: [],
+        comments: [],
+        meta: {
+          page,
+          limit,
+          sort,
+          total_root_comments: 0,
+          total_replies: 0,
+          total_all_comments: 0,
+          total_pages: 1,
+          has_accepted_answer: false,
+          accepted_comment_id: null,
+        },
+      };
     }
   }
 
@@ -474,10 +604,14 @@ export class ForumService {
 
   // Bộ nhớ in-memory phục vụ kiểm thử cục bộ khi DB PostgreSQL chưa kết nối
   private readonly mockCommentsStore = new Map<string, any>();
+  private readonly mockReactionsStore = new Map<string, boolean>();
+  private readonly mockPostLikesStore = new Map<string, number>();
+  private readonly mockCommentLikesStore = new Map<string, number>();
+  private readonly mockReportsStore = new Map<string, any>();
   private mockCommentsCount = 3;
 
   /**
-   * [Stack #16 - 15/11/2026] Thêm mới bình luận / lời giải (Cấp 1 hoặc phản hồi lồng Cấp 2).
+   * Thêm mới bình luận / lời giải (Cấp 1 hoặc phản hồi lồng Cấp 2).
    * - Kiểm tra an toàn: Chặn bình luận nếu bài viết đã bị Admin khóa (is_locked = true).
    * - Giới hạn cây thảo luận tối đa 2 cấp.
    * - Tự động cập nhật comments_count trên bài viết & replies_count trên bình luận cha.
@@ -488,9 +622,35 @@ export class ForumService {
     dto: CreateForumCommentDto,
     currentUser?: any,
   ) {
-    const authorId = currentUser?.id || dto.authorId || 'seed-student-01';
+    let authorId =
+      currentUser?.id ||
+      dto.authorId ||
+      dto.author_id ||
+      dto.userId ||
+      dto.user_id ||
+      '';
 
     try {
+      // Giải quyết user thực tế trong PostgreSQL để không bị lỗi Foreign Key khi tạo ForumComment
+      let resolvedAuthor = authorId
+        ? await this.prisma.user.findUnique({ where: { id: authorId } })
+        : null;
+      if (!resolvedAuthor) {
+        const fallbackEmail = authorId.includes('teacher')
+          ? 'teacher.nguyen@schoolify.edu.vn'
+          : authorId.includes('admin')
+            ? 'admin@schoolify.top'
+            : 'student.minh@schoolify.edu.vn';
+        resolvedAuthor = await this.prisma.user.findUnique({
+          where: { email: fallbackEmail },
+        });
+      }
+      if (resolvedAuthor) {
+        authorId = resolvedAuthor.id;
+      } else if (!authorId) {
+        authorId = 'seed-student-01';
+      }
+
       // 1. Kiểm tra bài viết tồn tại
       const post = await this.prisma.forumPost.findFirst({
         where: {
@@ -500,9 +660,10 @@ export class ForumService {
       });
 
       if (!post) {
-        throw new NotFoundException(
-          `Không tìm thấy bài thảo luận với mã "${postIdOrSlug}".`,
+        this.logger.warn(
+          `[ForumService] Không tìm thấy bài viết "${postIdOrSlug}" trong DB, chuyển sang lưu mock/offline.`,
         );
+        return this.mockCreateComment(postIdOrSlug, dto, authorId);
       }
 
       // 2. Chặn bình luận nếu bài viết đã bị Admin khóa (is_locked = true)
@@ -512,14 +673,44 @@ export class ForumService {
         );
       }
 
+      // 2.1. Lọc chất lượng nội dung lời giải & chống bình luận tào lao / spam
+      const trimmedContent = (dto.content || '').trim();
+      const hasAttachments = Boolean(
+        dto.attachments && dto.attachments.length > 0,
+      );
+
+      if (!dto.parentId) {
+        // Lời giải bài tập Cấp 1
+        if (!hasAttachments && trimmedContent.length < 15) {
+          throw new BadRequestException(
+            'Lời giải bài tập (Cấp 1) cần có độ dài tối thiểu 15 ký tự hoặc đính kèm ảnh bài giải để người hỏi có thể hiểu được.',
+          );
+        }
+      } else {
+        // Phản hồi thảo luận Cấp 2
+        if (!hasAttachments && trimmedContent.length < 3) {
+          throw new BadRequestException(
+            'Nội dung phản hồi quá ngắn (tối thiểu 3 ký tự).',
+          );
+        }
+      }
+
+      if (/(.)\1{5,}/.test(trimmedContent)) {
+        throw new BadRequestException(
+          'Nội dung bình luận chứa ký tự lặp vô nghĩa (spam). Vui lòng nhập lời giải nghiêm túc.',
+        );
+      }
+
       let depth = 1;
       let parentComment: any = null;
       let replyToUserId: string | null = null;
+      const parentIdVal = dto.parentId ?? dto.parent_id ?? null;
+      const replyToUserVal = dto.replyToUserId ?? dto.reply_to_user_id ?? null;
 
       // 3. Xử lý phản hồi lồng Cấp 2
-      if (dto.parentId) {
+      if (parentIdVal) {
         parentComment = await this.prisma.forumComment.findUnique({
-          where: { id: dto.parentId },
+          where: { id: parentIdVal },
         });
 
         if (
@@ -527,7 +718,7 @@ export class ForumService {
           parentComment.status === ForumCommentStatus.DELETED
         ) {
           throw new NotFoundException(
-            `Không tìm thấy bình luận gốc với ID "${dto.parentId}".`,
+            `Không tìm thấy bình luận gốc với ID "${parentIdVal}".`,
           );
         }
 
@@ -545,21 +736,26 @@ export class ForumService {
         }
 
         depth = 2;
-        replyToUserId = dto.replyToUserId || parentComment.author_id;
+        replyToUserId = replyToUserVal || parentComment.author_id;
       }
+
+      const normalizedAttachments = Array.isArray(dto.attachments)
+        ? dto.attachments.filter((u) => typeof u === 'string' && u.trim())
+        : [];
 
       // 4. Tạo bình luận vào cơ sở dữ liệu
       const comment = await this.prisma.forumComment.create({
         data: {
           post_id: post.id,
           author_id: authorId,
-          parent_id: dto.parentId || null,
+          parent_id: parentIdVal,
           reply_to_user_id: replyToUserId,
           depth,
           content: dto.content,
-          attachments: dto.attachments
-            ? (dto.attachments as any)
-            : Prisma.JsonNull,
+          attachments:
+            normalizedAttachments.length > 0
+              ? (normalizedAttachments as any)
+              : Prisma.JsonNull,
           status: ForumCommentStatus.ACTIVE,
         },
         include: {
@@ -629,7 +825,9 @@ export class ForumService {
         }
       }
 
-      await this.achievementsService?.evaluateForUser(authorId).catch(() => null);
+      await this.achievementsService
+        ?.evaluateForUser(authorId)
+        .catch(() => null);
 
       return {
         comment,
@@ -654,7 +852,7 @@ export class ForumService {
   }
 
   /**
-   * [Stack #16 - 15/11/2026] Cập nhật lời giải / bình luận an toàn.
+   * Cập nhật lời giải / bình luận an toàn.
    * - Kiểm tra quyền sở hữu (chỉ tác giả hoặc Admin mới được sửa).
    * - Chặn sửa nếu bài viết đã bị Admin khóa (is_locked = true).
    */
@@ -729,7 +927,7 @@ export class ForumService {
   }
 
   /**
-   * [Stack #16 - 15/11/2026] Xóa bình luận lời giải an toàn (Soft delete).
+   * Xóa bình luận lời giải an toàn (Soft delete).
    * - Cập nhật giảm comments_count của bài viết và replies_count của bình luận cha.
    * - Kiểm tra quyền sở hữu hoặc Admin.
    */
@@ -803,6 +1001,309 @@ export class ForumService {
     }
   }
 
+  /**
+   * Thả / Gỡ Hữu ích (ThumbsUp / Like) cho Bài hỏi & Lời giải.
+   * - Hỗ trợ cả targetType = 'POST' và 'COMMENT'.
+   * - Cập nhật nguyên tử (Atomic update: increment/decrement trong $transaction) chống race condition.
+   */
+  async toggleReaction(dto: ToggleReactionDto, currentUser?: any) {
+    const userId = currentUser?.id || dto.userId || 'seed-student-01';
+    const reactionType =
+      (dto.reactionType as ForumReactionType) || ForumReactionType.LIKE;
+
+    try {
+      if (dto.targetType === 'POST') {
+        const post = await this.prisma.forumPost.findFirst({
+          where: {
+            OR: [{ id: dto.targetId }, { slug: dto.targetId }],
+            status: { not: ForumPostStatus.DELETED },
+          },
+        });
+
+        if (!post) {
+          throw new NotFoundException(
+            `Không tìm thấy bài viết với mã "${dto.targetId}".`,
+          );
+        }
+
+        const existingReaction = await this.prisma.forumReaction.findUnique({
+          where: {
+            user_id_post_id: {
+              user_id: userId,
+              post_id: post.id,
+            },
+          },
+        });
+
+        if (existingReaction) {
+          // Gỡ ThumbsUp (Atomic update giảm 1 không bị race condition)
+          const [, updatedPost] = await this.prisma.$transaction([
+            this.prisma.forumReaction.delete({
+              where: { id: existingReaction.id },
+            }),
+            this.prisma.forumPost.update({
+              where: { id: post.id },
+              data: {
+                likes_count: {
+                  decrement: 1,
+                },
+              },
+              select: { likes_count: true },
+            }),
+          ]);
+
+          return {
+            is_liked: false,
+            likes_count: Math.max(0, updatedPost.likes_count),
+            target_id: post.id,
+            target_type: 'POST',
+            message: 'Đã gỡ Hữu ích cho bài hỏi',
+          };
+        } else {
+          // Thả ThumbsUp (Atomic update tăng 1 không bị race condition)
+          const [, updatedPost] = await this.prisma.$transaction([
+            this.prisma.forumReaction.create({
+              data: {
+                user_id: userId,
+                post_id: post.id,
+                target_type: ForumTargetType.POST,
+                reaction_type: reactionType,
+              },
+            }),
+            this.prisma.forumPost.update({
+              where: { id: post.id },
+              data: {
+                likes_count: {
+                  increment: 1,
+                },
+              },
+              select: { likes_count: true },
+            }),
+          ]);
+
+          return {
+            is_liked: true,
+            likes_count: updatedPost.likes_count,
+            target_id: post.id,
+            target_type: 'POST',
+            message: 'Đã đánh giá Hữu ích bài hỏi thành công',
+          };
+        }
+      } else {
+        // targetType === 'COMMENT'
+        const comment = await this.prisma.forumComment.findUnique({
+          where: { id: dto.targetId },
+        });
+
+        if (!comment || comment.status === ForumCommentStatus.DELETED) {
+          throw new NotFoundException(
+            `Không tìm thấy lời giải/bình luận với ID "${dto.targetId}".`,
+          );
+        }
+
+        const existingReaction = await this.prisma.forumReaction.findUnique({
+          where: {
+            user_id_comment_id: {
+              user_id: userId,
+              comment_id: comment.id,
+            },
+          },
+        });
+
+        if (existingReaction) {
+          // Gỡ ThumbsUp cho lời giải
+          const [, updatedComment] = await this.prisma.$transaction([
+            this.prisma.forumReaction.delete({
+              where: { id: existingReaction.id },
+            }),
+            this.prisma.forumComment.update({
+              where: { id: comment.id },
+              data: {
+                likes_count: {
+                  decrement: 1,
+                },
+              },
+              select: { likes_count: true },
+            }),
+          ]);
+
+          return {
+            is_liked: false,
+            likes_count: Math.max(0, updatedComment.likes_count),
+            target_id: comment.id,
+            target_type: 'COMMENT',
+            message: 'Đã gỡ Hữu ích cho lời giải',
+          };
+        } else {
+          // Thả ThumbsUp cho lời giải
+          const [, updatedComment] = await this.prisma.$transaction([
+            this.prisma.forumReaction.create({
+              data: {
+                user_id: userId,
+                comment_id: comment.id,
+                target_type: ForumTargetType.COMMENT,
+                reaction_type: reactionType,
+              },
+            }),
+            this.prisma.forumComment.update({
+              where: { id: comment.id },
+              data: {
+                likes_count: {
+                  increment: 1,
+                },
+              },
+              select: { likes_count: true },
+            }),
+          ]);
+
+          return {
+            is_liked: true,
+            likes_count: updatedComment.likes_count,
+            target_id: comment.id,
+            target_type: 'COMMENT',
+            message: 'Đã đánh giá Hữu ích lời giải thành công',
+          };
+        }
+      }
+    } catch (error) {
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        `[ForumService] DB offline fallback cho toggleReaction: ${error}`,
+      );
+      return this.mockToggleReaction(dto, userId);
+    }
+  }
+
+  /**
+   * Báo cáo vi phạm quy tắc cộng đồng cho Bài viết hoặc Bình luận lời giải
+   */
+  async createReport(dto: CreateForumReportDto, currentUser?: any) {
+    const reporterId = currentUser?.id || dto.userId || 'seed-student-01';
+
+    try {
+      let resolvedPostId: string | null = null;
+      let resolvedCommentId: string | null = null;
+
+      if (dto.targetType === ForumTargetType.POST) {
+        const post = await this.prisma.forumPost.findFirst({
+          where: {
+            OR: [{ id: dto.targetId }, { slug: dto.targetId }],
+            status: { not: ForumPostStatus.DELETED },
+          },
+          select: { id: true, title: true },
+        });
+
+        if (!post) {
+          // Nếu bài viết là bài seed/offline chưa có trong DB, vẫn ghi nhận sang hàng đợi kiểm duyệt Admin
+          return this.mockCreateReport(dto, reporterId, currentUser);
+        }
+        resolvedPostId = post.id;
+      } else {
+        const comment = await this.prisma.forumComment.findUnique({
+          where: { id: dto.targetId },
+          select: { id: true, status: true },
+        });
+
+        if (
+          !comment ||
+          (comment as any).status === ForumCommentStatus.DELETED
+        ) {
+          return this.mockCreateReport(dto, reporterId, currentUser);
+        }
+        resolvedCommentId = comment.id;
+      }
+
+      // Đảm bảo reporter_id tồn tại trong bảng users (tránh lỗi khóa ngoại khi dùng id alias)
+      let dbReporterId = reporterId;
+      const existingUser = await this.prisma.user.findUnique({
+        where: { id: dbReporterId },
+        select: { id: true },
+      });
+      if (!existingUser) {
+        const fallbackUser = await this.prisma.user.findFirst({
+          select: { id: true },
+        });
+        if (!fallbackUser) {
+          return this.mockCreateReport(dto, reporterId, currentUser);
+        }
+        dbReporterId = fallbackUser.id;
+      }
+
+      const report = await this.prisma.forumReport.create({
+        data: {
+          reporter_id: dbReporterId,
+          target_type: dto.targetType,
+          post_id: resolvedPostId,
+          comment_id: resolvedCommentId,
+          reason: dto.reason || ForumReportReason.OTHER,
+          description: dto.description || null,
+          evidence_urls: dto.evidenceUrls
+            ? (dto.evidenceUrls as any)
+            : Prisma.JsonNull,
+          status: ForumReportStatus.PENDING,
+        },
+        include: {
+          reporter: {
+            select: {
+              id: true,
+              fullname: true,
+              avatar_url: true,
+              role: true,
+            },
+          },
+          post: {
+            select: {
+              id: true,
+              title: true,
+              slug: true,
+              status: true,
+            },
+          },
+          comment: {
+            select: {
+              id: true,
+              content: true,
+              status: true,
+            },
+          },
+        },
+      });
+
+      void this.emitAdminReportNotification({
+        reporterName:
+          report.reporter?.fullname ||
+          dto.reporterName ||
+          'Học sinh Schoolify',
+        targetType: dto.targetType,
+        targetTitle:
+          report.post?.title ||
+          report.comment?.content ||
+          dto.targetTitle ||
+          `Nội dung #${dto.targetId}`,
+        reason: dto.reason,
+      });
+
+      return {
+        report,
+        message:
+          'Cảm ơn bạn đã gửi báo cáo vi phạm. Quản trị viên sẽ sớm kiểm duyệt nội dung này để giữ gìn môi trường học tập lành mạnh.',
+      };
+    } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      this.logger.warn(
+        `[ForumService] DB offline fallback createReport: ${error}`,
+      );
+      return this.mockCreateReport(dto, reporterId, currentUser);
+    }
+  }
+
   // --- MOCK FALLBACK HANDLERS KHI CHẠY OFFLINE ---
 
   private mockCreateComment(
@@ -842,7 +1343,8 @@ export class ForumService {
       id: newId,
       post_id: postIdOrSlug,
       parent_id: dto.parentId || null,
-      reply_to_user_id: dto.replyToUserId || (dto.parentId ? 'seed-teacher-01' : null),
+      reply_to_user_id:
+        dto.replyToUserId || (dto.parentId ? 'seed-teacher-01' : null),
       depth,
       content: dto.content,
       attachments: dto.attachments || null,
@@ -860,7 +1362,8 @@ export class ForumService {
             ? 'ThS. Nguyễn Văn Hùng'
             : 'Nguyễn Hoàng Minh (Học Sinh)',
         avatar_url: null,
-        role: authorId === 'seed-teacher-01' ? SystemRole.USER : SystemRole.USER,
+        role:
+          authorId === 'seed-teacher-01' ? SystemRole.USER : SystemRole.USER,
       },
     };
 
@@ -929,14 +1432,155 @@ export class ForumService {
   }
 
   private mockDeleteComment(commentId: string, requesterId?: string) {
+    void requesterId;
+    const existing = this.mockCommentsStore.get(commentId);
+    if (existing) {
+      existing.status = ForumCommentStatus.DELETED;
+      this.mockCommentsStore.set(commentId, existing);
+    }
     this.mockCommentsCount = Math.max(0, this.mockCommentsCount - 1);
-    this.mockCommentsStore.delete(commentId);
 
     return {
       deleted_id: commentId,
-      post_id: 'forum-seed-post-01',
+      post_id: existing?.post_id || 'mock-post-id',
       comments_count: this.mockCommentsCount,
       message: 'Xóa bình luận thành công (Offline Mode)',
+    };
+  }
+
+  private mockToggleReaction(dto: ToggleReactionDto, userId: string) {
+    const key = `${userId}:${dto.targetType}:${dto.targetId}`;
+    const hasReacted = this.mockReactionsStore.get(key) === true;
+
+    if (dto.targetType === 'POST') {
+      const currentLikes = this.mockPostLikesStore.get(dto.targetId) ?? 230;
+      if (hasReacted) {
+        const nextLikes = Math.max(0, currentLikes - 1);
+        this.mockReactionsStore.delete(key);
+        this.mockPostLikesStore.set(dto.targetId, nextLikes);
+        return {
+          is_liked: false,
+          likes_count: nextLikes,
+          target_id: dto.targetId,
+          target_type: 'POST',
+          message: 'Đã gỡ Hữu ích cho bài hỏi (Offline Mode)',
+        };
+      } else {
+        const nextLikes = currentLikes + 1;
+        this.mockReactionsStore.set(key, true);
+        this.mockPostLikesStore.set(dto.targetId, nextLikes);
+        return {
+          is_liked: true,
+          likes_count: nextLikes,
+          target_id: dto.targetId,
+          target_type: 'POST',
+          message: 'Đã đánh giá Hữu ích bài hỏi thành công (Offline Mode)',
+        };
+      }
+    } else {
+      // targetType === 'COMMENT'
+      const comment = this.mockCommentsStore.get(dto.targetId);
+      const currentLikes =
+        this.mockCommentLikesStore.get(dto.targetId) ??
+        (comment ? comment.likes_count : 15);
+
+      if (hasReacted) {
+        const nextLikes = Math.max(0, currentLikes - 1);
+        this.mockReactionsStore.delete(key);
+        this.mockCommentLikesStore.set(dto.targetId, nextLikes);
+        if (comment) comment.likes_count = nextLikes;
+        return {
+          is_liked: false,
+          likes_count: nextLikes,
+          target_id: dto.targetId,
+          target_type: 'COMMENT',
+          message: 'Đã gỡ Hữu ích cho lời giải (Offline Mode)',
+        };
+      } else {
+        const nextLikes = currentLikes + 1;
+        this.mockReactionsStore.set(key, true);
+        this.mockCommentLikesStore.set(dto.targetId, nextLikes);
+        if (comment) comment.likes_count = nextLikes;
+        return {
+          is_liked: true,
+          likes_count: nextLikes,
+          target_id: dto.targetId,
+          target_type: 'COMMENT',
+          message: 'Đã đánh giá Hữu ích lời giải thành công (Offline Mode)',
+        };
+      }
+    }
+  }
+
+  private mockCreateReport(
+    dto: CreateForumReportDto,
+    reporterId: string,
+    currentUser?: any,
+  ) {
+    const reportId = `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const reporterName =
+      currentUser?.fullname ||
+      currentUser?.name ||
+      dto.reporterName ||
+      'Học sinh Schoolify';
+    const reporterRole =
+      currentUser?.role || dto.reporterRole || SystemRole.USER;
+    const targetTitle =
+      dto.targetTitle?.trim() ||
+      (dto.targetType === ForumTargetType.POST
+        ? `Bài viết #${dto.targetId}`
+        : `Bình luận #${dto.targetId}`);
+
+    const mockReport = {
+      id: reportId,
+      reporter_id: reporterId,
+      target_type: dto.targetType,
+      post_id: dto.targetType === ForumTargetType.POST ? dto.targetId : null,
+      comment_id:
+        dto.targetType === ForumTargetType.COMMENT ? dto.targetId : null,
+      target_title: targetTitle,
+      reason: dto.reason || ForumReportReason.OTHER,
+      description: dto.description || null,
+      evidence_urls: dto.evidenceUrls || [],
+      status: ForumReportStatus.PENDING,
+      created_at: new Date(),
+      reporter: {
+        id: reporterId,
+        fullname: reporterName,
+        role: reporterRole,
+      },
+      post:
+        dto.targetType === ForumTargetType.POST
+          ? {
+              id: dto.targetId,
+              title: targetTitle,
+              slug: dto.targetId,
+              status: ForumPostStatus.PUBLISHED,
+            }
+          : null,
+      comment:
+        dto.targetType === ForumTargetType.COMMENT
+          ? {
+              id: dto.targetId,
+              content: targetTitle,
+              status: ForumCommentStatus.ACTIVE,
+            }
+          : null,
+    };
+
+    this.mockReportsStore.set(reportId, mockReport);
+    this.moderationService?.addFallbackReport(mockReport);
+    void this.emitAdminReportNotification({
+      reporterName,
+      targetType: dto.targetType,
+      targetTitle,
+      reason: dto.reason,
+    });
+
+    return {
+      report: mockReport,
+      message:
+        'Cảm ơn bạn đã gửi báo cáo vi phạm. Quản trị viên sẽ sớm kiểm duyệt nội dung này để giữ gìn môi trường học tập lành mạnh.',
     };
   }
 }
