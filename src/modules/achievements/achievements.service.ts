@@ -300,6 +300,263 @@ export class AchievementsService {
     },
   ];
 
+  private offlineUserMetrics = new Map<
+    string,
+    {
+      hasLoggedIn: boolean;
+      forumPostsCount: number;
+      forumCommentCount: number;
+      solutionsCount: number;
+      highScore8Count: number;
+      highScoreCount: number;
+      perfectScoreCount: number;
+      dailyClaimCount: number;
+      streakDays: number;
+      isTop1Leaderboard: boolean;
+      userName?: string;
+      userEmail?: string;
+    }
+  >();
+
+  private offlineRewardLedger = new Map<
+    string,
+    {
+      lightning: number;
+      diamonds: number;
+      highestTitle: string | null;
+      logs: Array<{
+        id: string;
+        actionType: string;
+        examLevel: string | null;
+        examTitle: string | null;
+        examScore: number | null;
+        pointsBefore: number;
+        pointsDelta: number;
+        pointsAfter: number;
+        note: string;
+        createdAt: string;
+      }>;
+    }
+  >();
+
+  getOfflineRewardBonus(userId?: string | null) {
+    if (!userId) {
+      return { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+    }
+    return (
+      this.offlineRewardLedger.get(userId) || {
+        lightning: 0,
+        diamonds: 0,
+        highestTitle: null,
+        logs: [],
+      }
+    );
+  }
+
+  private getOrInitOfflineMetrics(
+    userId: string,
+    context?: {
+      userName?: string;
+      userEmail?: string;
+    },
+  ) {
+    let m = this.offlineUserMetrics.get(userId);
+    if (!m) {
+      m = {
+        hasLoggedIn: true,
+        forumPostsCount: 0,
+        forumCommentCount: 0,
+        solutionsCount: 0,
+        highScore8Count: 0,
+        highScoreCount: 0,
+        perfectScoreCount: 0,
+        dailyClaimCount: 0,
+        streakDays: 1,
+        isTop1Leaderboard: false,
+        userName: context?.userName,
+        userEmail: context?.userEmail,
+      };
+      this.offlineUserMetrics.set(userId, m);
+    } else {
+      if (context?.userName) m.userName = context.userName;
+      if (context?.userEmail) m.userEmail = context.userEmail;
+    }
+    return m;
+  }
+
+  private recordOfflineActivity(
+    userId: string,
+    context?: {
+      event?: 'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
+      score?: number;
+      userName?: string;
+      userEmail?: string;
+    },
+  ) {
+    const m = this.getOrInitOfflineMetrics(userId, context);
+    if (!context?.event) return m;
+
+    switch (context.event) {
+      case 'LOGIN':
+        m.hasLoggedIn = true;
+        if (m.streakDays < 1) m.streakDays = 1;
+        break;
+      case 'FORUM_POST':
+        m.forumPostsCount += 1;
+        break;
+      case 'FORUM_COMMENT':
+        m.forumCommentCount += 1;
+        break;
+      case 'EXAM_SUBMIT':
+        m.solutionsCount += 1;
+        if (typeof context.score === 'number') {
+          if (context.score >= 8) m.highScore8Count += 1;
+          if (context.score >= 8.5) m.highScoreCount += 1;
+          if (context.score >= 10) m.perfectScoreCount += 1;
+        }
+        break;
+      case 'DAILY_CLAIM':
+        m.dailyClaimCount += 1;
+        m.streakDays = Math.max(m.streakDays, m.dailyClaimCount);
+        break;
+    }
+    return m;
+  }
+
+  private async evaluateOfflineForUser(
+    userId: string,
+    context?: {
+      event?: 'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
+      score?: number;
+      userName?: string;
+      userEmail?: string;
+    },
+  ) {
+    const m = this.getOrInitOfflineMetrics(userId, context);
+    const metrics = {
+      ...m,
+      EXAM_COUNT: m.solutionsCount,
+      HIGH_SCORE_COUNT: m.highScoreCount,
+      PERFECT_SCORE: m.perfectScoreCount,
+      DAILY_CLAIM: m.dailyClaimCount,
+      FORUM_COMMENT_COUNT: m.forumCommentCount,
+    };
+
+    const existingIds = new Set(
+      this.mockUserAchievements
+        .filter((u) => u.user_id === userId)
+        .map((u) => u.achievement_id),
+    );
+    const newlyUnlocked: any[] = [];
+
+    let ledger = this.offlineRewardLedger.get(userId);
+    if (!ledger) {
+      ledger = { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+      this.offlineRewardLedger.set(userId, ledger);
+    }
+
+    const activeList = Array.from(this.mockAchievements.values()).filter(
+      (a) => a.is_active,
+    );
+
+    for (const ach of activeList) {
+      if (existingIds.has(ach.id)) continue;
+
+      const tierConfig = FIVE_TIERS_CONFIG[ach.code];
+      let isEligible = false;
+
+      if (tierConfig) {
+        const tasks = this.computeTierTasks(ach.code, metrics);
+        isEligible = tasks.some((t) => t.completed);
+      } else {
+        const progress = Number(
+          metrics[ach.rule_type as keyof typeof metrics] || 0,
+        );
+        isEligible = progress >= (ach.threshold || 1);
+      }
+
+      if (!isEligible) continue;
+
+      const now = new Date();
+      this.mockUserAchievements.unshift({
+        id: `ua-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        user_id: userId,
+        user: {
+          id: userId,
+          fullname: m.userName || 'Học sinh Schoolify',
+          email: m.userEmail || '',
+          avatar_url: null,
+          role: 'USER',
+        },
+        achievement_id: ach.id,
+        achievement: {
+          id: ach.id,
+          code: ach.code,
+          title: ach.title,
+          icon: ach.icon,
+          category: ach.category,
+          reward_diamonds: ach.reward_diamonds,
+        },
+        progress: 100,
+        unlocked_at: now,
+      });
+      existingIds.add(ach.id);
+
+      const rewardType: 'LIGHTNING' | 'GEM' =
+        ach.reward_type || tierConfig?.reward_type || 'GEM';
+      const rewardAmount =
+        ach.reward_amount ?? tierConfig?.reward_amount ?? ach.reward_diamonds ?? 0;
+
+      if (rewardType === 'LIGHTNING' && rewardAmount > 0) {
+        const before = 9 + ledger.lightning;
+        ledger.lightning += rewardAmount;
+        ledger.logs.unshift({
+          id: `ach-log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          actionType: 'ACHIEVEMENT_REWARD',
+          examLevel: null,
+          examTitle: ach.title,
+          examScore: null,
+          pointsBefore: before,
+          pointsDelta: rewardAmount,
+          pointsAfter: 9 + ledger.lightning,
+          note: `Thưởng mở khóa ${ach.title} (+${rewardAmount} Sét ⚡)`,
+          createdAt: now.toISOString(),
+        });
+      } else if (rewardAmount > 0) {
+        ledger.diamonds += rewardAmount;
+      }
+
+      if (tierConfig?.badge_title) {
+        ledger.highestTitle = tierConfig.badge_title;
+      }
+
+      await this.notificationsService
+        .createForUser({
+          userId,
+          type: 'success',
+          category: 'REWARD',
+          title: `Mở khóa thành tựu: ${ach.title} ${ach.icon}`,
+          message: tierConfig
+            ? `Chúc mừng bạn đã đạt "${ach.title}" và nhận +${rewardAmount} ${
+                rewardType === 'LIGHTNING' ? 'Sét ⚡' : 'Ngọc 💎'
+              }! Danh hiệu: "${tierConfig.badge_title}".`
+            : `Bạn đã đạt "${ach.description}" và nhận +${rewardAmount} Ngọc Tri Thức!`,
+          link: '/student/achievements',
+        })
+        .catch(() => {});
+
+      newlyUnlocked.push({
+        ...ach,
+        rewardType,
+        rewardAmount,
+        badgeTitle: tierConfig?.badge_title || null,
+        unlockedAt: now.toISOString(),
+      });
+    }
+
+    return { newlyUnlocked };
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
@@ -643,8 +900,19 @@ export class AchievementsService {
     }
   }
 
-  async evaluateForUser(userId: string) {
+  async evaluateForUser(
+    userId: string,
+    context?: {
+      event?: 'LOGIN' | 'FORUM_POST' | 'FORUM_COMMENT' | 'EXAM_SUBMIT' | 'DAILY_CLAIM';
+      score?: number;
+      userName?: string;
+      userEmail?: string;
+    },
+  ) {
     if (!userId) return { newlyUnlocked: [] };
+
+    // Ghi nhận hoạt động vào bộ đếm cục bộ để luôn sẵn sàng kể cả khi DB offline
+    this.recordOfflineActivity(userId, context);
 
     try {
       await this.ensureSeedCatalog();
@@ -782,9 +1050,9 @@ export class AchievementsService {
       return { newlyUnlocked };
     } catch (err: any) {
       this.logger.warn(
-        `[evaluateForUser] Skipped due to error: ${err?.message}`,
+        `[evaluateForUser] DB offline fallback for ${userId}: ${err?.message}`,
       );
-      return { newlyUnlocked: [] };
+      return this.evaluateOfflineForUser(userId, context);
     }
   }
 
@@ -915,6 +1183,42 @@ export class AchievementsService {
       };
     } catch (err: any) {
       this.logger.warn(`[listAchievements] DB offline fallback: ${err?.message}`);
+      if (userId) {
+        await this.evaluateOfflineForUser(userId);
+      }
+      const userMetrics = userId
+        ? this.getOrInitOfflineMetrics(userId)
+        : {
+            hasLoggedIn: false,
+            forumPostsCount: 0,
+            forumCommentCount: 0,
+            solutionsCount: 0,
+            highScore8Count: 0,
+            highScoreCount: 0,
+            perfectScoreCount: 0,
+            dailyClaimCount: 0,
+            streakDays: 0,
+            isTop1Leaderboard: false,
+          };
+      const extendedMetrics = {
+        ...userMetrics,
+        EXAM_COUNT: userMetrics.solutionsCount,
+        HIGH_SCORE_COUNT: userMetrics.highScoreCount,
+        PERFECT_SCORE: userMetrics.perfectScoreCount,
+        DAILY_CLAIM: userMetrics.dailyClaimCount,
+        FORUM_COMMENT_COUNT: userMetrics.forumCommentCount,
+      };
+      const unlockedByUser = new Map<string, { unlocked_at: Date }>();
+      if (userId) {
+        for (const ua of this.mockUserAchievements) {
+          if (ua.user_id === userId) {
+            unlockedByUser.set(ua.achievement_id, {
+              unlocked_at: ua.unlocked_at instanceof Date ? ua.unlocked_at : new Date(ua.unlocked_at),
+            });
+          }
+        }
+      }
+
       const fallbackList = Array.from(this.mockAchievements.values()).filter(
         (a) => a.is_active,
       );
@@ -928,18 +1232,32 @@ export class AchievementsService {
       const items = fallbackList
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
+          const unlockInfo = unlockedByUser.get(ach.id);
+          const isUnlocked = Boolean(unlockInfo);
           const tasks = tierDef
-            ? this.computeTierTasks(ach.code, {
-                loginCount: 1,
-                solutionsCount: 7,
-                forumPostsCount: 2,
-                streakDays: 3,
-                highScoreCount: 1,
-                rank1Count: 0,
-              })
+            ? this.computeTierTasks(ach.code, extendedMetrics)
             : [];
-          const isUnlocked =
-            ach.code === 'TIER_BRONZE' || ach.code === 'TIER_SILVER';
+          const completedTasksCount = tasks.filter((t) => t.completed).length;
+          let progressPct = 0;
+          if (isUnlocked) {
+            progressPct = 100;
+          } else if (tierDef && tasks.length > 0) {
+            progressPct = Math.max(
+              ...tasks.map((t) =>
+                Math.min(100, Math.round((t.current / Math.max(1, t.target)) * 100)),
+              ),
+              0,
+            );
+          } else {
+            const rawVal = Number(
+              extendedMetrics[ach.rule_type as keyof typeof extendedMetrics] || 0,
+            );
+            progressPct = Math.min(
+              100,
+              Math.round((rawVal / Math.max(1, ach.threshold || 1)) * 100),
+            );
+          }
+
           return {
             id: ach.id,
             code: ach.code,
@@ -949,21 +1267,33 @@ export class AchievementsService {
             category: ach.category,
             ruleType: ach.rule_type,
             threshold: tierDef ? 1 : ach.threshold,
-            badgeTitle: tierDef?.badge_title || null,
-            rewardType: tierDef?.reward_type || 'GEM',
+            badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
+            rewardType: ach.reward_type || tierDef?.reward_type || 'GEM',
             rewardAmount:
-              tierDef?.reward_amount || ach.reward_diamonds,
+              ach.reward_amount ?? tierDef?.reward_amount ?? ach.reward_diamonds,
             rewardDiamonds: ach.reward_diamonds,
-            progress: isUnlocked ? 100 : 33,
-            completedTasksCount: isUnlocked ? 1 : 0,
-            totalTasksCount: 1,
+            progress: progressPct,
+            completedTasksCount: isUnlocked
+              ? Math.max(1, completedTasksCount)
+              : completedTasksCount,
+            totalTasksCount: tierDef ? 1 : tasks.length || 1,
             tasks,
             unlocked: isUnlocked,
-            unlockedAt: isUnlocked ? new Date().toISOString() : null,
+            unlockedAt: unlockInfo?.unlocked_at?.toISOString() || null,
             order: tierPriority[ach.code] || 99,
           };
         })
-        .sort((a, b) => (a.order || 99) - (b.order || 99));
+        .sort((a, b) => {
+          if (a.category === 'TIER' && b.category !== 'TIER') return -1;
+          if (a.category !== 'TIER' && b.category === 'TIER') return 1;
+          return (a.order || 99) - (b.order || 99);
+        });
+
+      const unlockedTiers = items.filter((i) => i.unlocked && i.badgeTitle);
+      const highestTitle =
+        unlockedTiers.length > 0
+          ? unlockedTiers[unlockedTiers.length - 1].badgeTitle
+          : null;
 
       return {
         items,
@@ -976,7 +1306,7 @@ export class AchievementsService {
           totalRewardLightning: items
             .filter((i) => i.unlocked && i.rewardType === 'LIGHTNING')
             .reduce((sum, i) => sum + i.rewardAmount, 0),
-          highestTitle: 'Học Sinh Chuyên Cần',
+          highestTitle,
         },
       };
     }

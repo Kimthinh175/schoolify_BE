@@ -833,7 +833,7 @@ export class ForumService {
       }
 
       await this.achievementsService
-        ?.evaluateForUser(authorId)
+        ?.evaluateForUser(authorId, { event: 'FORUM_COMMENT' })
         .catch(() => null);
 
       return {

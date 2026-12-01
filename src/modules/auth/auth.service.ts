@@ -1,8 +1,9 @@
-import { Injectable, UnauthorizedException, BadRequestException, Logger } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { OAuth2Client } from 'google-auth-library';
 import { UsersService } from '../users/users.service';
+import { AchievementsService } from '../achievements/achievements.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { GoogleLoginDto, SendOtpDto, VerifyOtpDto } from './dto/google-login.dto';
@@ -24,7 +25,22 @@ export class AuthService {
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
+    @Optional() private readonly achievementsService?: AchievementsService,
   ) {}
+
+  private async evaluateLoginAchievements(user: any) {
+    if (!user?.id || user.role === 'SUPER_ADMIN') return [];
+    try {
+      const res = await this.achievementsService?.evaluateForUser(user.id, {
+        event: 'LOGIN',
+        userName: user.fullname,
+        userEmail: user.email,
+      });
+      return res?.newlyUnlocked || [];
+    } catch {
+      return [];
+    }
+  }
 
   async register(dto: RegisterDto) {
     const saltRounds = 10;
@@ -49,10 +65,12 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(payload);
+    const unlockedAchievements = await this.evaluateLoginAchievements(user);
 
     return {
       user: this.sanitizeUser(user),
       accessToken,
+      unlockedAchievements,
     };
   }
 
@@ -80,10 +98,12 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(payload);
+    const unlockedAchievements = await this.evaluateLoginAchievements(user);
 
     return {
       user: this.sanitizeUser(user),
       accessToken,
+      unlockedAchievements,
     };
   }
 
@@ -180,11 +200,13 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(jwtPayload);
+    const unlockedAchievements = await this.evaluateLoginAchievements(user);
 
     return {
       user: this.sanitizeUser(user),
       accessToken,
       googleClientId: GOOGLE_CLIENT_ID,
+      unlockedAchievements,
     };
   }
 
@@ -244,10 +266,12 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(payload);
+    const unlockedAchievements = await this.evaluateLoginAchievements(user);
 
     return {
       user: this.sanitizeUser(user),
       accessToken,
+      unlockedAchievements,
     };
   }
 

@@ -1138,15 +1138,22 @@ export class ForumPostsService {
         },
       });
 
+      let unlockedAchievements: any[] = [];
       if (created.author_id) {
-        this.achievementsService
-          ?.evaluateForUser(created.author_id)
-          .catch(() => {});
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(created.author_id, {
+            event: 'FORUM_POST',
+            userName: created.author?.fullname,
+            userEmail: currentUser?.email,
+          })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
       }
 
       const formatted = this.formatPostResponse(created, new Set(), new Map());
       return {
         post: formatted,
+        unlockedAchievements,
       };
     } catch (error) {
       this.logger.warn(
@@ -1156,7 +1163,7 @@ export class ForumPostsService {
     }
   }
 
-  private mockCreatePost(
+  private async mockCreatePost(
     dto: CreateForumPostDto,
     req?: any,
     currentUser?: any,
@@ -1230,13 +1237,22 @@ export class ForumPostsService {
     this.mockPostsStore.set(mockPost.id, mockPost);
     this.mockPostsStore.set(mockPost.slug, mockPost);
 
+    let unlockedAchievements: any[] = [];
     if (requesterId) {
-      this.achievementsService?.evaluateForUser(requesterId).catch(() => {});
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(requesterId, {
+          event: 'FORUM_POST',
+          userName: requesterName,
+          userEmail: currentUser?.email,
+        })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
     }
 
     const formatted = this.formatPostResponse(mockPost, new Set(), new Map());
     return {
       post: formatted,
+      unlockedAchievements,
     };
   }
 

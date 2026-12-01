@@ -3,10 +3,12 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { randomBytes, createHmac } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { AchievementsService } from '../achievements/achievements.service';
 import {
   AdminAdjustPointsDto,
   CreateQuestionBugReportDto,
@@ -112,6 +114,7 @@ export class ExamsService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly knowledgeRoadmapService: KnowledgeRoadmapService,
+    @Optional() private readonly achievementsService?: AchievementsService,
   ) {}
 
   async onModuleInit() {
@@ -2299,6 +2302,12 @@ export class ExamsService implements OnModuleInit {
       });
     }
 
+    if (ownerUserId && ownerUserId !== 'guest') {
+      await this.achievementsService
+        ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
+    }
+
     const enrichedSnapshotData = {
       ...(snapshotData || {}),
       attemptToken,
@@ -3423,39 +3432,44 @@ export class ExamsService implements OnModuleInit {
     let profile: any = null;
 
     if (userId && userId !== 'guest') {
-      profile = await this.prisma.studentProfile.findUnique({
-        where: { user_id: userId },
-      });
-
-      if (!profile) {
-        const userExists = await this.prisma.user.findUnique({
-          where: { id: userId },
+      try {
+        profile = await this.prisma.studentProfile.findUnique({
+          where: { user_id: userId },
         });
-        // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
-        if (userExists && userExists.role !== 'SUPER_ADMIN') {
-          const pkgInfo = this.getPackageQuota(null);
-          profile = await this.prisma.studentProfile.create({
-            data: {
-              user_id: userId,
-              grade_level: grade ? `Lớp ${grade}` : null,
-              points: 0,
-              exam_points: pkgInfo.dailyFreeAllowance,
-              active_package: 'FREE',
-              last_daily_grant_date: today,
-            },
+
+        if (!profile) {
+          const userExists = await this.prisma.user.findUnique({
+            where: { id: userId },
           });
-          await this.prisma.examPointLog.create({
-            data: {
-              student_id: profile.id,
-              action_type: 'DAILY_GRANT_FREE',
-              points_before: 0,
-              points_delta: pkgInfo.dailyFreeAllowance,
-              points_after: pkgInfo.dailyFreeAllowance,
-              note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
-            },
-          });
-          return profile;
+          // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
+          if (userExists && userExists.role !== 'SUPER_ADMIN') {
+            const pkgInfo = this.getPackageQuota(null);
+            profile = await this.prisma.studentProfile.create({
+              data: {
+                user_id: userId,
+                grade_level: grade ? `Lớp ${grade}` : null,
+                points: 0,
+                exam_points: pkgInfo.dailyFreeAllowance,
+                active_package: 'FREE',
+                last_daily_grant_date: today,
+              },
+            });
+            await this.prisma.examPointLog.create({
+              data: {
+                student_id: profile.id,
+                action_type: 'DAILY_GRANT_FREE',
+                points_before: 0,
+                points_delta: pkgInfo.dailyFreeAllowance,
+                points_after: pkgInfo.dailyFreeAllowance,
+                note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
+              },
+            });
+            return profile;
+          }
         }
+      } catch {
+        // Fallback sang virtual profile khi PostgreSQL offline
+        profile = null;
       }
     }
 
@@ -3524,8 +3538,19 @@ export class ExamsService implements OnModuleInit {
     const today = this.getTodayDateStringVN();
     const profile = await this.getOrInitStudentProfile(userId);
     const pkgInfo = this.getPackageQuota(profile);
-    const currentPoints = Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance);
-    const currentDiamonds = Number(profile.points ?? 0);
+    const offlineBonus = profile.isVirtual
+      ? this.achievementsService?.getOfflineRewardBonus(userId) || {
+          lightning: 0,
+          diamonds: 0,
+          highestTitle: null,
+          logs: [],
+        }
+      : { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+    const currentPoints =
+      Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance) +
+      Number(offlineBonus.lightning || 0);
+    const currentDiamonds =
+      Number(profile.points ?? 0) + Number(offlineBonus.diamonds || 0);
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const todayLogs = profile.isVirtual
@@ -3639,18 +3664,21 @@ export class ExamsService implements OnModuleInit {
         pointsRewardedToday,
         pointsPenalizedToday,
       },
-      recentLogs: todayLogs.slice(0, 10).map((l) => ({
-        id: l.id,
-        actionType: l.action_type,
-        examLevel: l.exam_level,
-        examTitle: l.exam_title,
-        examScore: l.exam_score !== null ? Number(l.exam_score) : null,
-        pointsBefore: l.points_before,
-        pointsDelta: l.points_delta,
-        pointsAfter: l.points_after,
-        note: l.note,
-        createdAt: l.created_at,
-      })),
+      recentLogs: [
+        ...(offlineBonus.logs || []),
+        ...todayLogs.slice(0, 10).map((l) => ({
+          id: l.id,
+          actionType: l.action_type,
+          examLevel: l.exam_level,
+          examTitle: l.exam_title,
+          examScore: l.exam_score !== null ? Number(l.exam_score) : null,
+          pointsBefore: l.points_before,
+          pointsDelta: l.points_delta,
+          pointsAfter: l.points_after,
+          note: l.note,
+          createdAt: l.created_at,
+        })),
+      ].slice(0, 10),
       rules: this.getExamPointsRules(),
     };
   }
