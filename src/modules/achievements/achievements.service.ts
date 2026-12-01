@@ -334,6 +334,24 @@ export class AchievementsService {
       }
     } catch (err: any) {
       this.logger.warn(`[ensureSeedCatalog] DB offline fallback: ${err?.message}`);
+      DEFAULT_ACHIEVEMENT_CATALOG.forEach((item, idx) => {
+        if (!this.mockAchievements.has(item.code)) {
+          this.mockAchievements.set(item.code, {
+            id: `ach-${idx + 1}`,
+            code: item.code,
+            title: item.title,
+            description: item.description,
+            icon: item.icon,
+            category: item.category,
+            rule_type: item.rule_type,
+            threshold: item.threshold,
+            reward_diamonds: item.reward_diamonds,
+            is_active: true,
+            created_at: new Date(),
+            updated_at: new Date(),
+          });
+        }
+      });
     }
   }
 
@@ -972,62 +990,208 @@ export class AchievementsService {
     if (!code || !title) {
       throw new BadRequestException('Thiếu code hoặc title thành tựu');
     }
-    return this.prisma.achievement.create({
-      data: {
+
+    const description = String(body?.description || title).trim();
+    const icon = String(body?.icon || '🏆');
+    const category = String(body?.category || 'LEARNING');
+    const ruleType = String(body?.rule_type ?? body?.ruleType ?? 'CUSTOM');
+    const threshold = Math.max(1, Number(body?.threshold) || 1);
+    const rewardDiamonds = Math.max(
+      0,
+      Number(body?.reward_diamonds ?? body?.rewardDiamonds ?? body?.rewardAmount) || 0,
+    );
+    const isActive =
+      body?.is_active !== undefined
+        ? Boolean(body.is_active)
+        : body?.isActive !== undefined
+          ? Boolean(body.isActive)
+          : true;
+
+    try {
+      return await this.prisma.achievement.create({
+        data: {
+          code,
+          title,
+          description,
+          icon,
+          category,
+          rule_type: ruleType,
+          threshold,
+          reward_diamonds: rewardDiamonds,
+          is_active: isActive,
+        },
+      });
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      this.logger.warn(`[createAchievement] DB offline fallback: ${err?.message}`);
+      const created = {
+        id: `ach-${Date.now()}`,
         code,
         title,
-        description: String(body?.description || title),
-        icon: String(body?.icon || '🏆'),
-        category: String(body?.category || 'EXAM'),
-        rule_type: String(body?.rule_type || 'EXAM_COUNT'),
-        threshold: Math.max(1, Number(body?.threshold) || 1),
-        reward_diamonds: Math.max(0, Number(body?.reward_diamonds) || 10),
-        is_active:
-          body?.is_active !== undefined ? Boolean(body.is_active) : true,
-      },
-    });
+        description,
+        icon,
+        category,
+        rule_type: ruleType,
+        threshold,
+        reward_diamonds: rewardDiamonds,
+        reward_type: body?.rewardType === 'LIGHTNING' ? 'LIGHTNING' : 'GEM',
+        reward_amount: Math.max(1, Number(body?.rewardAmount ?? rewardDiamonds) || 1),
+        badge_title: body?.badgeTitle ? String(body.badgeTitle).trim() : null,
+        is_active: isActive,
+        created_at: new Date(),
+        updated_at: new Date(),
+      };
+      this.mockAchievements.set(code, created);
+      return created;
+    }
   }
 
   async deleteAchievement(id: string) {
-    const existing = await this.prisma.achievement.findUnique({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
-    await this.prisma.achievement.delete({ where: { id } });
-    return { deletedId: id };
+    try {
+      const existing = await this.prisma.achievement.findUnique({
+        where: { id },
+      });
+      if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
+      await this.prisma.achievement.delete({ where: { id } });
+      return { deletedId: id };
+    } catch (err: any) {
+      if (err instanceof NotFoundException) {
+        // Thử tìm trong offline fallback store nếu id không nằm trong DB
+        for (const [key, item] of this.mockAchievements.entries()) {
+          if (item.id === id || item.code === id) {
+            this.mockAchievements.delete(key);
+            return { deletedId: id };
+          }
+        }
+        throw err;
+      }
+      this.logger.warn(`[deleteAchievement] DB offline fallback: ${err?.message}`);
+      for (const [key, item] of this.mockAchievements.entries()) {
+        if (item.id === id || item.code === id) {
+          this.mockAchievements.delete(key);
+          return { deletedId: id };
+        }
+      }
+      throw new NotFoundException('Không tìm thấy thành tựu');
+    }
   }
 
   async updateAchievement(id: string, body: any) {
-    const existing = await this.prisma.achievement.findUnique({
-      where: { id },
-    });
-    if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
+    const rawRuleType = body?.rule_type ?? body?.ruleType;
+    const rawRewardDiamonds = body?.reward_diamonds ?? body?.rewardDiamonds;
+    const rawIsActive = body?.is_active ?? body?.isActive;
 
-    return this.prisma.achievement.update({
-      where: { id },
-      data: {
-        title: body?.title !== undefined ? String(body.title).trim() : undefined,
-        description:
-          body?.description !== undefined
-            ? String(body.description).trim()
-            : undefined,
-        icon: body?.icon !== undefined ? String(body.icon) : undefined,
-        category:
-          body?.category !== undefined ? String(body.category) : undefined,
-        rule_type:
-          body?.rule_type !== undefined ? String(body.rule_type) : undefined,
-        threshold:
-          body?.threshold !== undefined
-            ? Math.max(1, Number(body.threshold) || 1)
-            : undefined,
-        reward_diamonds:
-          body?.reward_diamonds !== undefined
-            ? Math.max(0, Number(body.reward_diamonds) || 0)
-            : undefined,
-        is_active:
-          body?.is_active !== undefined ? Boolean(body.is_active) : undefined,
-      },
-    });
+    try {
+      const existing = await this.prisma.achievement.findUnique({
+        where: { id },
+      });
+      if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
+
+      return await this.prisma.achievement.update({
+        where: { id },
+        data: {
+          title: body?.title !== undefined ? String(body.title).trim() : undefined,
+          description:
+            body?.description !== undefined
+              ? String(body.description).trim()
+              : undefined,
+          icon: body?.icon !== undefined ? String(body.icon) : undefined,
+          category:
+            body?.category !== undefined ? String(body.category) : undefined,
+          rule_type: rawRuleType !== undefined ? String(rawRuleType) : undefined,
+          threshold:
+            body?.threshold !== undefined
+              ? Math.max(1, Number(body.threshold) || 1)
+              : undefined,
+          reward_diamonds:
+            rawRewardDiamonds !== undefined
+              ? Math.max(0, Number(rawRewardDiamonds) || 0)
+              : undefined,
+          is_active:
+            rawIsActive !== undefined ? Boolean(rawIsActive) : undefined,
+        },
+      });
+    } catch (err: any) {
+      if (err instanceof NotFoundException) {
+        for (const [key, item] of this.mockAchievements.entries()) {
+          if (item.id === id || item.code === id) {
+            const updated = {
+              ...item,
+              title: body?.title !== undefined ? String(body.title).trim() : item.title,
+              description:
+                body?.description !== undefined
+                  ? String(body.description).trim()
+                  : item.description,
+              icon: body?.icon !== undefined ? String(body.icon) : item.icon,
+              category:
+                body?.category !== undefined ? String(body.category) : item.category,
+              rule_type: rawRuleType !== undefined ? String(rawRuleType) : item.rule_type,
+              threshold:
+                body?.threshold !== undefined
+                  ? Math.max(1, Number(body.threshold) || 1)
+                  : item.threshold,
+              reward_diamonds:
+                rawRewardDiamonds !== undefined
+                  ? Math.max(0, Number(rawRewardDiamonds) || 0)
+                  : item.reward_diamonds,
+              reward_type: body?.rewardType ?? item.reward_type,
+              reward_amount:
+                body?.rewardAmount !== undefined
+                  ? Math.max(1, Number(body.rewardAmount) || 1)
+                  : item.reward_amount,
+              badge_title:
+                body?.badgeTitle !== undefined
+                  ? String(body.badgeTitle).trim() || null
+                  : item.badge_title,
+              is_active: rawIsActive !== undefined ? Boolean(rawIsActive) : item.is_active,
+              updated_at: new Date(),
+            };
+            this.mockAchievements.set(key, updated);
+            return updated;
+          }
+        }
+        throw err;
+      }
+      this.logger.warn(`[updateAchievement] DB offline fallback: ${err?.message}`);
+      for (const [key, item] of this.mockAchievements.entries()) {
+        if (item.id === id || item.code === id) {
+          const updated = {
+            ...item,
+            title: body?.title !== undefined ? String(body.title).trim() : item.title,
+            description:
+              body?.description !== undefined
+                ? String(body.description).trim()
+                : item.description,
+            icon: body?.icon !== undefined ? String(body.icon) : item.icon,
+            category:
+              body?.category !== undefined ? String(body.category) : item.category,
+            rule_type: rawRuleType !== undefined ? String(rawRuleType) : item.rule_type,
+            threshold:
+              body?.threshold !== undefined
+                ? Math.max(1, Number(body.threshold) || 1)
+                : item.threshold,
+            reward_diamonds:
+              rawRewardDiamonds !== undefined
+                ? Math.max(0, Number(rawRewardDiamonds) || 0)
+                : item.reward_diamonds,
+            reward_type: body?.rewardType ?? item.reward_type,
+            reward_amount:
+              body?.rewardAmount !== undefined
+                ? Math.max(1, Number(body.rewardAmount) || 1)
+                : item.reward_amount,
+            badge_title:
+              body?.badgeTitle !== undefined
+                ? String(body.badgeTitle).trim() || null
+                : item.badge_title,
+            is_active: rawIsActive !== undefined ? Boolean(rawIsActive) : item.is_active,
+            updated_at: new Date(),
+          };
+          this.mockAchievements.set(key, updated);
+          return updated;
+        }
+      }
+      throw new NotFoundException('Không tìm thấy thành tựu');
+    }
   }
 
   async toggleAchievement(id: string) {
@@ -1119,6 +1283,7 @@ export class AchievementsService {
             rewardType: tierDef?.reward_type || 'GEM',
             rewardAmount: tierDef?.reward_amount || ach.reward_diamonds,
             badgeTitle: tierDef?.badge_title || null,
+            tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
             unlocksCount: ach._count?.user_achievements || 0,
             createdAt: ach.created_at.toISOString(),
@@ -1155,9 +1320,20 @@ export class AchievementsService {
         TIER_PLATINUM: 4,
         TIER_LEGENDARY: 5,
       };
+      const unlockCountByAch = new Map<string, number>();
+      for (const ua of this.mockUserAchievements) {
+        const key = ua.achievement_id || ua.achievement?.code;
+        if (key) {
+          unlockCountByAch.set(key, (unlockCountByAch.get(key) || 0) + 1);
+        }
+      }
+
       const formattedAchievements = fallbackList
         .map((ach) => {
           const tierDef = FIVE_TIERS_CONFIG[ach.code];
+          const unlocksCount =
+            (unlockCountByAch.get(ach.id) || 0) +
+            (ach.code && ach.code !== ach.id ? unlockCountByAch.get(ach.code) || 0 : 0);
           return {
             id: ach.id,
             code: ach.code,
@@ -1168,12 +1344,13 @@ export class AchievementsService {
             ruleType: ach.rule_type,
             threshold: tierDef ? 1 : ach.threshold,
             rewardDiamonds: ach.reward_diamonds,
-            rewardType: tierDef?.reward_type || 'GEM',
+            rewardType: ach.reward_type || tierDef?.reward_type || 'GEM',
             rewardAmount:
-              tierDef?.reward_amount || ach.reward_diamonds,
-            badgeTitle: tierDef?.badge_title || null,
+              ach.reward_amount ?? tierDef?.reward_amount ?? ach.reward_diamonds,
+            badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
+            tasks: tierDef?.tasks || [],
             isActive: ach.is_active,
-            unlocksCount: 42,
+            unlocksCount,
             createdAt:
               ach.created_at?.toISOString?.() || new Date().toISOString(),
             order: tierPriority[ach.code] || 99,
@@ -1185,7 +1362,7 @@ export class AchievementsService {
         achievements: formattedAchievements,
         totalAchievements: formattedAchievements.length,
         activeAchievements: formattedAchievements.filter((a) => a.isActive).length,
-        totalUnlocks: 93,
+        totalUnlocks: this.mockUserAchievements.length,
         recentUnlocks: this.mockUserAchievements.map((u) => ({
           id: u.id,
           userId: u.user_id,
@@ -1281,7 +1458,37 @@ export class AchievementsService {
 
       return { success: true };
     } catch (err: any) {
+      if (err instanceof NotFoundException || err instanceof BadRequestException) {
+        throw err;
+      }
       this.logger.warn(`[awardAchievement] DB offline fallback: ${err?.message}`);
+      const targetAch = Array.from(this.mockAchievements.values()).find(
+        (a) => a.id === achievementId || a.code === achievementId,
+      );
+      if (targetAch) {
+        this.mockUserAchievements.unshift({
+          id: `ua-${Date.now()}`,
+          user_id: userId,
+          user: {
+            id: userId,
+            fullname: `Học sinh (${userId})`,
+            email: '',
+            avatar_url: null,
+            role: 'USER',
+          },
+          achievement_id: targetAch.id,
+          achievement: {
+            id: targetAch.id,
+            code: targetAch.code,
+            title: targetAch.title,
+            icon: targetAch.icon,
+            category: targetAch.category,
+            reward_diamonds: targetAch.reward_diamonds,
+          },
+          progress: 100,
+          unlocked_at: new Date(),
+        });
+      }
       return { success: true };
     }
   }
