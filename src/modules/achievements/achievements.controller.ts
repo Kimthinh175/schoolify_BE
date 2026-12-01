@@ -142,7 +142,7 @@ export class AchievementsController {
     summary: 'Khôi phục / Nạp lại 5 cấp danh hiệu chuẩn (Admin)',
   })
   async seedDefaults() {
-    await this.achievementsService.ensureSeedCatalog();
+    await this.achievementsService.ensureSeedCatalog(true);
     return {
       success: true,
       message: 'Đã nạp và đồng bộ danh mục thành tựu thành công',

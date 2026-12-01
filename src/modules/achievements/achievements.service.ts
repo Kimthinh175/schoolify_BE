@@ -4,6 +4,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService } from '../../database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
@@ -588,10 +590,96 @@ export class AchievementsService {
     }
   >();
 
+  private readonly offlineStorePath = path.join(
+    process.cwd(),
+    'data',
+    'achievements-store.json',
+  );
+
+  private loadedFromDisk = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
-  ) {}
+  ) {
+    this.loadOfflineStoreFromDisk();
+  }
+
+  private loadOfflineStoreFromDisk() {
+    if (process.env.NODE_ENV === 'test') return;
+    try {
+      if (!fs.existsSync(this.offlineStorePath)) return;
+      const raw = fs.readFileSync(this.offlineStorePath, 'utf8');
+      const parsed = JSON.parse(raw) as {
+        achievements?: Array<
+          Omit<AchievementRecord, 'created_at'> & { created_at?: string }
+        >;
+        userAchievements?: Array<
+          Omit<MockUserAchievementRecord, 'unlocked_at'> & {
+            unlocked_at?: string;
+          }
+        >;
+      };
+      if (Array.isArray(parsed.achievements)) {
+        this.mockAchievements = new Map(
+          parsed.achievements.map((item) => [
+            item.code,
+            {
+              ...item,
+              created_at: item.created_at
+                ? new Date(item.created_at)
+                : new Date(),
+            },
+          ]),
+        );
+        this.loadedFromDisk = true;
+      }
+      if (Array.isArray(parsed.userAchievements)) {
+        this.mockUserAchievements = parsed.userAchievements.map((ua) => ({
+          ...ua,
+          unlocked_at: ua.unlocked_at ? new Date(ua.unlocked_at) : new Date(),
+        }));
+      }
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[loadOfflineStoreFromDisk] Failed to read ${this.offlineStorePath}: ${getErrorMessage(err)}`,
+      );
+    }
+  }
+
+  private persistOfflineStoreToDisk() {
+    if (process.env.NODE_ENV === 'test') return;
+    try {
+      fs.mkdirSync(path.dirname(this.offlineStorePath), { recursive: true });
+      const payload = {
+        updatedAt: new Date().toISOString(),
+        achievements: Array.from(this.mockAchievements.values()).map((a) => ({
+          ...a,
+          created_at:
+            a.created_at instanceof Date
+              ? a.created_at.toISOString()
+              : new Date(a.created_at).toISOString(),
+        })),
+        userAchievements: this.mockUserAchievements.map((ua) => ({
+          ...ua,
+          unlocked_at:
+            ua.unlocked_at instanceof Date
+              ? ua.unlocked_at.toISOString()
+              : new Date(ua.unlocked_at).toISOString(),
+        })),
+      };
+      fs.writeFileSync(
+        this.offlineStorePath,
+        JSON.stringify(payload, null, 2),
+        'utf8',
+      );
+      this.loadedFromDisk = true;
+    } catch (err: unknown) {
+      this.logger.warn(
+        `[persistOfflineStoreToDisk] Failed to write ${this.offlineStorePath}: ${getErrorMessage(err)}`,
+      );
+    }
+  }
 
   getOfflineRewardBonus(userId?: string | null) {
     if (!userId) {
@@ -669,21 +757,23 @@ export class AchievementsService {
     return m;
   }
 
-  async ensureSeedCatalog() {
+  async ensureSeedCatalog(forceReset = false) {
     try {
       for (const item of DEFAULT_ACHIEVEMENT_CATALOG) {
         await this.prisma.achievement.upsert({
           where: { code: item.code },
-          update: {
-            title: item.title,
-            description: item.description,
-            icon: item.icon,
-            category: item.category,
-            rule_type: item.rule_type,
-            threshold: item.threshold,
-            reward_type: item.reward_type,
-            reward_value: item.reward_value,
-          },
+          update: forceReset
+            ? {
+                title: item.title,
+                description: item.description,
+                icon: item.icon,
+                category: item.category,
+                rule_type: item.rule_type,
+                threshold: item.threshold,
+                reward_type: item.reward_type,
+                reward_value: item.reward_value,
+              }
+            : {},
           create: {
             code: item.code,
             title: item.title,
@@ -702,10 +792,15 @@ export class AchievementsService {
       this.logger.warn(
         `[ensureSeedCatalog] DB offline fallback: ${getErrorMessage(err)}`,
       );
+      let changed = false;
       DEFAULT_ACHIEVEMENT_CATALOG.forEach((item, idx) => {
-        if (!this.mockAchievements.has(item.code)) {
+        if (
+          forceReset ||
+          (!this.loadedFromDisk && !this.mockAchievements.has(item.code))
+        ) {
+          const existing = this.mockAchievements.get(item.code);
           this.mockAchievements.set(item.code, {
-            id: `ach-${idx + 1}`,
+            id: existing?.id || `ach-${idx + 1}`,
             code: item.code,
             title: item.title,
             description: item.description,
@@ -715,11 +810,15 @@ export class AchievementsService {
             threshold: item.threshold,
             reward_type: item.reward_type,
             reward_value: item.reward_value,
-            is_active: true,
-            created_at: new Date(),
+            is_active: existing?.is_active ?? true,
+            created_at: existing?.created_at || new Date(),
           });
+          changed = true;
         }
       });
+      if (changed) {
+        this.persistOfflineStoreToDisk();
+      }
     }
   }
 
@@ -1140,6 +1239,10 @@ export class AchievementsService {
       });
     }
 
+    if (newlyUnlocked.length > 0) {
+      this.persistOfflineStoreToDisk();
+    }
+
     return { newlyUnlocked };
   }
 
@@ -1380,7 +1483,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
+            threshold: ach.threshold || tierDef?.tasks.length || 1,
             badgeTitle: tierDef?.badge_title || null,
             rewardType,
             rewardValue,
@@ -1521,7 +1624,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
+            threshold: ach.threshold || tierDef?.tasks.length || 1,
             badgeTitle: ach.badge_title ?? tierDef?.badge_title ?? null,
             rewardType,
             rewardValue,
@@ -1646,6 +1749,7 @@ export class AchievementsService {
         created_at: new Date(),
       };
       this.mockAchievements.set(code, created);
+      this.persistOfflineStoreToDisk();
       return created;
     }
   }
@@ -1663,6 +1767,7 @@ export class AchievementsService {
         for (const [key, item] of this.mockAchievements.entries()) {
           if (item.id === id || item.code === id) {
             this.mockAchievements.delete(key);
+            this.persistOfflineStoreToDisk();
             return { deletedId: id };
           }
         }
@@ -1674,6 +1779,7 @@ export class AchievementsService {
       for (const [key, item] of this.mockAchievements.entries()) {
         if (item.id === id || item.code === id) {
           this.mockAchievements.delete(key);
+          this.persistOfflineStoreToDisk();
           return { deletedId: id };
         }
       }
@@ -1752,6 +1858,7 @@ export class AchievementsService {
               rawIsActive !== undefined ? Boolean(rawIsActive) : item.is_active,
           };
           this.mockAchievements.set(key, updated);
+          this.persistOfflineStoreToDisk();
           return updated;
         }
       }
@@ -1824,6 +1931,7 @@ export class AchievementsService {
     for (const [, item] of this.mockAchievements.entries()) {
       if (item.id === id || item.code === id) {
         item.is_active = !item.is_active;
+        this.persistOfflineStoreToDisk();
         return item;
       }
     }
@@ -1889,7 +1997,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
+            threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -1958,7 +2066,7 @@ export class AchievementsService {
             icon: ach.icon,
             category: ach.category,
             ruleType: ach.rule_type,
-            threshold: tierDef ? tierDef.tasks.length : ach.threshold,
+            threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
             rewardAmount: rewardValue,
@@ -2143,6 +2251,7 @@ export class AchievementsService {
         progress: 100,
         unlocked_at: now,
       });
+      this.persistOfflineStoreToDisk();
 
       let ledger = this.offlineRewardLedger.get(userId);
       if (!ledger) {
