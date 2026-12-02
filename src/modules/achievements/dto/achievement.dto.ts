@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -7,9 +9,27 @@ import {
   IsOptional,
   IsString,
   Min,
+  ValidateNested,
 } from 'class-validator';
 
 export type AchievementRewardType = 'LIGHTNING' | 'GEM' | 'BOTH';
+
+export class AchievementConditionDto {
+  @ApiProperty({ example: 'EXAM_COUNT' })
+  @IsString()
+  @IsNotEmpty()
+  ruleType: string;
+
+  @ApiProperty({ example: 5 })
+  @IsInt()
+  @Min(1)
+  threshold: number;
+
+  @ApiPropertyOptional({ example: 'Hoàn thành 5 bài luyện thi' })
+  @IsOptional()
+  @IsString()
+  label?: string;
+}
 
 export class CreateAchievementDto {
   @ApiProperty({
@@ -60,6 +80,16 @@ export class CreateAchievementDto {
   @IsInt()
   @Min(1)
   threshold?: number;
+
+  @ApiPropertyOptional({
+    type: [AchievementConditionDto],
+    description: 'Danh sách 1 hoặc nhiều điều kiện mở khóa',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AchievementConditionDto)
+  conditions?: AchievementConditionDto[];
 
   @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'], default: 'GEM' })
   @IsOptional()
@@ -165,6 +195,16 @@ export class UpdateAchievementDto {
   @IsInt()
   @Min(1)
   threshold?: number;
+
+  @ApiPropertyOptional({
+    type: [AchievementConditionDto],
+    description: 'Danh sách 1 hoặc nhiều điều kiện mở khóa',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AchievementConditionDto)
+  conditions?: AchievementConditionDto[];
 
   @ApiPropertyOptional({ enum: ['LIGHTNING', 'GEM', 'BOTH'] })
   @IsOptional()

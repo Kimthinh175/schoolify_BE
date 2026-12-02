@@ -617,4 +617,63 @@ describe('AchievementsModule (Unit Tests)', () => {
       rewardLightning: 1,
     });
   });
+
+  it('supports multi-condition custom achievements with per-condition task checklist and N/N unlock rule', async () => {
+    prisma.achievement.create.mockRejectedValue(new Error('DB offline'));
+    prisma.achievement.findMany.mockRejectedValue(new Error('DB offline'));
+    prisma.userAchievement.findMany.mockRejectedValue(new Error('DB offline'));
+
+    await service.createAchievement({
+      code: 'COMBO_MASTER',
+      title: 'Chiến Binh Toàn Diện',
+      category: 'LEARNING',
+      conditions: [
+        { ruleType: 'EXAM_COUNT', threshold: 2 },
+        { ruleType: 'FORUM_POST_COUNT', threshold: 1 },
+        { ruleType: 'DAILY_CLAIM', threshold: 1 },
+      ],
+      rewardLightning: 4,
+      rewardGem: 3,
+      badgeTitle: 'Toàn Diện',
+    });
+
+    // Complete only 1 of 3 conditions (Forum Post) -> must NOT unlock yet, shows 1/3 checklist
+    const afterPost = await service.evaluateForUser('u-combo-1', {
+      event: 'FORUM_POST',
+    });
+    expect(
+      afterPost.newlyUnlocked.find((a) => a.code === 'COMBO_MASTER'),
+    ).toBeUndefined();
+
+    const midList = await service.listAchievements('u-combo-1');
+    const midItem = midList.items.find((i) => i.code === 'COMBO_MASTER');
+    expect(midItem).toBeDefined();
+    expect(midItem?.unlocked).toBe(false);
+    expect(midItem?.completedTasksCount).toBe(1);
+    expect(midItem?.tasks).toHaveLength(3);
+    expect(midItem?.tasks[0]).toMatchObject({ current: 0, target: 2, completed: false });
+    expect(midItem?.tasks[1]).toMatchObject({ current: 1, target: 1, completed: true });
+    expect(midItem?.tasks[2]).toMatchObject({ current: 0, target: 1, completed: false });
+
+    // Complete remaining 2 conditions (2 exams + 1 daily claim) -> unlocks and grants rewards
+    await service.evaluateForUser('u-combo-1', { event: 'EXAM_SUBMIT', score: 8 });
+    await service.evaluateForUser('u-combo-1', { event: 'EXAM_SUBMIT', score: 9 });
+    const finalEval = await service.evaluateForUser('u-combo-1', {
+      event: 'DAILY_CLAIM',
+    });
+    expect(
+      finalEval.newlyUnlocked.find((a) => a.code === 'COMBO_MASTER'),
+    ).toMatchObject({
+      code: 'COMBO_MASTER',
+      rewardLightning: 4,
+      rewardGem: 3,
+      badgeTitle: 'Toàn Diện',
+    });
+
+    const doneList = await service.listAchievements('u-combo-1');
+    const doneItem = doneList.items.find((i) => i.code === 'COMBO_MASTER');
+    expect(doneItem?.unlocked).toBe(true);
+    expect(doneItem?.completedTasksCount).toBe(3);
+    expect(doneItem?.tasks.every((t) => t.completed)).toBe(true);
+  });
 });

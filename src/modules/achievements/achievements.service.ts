@@ -688,11 +688,199 @@ function resolveEffectiveRuleType(
   return rule || 'CUSTOM';
 }
 
+export interface ParsedAchievementCondition {
+  ruleType: string;
+  threshold: number;
+  label: string;
+}
+
+const MULTI_RULE_PREFIX = 'MULTI:';
+
+function formatConditionTaskLabel(
+  ruleType: string,
+  threshold: number,
+  customLabel?: string | null,
+): string {
+  const cleanCustom = String(customLabel || '').trim();
+  if (cleanCustom) return cleanCustom;
+  const t = Math.max(1, Math.floor(Number(threshold) || 1));
+  const code = String(ruleType || '')
+    .trim()
+    .toUpperCase();
+  switch (code) {
+    case 'EXAM_COUNT':
+      return `Hoàn thành ${t} bài luyện thi`;
+    case 'HIGH_SCORE_8_COUNT':
+      return `Đạt ≥ 8 điểm ở ${t} bài luyện thi`;
+    case 'HIGH_SCORE_COUNT':
+      return `Đạt ≥ 8.5 điểm ở ${t} bài luyện thi`;
+    case 'PERFECT_SCORE':
+      return `Đạt điểm 10 tuyệt đối ${t} bài`;
+    case 'FORUM_POST_COUNT':
+      return `Đăng ${t} bài viết diễn đàn`;
+    case 'FORUM_COMMENT_COUNT':
+      return `Bình luận ${t} lần trên diễn đàn`;
+    case 'DAILY_CLAIM':
+      return `Điểm danh nhận Tia Sáng ${t} lần`;
+    case 'STREAK_DAYS':
+      return `Học liên tục ${t} ngày`;
+    case 'LOGIN_COUNT':
+      return t === 1 ? 'Đăng nhập lần đầu' : `Đăng nhập hệ thống ${t} lần`;
+    case 'TOP1_LEADERBOARD':
+      return 'Đạt Top 1 Bảng Xếp Hạng';
+    default:
+      return RULE_LABEL_MAP[code] || 'Hoàn thành điều kiện thành tựu';
+  }
+}
+
+function parseMultiRuleConditions(
+  rawRuleType?: string | null,
+): ParsedAchievementCondition[] | null {
+  const str = String(rawRuleType || '').trim();
+  if (!str.startsWith(MULTI_RULE_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(str.slice(MULTI_RULE_PREFIX.length)) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const normalized: ParsedAchievementCondition[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as {
+        ruleType?: unknown;
+        rule_type?: unknown;
+        threshold?: unknown;
+        label?: unknown;
+      };
+      const ruleType = String(obj.ruleType ?? obj.rule_type ?? '')
+        .trim()
+        .toUpperCase();
+      if (!ruleType) continue;
+      const threshold = Math.max(1, Math.floor(Number(obj.threshold) || 1));
+      const label = formatConditionTaskLabel(
+        ruleType,
+        threshold,
+        typeof obj.label === 'string' ? obj.label : undefined,
+      );
+      normalized.push({ ruleType, threshold, label });
+    }
+    return normalized.length > 0 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeConditionsInput(
+  rawConditions?: Array<{
+    ruleType?: string;
+    threshold?: number;
+    label?: string;
+  }> | null,
+): ParsedAchievementCondition[] {
+  if (!Array.isArray(rawConditions) || rawConditions.length === 0) return [];
+  const list: ParsedAchievementCondition[] = [];
+  for (const item of rawConditions) {
+    if (!item) continue;
+    const ruleType = String(item.ruleType || '')
+      .trim()
+      .toUpperCase();
+    if (!ruleType) continue;
+    const threshold = Math.max(1, Math.floor(Number(item.threshold) || 1));
+    list.push({
+      ruleType,
+      threshold,
+      label: formatConditionTaskLabel(ruleType, threshold, item.label),
+    });
+  }
+  return list;
+}
+
+function encodeRuleConditions(
+  conditions: ParsedAchievementCondition[],
+  fallbackRuleType: string,
+  fallbackThreshold: number,
+): { rule_type: string; threshold: number } {
+  if (conditions.length >= 2) {
+    const payload = conditions.map((c) => ({
+      ruleType: c.ruleType,
+      threshold: c.threshold,
+    }));
+    return {
+      rule_type: `${MULTI_RULE_PREFIX}${JSON.stringify(payload)}`,
+      threshold: conditions.length,
+    };
+  }
+  if (conditions.length === 1) {
+    return {
+      rule_type: conditions[0].ruleType,
+      threshold: conditions[0].threshold,
+    };
+  }
+  return {
+    rule_type: fallbackRuleType,
+    threshold: Math.max(1, Math.floor(Number(fallbackThreshold) || 1)),
+  };
+}
+
+function resolveConditionsForAchievement(ach: {
+  code?: string | null;
+  rule_type?: string | null;
+  threshold?: number | null;
+  category?: string | null;
+  description?: string | null;
+}): ParsedAchievementCondition[] {
+  if (ach.code && FIVE_TIERS_CONFIG[ach.code]) return [];
+  const multi = parseMultiRuleConditions(ach.rule_type);
+  if (multi && multi.length > 0) return multi;
+  const effective = resolveEffectiveRuleType(
+    ach.rule_type,
+    ach.category,
+    ach.description,
+  );
+  if (!effective || effective === 'CUSTOM') return [];
+  const threshold = Math.max(1, Math.floor(Number(ach.threshold) || 1));
+  return [
+    {
+      ruleType: effective,
+      threshold,
+      label: formatConditionTaskLabel(effective, threshold),
+    },
+  ];
+}
+
+function computeConditionTasks(
+  conditions: ParsedAchievementCondition[],
+  metrics: ComputedMetrics | null,
+  isUnlocked = false,
+): Array<{
+  id: string;
+  label: string;
+  current: number;
+  target: number;
+  completed: boolean;
+}> {
+  return conditions.map((cond, idx) => {
+    const raw = metrics ? getMetricNumber(metrics, cond.ruleType) : 0;
+    const target = Math.max(1, cond.threshold);
+    const completed = isUnlocked || raw >= target;
+    const current = completed ? target : Math.min(raw, target);
+    return {
+      id: `${cond.ruleType}_${idx}`,
+      label: cond.label,
+      current,
+      target,
+      completed,
+    };
+  });
+}
+
 function getRuleLabel(
   ruleType?: string | null,
   category?: string | null,
   description?: string | null,
 ): string {
+  const multi = parseMultiRuleConditions(ruleType);
+  if (multi && multi.length > 0) {
+    return `Hoàn thành đủ ${multi.length}/${multi.length} điều kiện`;
+  }
   const effective = resolveEffectiveRuleType(ruleType, category, description);
   if (FIVE_TIERS_CONFIG[effective]) {
     return 'Hoàn thành đủ 3/3 điều kiện cấp bậc';
@@ -1555,13 +1743,19 @@ export class AchievementsService {
         const tasks = this.computeTierTasks(ach.code, metrics);
         isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
       } else {
-        const progress = getMetricNumber(
-          metrics,
-          ach.rule_type,
-          ach.category,
-          ach.description,
-        );
-        isEligible = progress >= (ach.threshold || 1);
+        const multiConditions = parseMultiRuleConditions(ach.rule_type);
+        if (multiConditions && multiConditions.length > 0) {
+          const tasks = computeConditionTasks(multiConditions, metrics, false);
+          isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
+        } else {
+          const progress = getMetricNumber(
+            metrics,
+            ach.rule_type,
+            ach.category,
+            ach.description,
+          );
+          isEligible = progress >= (ach.threshold || 1);
+        }
       }
 
       if (!isEligible) continue;
@@ -1694,13 +1888,23 @@ export class AchievementsService {
           const tasks = this.computeTierTasks(ach.code, metrics);
           isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
         } else {
-          const progress = getMetricNumber(
-            metrics,
-            ach.rule_type,
-            ach.category,
-            ach.description,
-          );
-          isEligible = progress >= Math.max(1, ach.threshold || 1);
+          const multiConditions = parseMultiRuleConditions(ach.rule_type);
+          if (multiConditions && multiConditions.length > 0) {
+            const tasks = computeConditionTasks(
+              multiConditions,
+              metrics,
+              false,
+            );
+            isEligible = tasks.length > 0 && tasks.every((t) => t.completed);
+          } else {
+            const progress = getMetricNumber(
+              metrics,
+              ach.rule_type,
+              ach.category,
+              ach.description,
+            );
+            isEligible = progress >= Math.max(1, ach.threshold || 1);
+          }
         }
 
         if (!isEligible) continue;
@@ -1877,6 +2081,7 @@ export class AchievementsService {
             ach.description,
           );
 
+          const conditions = resolveConditionsForAchievement(ach);
           if (tierDef) {
             tasks = metrics
               ? this.computeTierTasks(ach.code, metrics)
@@ -1889,6 +2094,31 @@ export class AchievementsService {
             currentProgress = isUnlocked
               ? tierDef.tasks.length
               : completedTasksCount;
+            progressPct = isUnlocked
+              ? 100
+              : Math.min(
+                100,
+                Math.round(
+                  (tasks.reduce(
+                    (sum, t) =>
+                      sum + Math.min(1, t.current / Math.max(1, t.target)),
+                    0,
+                  ) /
+                    Math.max(1, tasks.length)) *
+                  100,
+                ),
+              );
+          } else if (conditions.length > 0) {
+            tasks = computeConditionTasks(conditions, metrics, isUnlocked);
+            completedTasksCount = tasks.filter((t) => t.completed).length;
+            currentProgress =
+              tasks.length > 1
+                ? isUnlocked
+                  ? tasks.length
+                  : completedTasksCount
+                : isUnlocked
+                  ? Math.max(tasks[0].current, effectiveThreshold)
+                  : tasks[0].current;
             progressPct = isUnlocked
               ? 100
               : Math.min(
@@ -1933,6 +2163,7 @@ export class AchievementsService {
             ruleType: ach.rule_type,
             effectiveRuleType,
             ruleLabel,
+            conditions,
             threshold: effectiveThreshold,
             currentProgress,
             badgeTitle: this.resolveBadgeTitle(ach.code),
@@ -1945,7 +2176,7 @@ export class AchievementsService {
             completedTasksCount: isUnlocked
               ? tierDef
                 ? tierDef.tasks.length
-                : Math.max(1, completedTasksCount)
+                : Math.max(1, tasks.length || completedTasksCount)
               : completedTasksCount,
             totalTasksCount: tierDef ? tierDef.tasks.length : tasks.length || 1,
             tasks,
@@ -2047,9 +2278,12 @@ export class AchievementsService {
           const { rewardType, rewardValue, rewardLightning, rewardGem } =
             parsedReward;
 
+          const conditions = resolveConditionsForAchievement(ach);
           const tasks = tierDef
             ? this.computeTierTasks(ach.code, extendedMetrics)
-            : [];
+            : conditions.length > 0
+              ? computeConditionTasks(conditions, extendedMetrics, isUnlocked)
+              : [];
           const completedTasksCount = tasks.filter((t) => t.completed).length;
           const effectiveThreshold =
             ach.threshold || tierDef?.tasks.length || 1;
@@ -2065,10 +2299,15 @@ export class AchievementsService {
           );
           let currentProgress = 0;
           let progressPct = 0;
-          if (tierDef && tasks.length > 0) {
-            currentProgress = isUnlocked
-              ? tierDef.tasks.length
-              : completedTasksCount;
+          if ((tierDef || conditions.length > 0) && tasks.length > 0) {
+            currentProgress =
+              tierDef || tasks.length > 1
+                ? isUnlocked
+                  ? tasks.length
+                  : completedTasksCount
+                : isUnlocked
+                  ? Math.max(tasks[0].current, effectiveThreshold)
+                  : tasks[0].current;
             progressPct = isUnlocked
               ? 100
               : Math.min(
@@ -2111,6 +2350,7 @@ export class AchievementsService {
             ruleType: ach.rule_type,
             effectiveRuleType,
             ruleLabel,
+            conditions,
             threshold: effectiveThreshold,
             currentProgress,
             badgeTitle: this.resolveBadgeTitle(ach.code, ach.badge_title),
@@ -2123,7 +2363,7 @@ export class AchievementsService {
             completedTasksCount: isUnlocked
               ? tierDef
                 ? tierDef.tasks.length
-                : Math.max(1, completedTasksCount)
+                : Math.max(1, tasks.length || completedTasksCount)
               : completedTasksCount,
             totalTasksCount: tierDef ? tierDef.tasks.length : tasks.length || 1,
             tasks,
@@ -2176,11 +2416,21 @@ export class AchievementsService {
       throw new BadRequestException('Thiếu code hoặc title thành tựu');
     }
 
-    const description = String(body?.description || title).trim();
+    const normalizedConditions = normalizeConditionsInput(body?.conditions);
+    const encodedRule = encodeRuleConditions(
+      normalizedConditions,
+      String(body?.rule_type ?? body?.ruleType ?? 'CUSTOM'),
+      Math.max(1, Number(body?.threshold) || 1),
+    );
+    const autoDescription =
+      normalizedConditions.length > 0
+        ? normalizedConditions.map((c) => c.label).join(' • ')
+        : title;
+    const description = String(body?.description || '').trim() || autoDescription;
     const icon = String(body?.icon || '🏆');
     const category = String(body?.category || 'EXAM');
-    const ruleType = String(body?.rule_type ?? body?.ruleType ?? 'CUSTOM');
-    const threshold = Math.max(1, Number(body?.threshold) || 1);
+    const ruleType = encodedRule.rule_type;
+    const threshold = encodedRule.threshold;
     const rawLightning = body?.rewardLightning ?? body?.reward_lightning;
     const rawGem = body?.rewardGem ?? body?.reward_gem;
     let rewardType: string;
@@ -2358,6 +2608,15 @@ export class AchievementsService {
 
   async updateAchievement(id: string, body: UpdateAchievementDto) {
     const rawRuleType = body?.rule_type ?? body?.ruleType;
+    const normalizedConditions = normalizeConditionsInput(body?.conditions);
+    const hasConditionsUpdate = Array.isArray(body?.conditions) && normalizedConditions.length > 0;
+    const encodedRuleUpdate = hasConditionsUpdate
+      ? encodeRuleConditions(
+          normalizedConditions,
+          String(rawRuleType || 'CUSTOM'),
+          Math.max(1, Number(body?.threshold) || 1),
+        )
+      : null;
     const rawRewardType = body?.reward_type ?? body?.rewardType;
     const rawRewardValue =
       body?.reward_value ?? body?.rewardValue ?? body?.rewardAmount;
@@ -2411,10 +2670,14 @@ export class AchievementsService {
               body?.category !== undefined
                 ? String(body.category)
                 : item.category,
-            rule_type:
-              rawRuleType !== undefined ? String(rawRuleType) : item.rule_type,
-            threshold:
-              body?.threshold !== undefined
+            rule_type: encodedRuleUpdate
+              ? encodedRuleUpdate.rule_type
+              : rawRuleType !== undefined
+                ? String(rawRuleType)
+                : item.rule_type,
+            threshold: encodedRuleUpdate
+              ? encodedRuleUpdate.threshold
+              : body?.threshold !== undefined
                 ? Math.max(1, Number(body.threshold) || 1)
                 : item.threshold,
             reward_type: rewardUpdate.reward_type ?? item.reward_type,
@@ -2474,10 +2737,14 @@ export class AchievementsService {
           icon: body?.icon !== undefined ? String(body.icon) : undefined,
           category:
             body?.category !== undefined ? String(body.category) : undefined,
-          rule_type:
-            rawRuleType !== undefined ? String(rawRuleType) : undefined,
-          threshold:
-            body?.threshold !== undefined
+          rule_type: encodedRuleUpdate
+            ? encodedRuleUpdate.rule_type
+            : rawRuleType !== undefined
+              ? String(rawRuleType)
+              : undefined,
+          threshold: encodedRuleUpdate
+            ? encodedRuleUpdate.threshold
+            : body?.threshold !== undefined
               ? Math.max(1, Number(body.threshold) || 1)
               : undefined,
           reward_type: rewardUpdate.reward_type,
@@ -2579,6 +2846,7 @@ export class AchievementsService {
           );
           const { rewardType, rewardValue, rewardLightning, rewardGem } =
             parsedReward;
+          const conditions = resolveConditionsForAchievement(ach);
           return {
             id: ach.id,
             code: ach.code,
@@ -2597,6 +2865,7 @@ export class AchievementsService {
               ach.category,
               ach.description,
             ),
+            conditions,
             threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
@@ -2604,7 +2873,13 @@ export class AchievementsService {
             rewardLightning,
             rewardGem,
             badgeTitle: this.resolveBadgeTitle(ach.code),
-            tasks: tierDef?.tasks || [],
+            tasks:
+              tierDef?.tasks ||
+              conditions.map((c, idx) => ({
+                id: `${c.ruleType}_${idx}`,
+                label: c.label,
+                target: c.threshold,
+              })),
             isActive: ach.is_active,
             unlocksCount: ach._count?.user_achievements || 0,
             createdAt: ach.created_at.toISOString(),
@@ -2671,6 +2946,7 @@ export class AchievementsService {
             (ach.code && ach.code !== ach.id
               ? unlockCountByAch.get(ach.code) || 0
               : 0);
+          const conditions = resolveConditionsForAchievement(ach);
           return {
             id: ach.id,
             code: ach.code,
@@ -2689,6 +2965,7 @@ export class AchievementsService {
               ach.category,
               ach.description,
             ),
+            conditions,
             threshold: ach.threshold || tierDef?.tasks.length || 1,
             rewardType,
             rewardValue,
@@ -2696,7 +2973,13 @@ export class AchievementsService {
             rewardLightning,
             rewardGem,
             badgeTitle: this.resolveBadgeTitle(ach.code, ach.badge_title),
-            tasks: tierDef?.tasks || [],
+            tasks:
+              tierDef?.tasks ||
+              conditions.map((c, idx) => ({
+                id: `${c.ruleType}_${idx}`,
+                label: c.label,
+                target: c.threshold,
+              })),
             isActive: ach.is_active,
             unlocksCount,
             createdAt: ach.created_at.toISOString(),
