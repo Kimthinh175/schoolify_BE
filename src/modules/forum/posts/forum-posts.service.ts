@@ -1,10 +1,13 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
+  forwardRef,
 } from '@nestjs/common';
 import {
   ForumPostStatus,
@@ -31,6 +34,7 @@ import {
   AchievementsService,
   UserAchievementBadge,
 } from '../../achievements/achievements.service';
+import { ForumModerationService } from '../moderation/forum-moderation.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
@@ -124,7 +128,52 @@ export class ForumPostsService {
   /**
    * In-memory mock posts store phục vụ kiểm thử và hoạt động khi DB PostgreSQL offline
    */
+  private readonly offlinePostsPath = path.resolve(
+    process.cwd(),
+    'data',
+    'forum-store.json',
+  );
   private readonly mockPostsStore = new Map<string, any>();
+
+  private loadOfflinePostsFromDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      if (!fs.existsSync(this.offlinePostsPath)) return;
+      const raw = fs.readFileSync(this.offlinePostsPath, 'utf-8');
+      const parsed = JSON.parse(raw) as { posts?: any[] };
+      if (Array.isArray(parsed?.posts)) {
+        for (const p of parsed.posts) {
+          if (!p || p.status === ForumPostStatus.DELETED) continue;
+          if (p.id) this.mockPostsStore.set(p.id, p);
+          if (p.slug) this.mockPostsStore.set(p.slug, p);
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `[ForumPostsService] Failed to load offline posts store: ${String(err)}`,
+      );
+    }
+  }
+
+  private persistOfflinePostsToDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      const dir = path.dirname(this.offlinePostsPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const uniquePosts = Array.from(new Set(this.mockPostsStore.values())).filter(
+        (p) => p && p.status !== ForumPostStatus.DELETED,
+      );
+      fs.writeFileSync(
+        this.offlinePostsPath,
+        JSON.stringify({ posts: uniquePosts }, null, 2),
+        'utf-8',
+      );
+    } catch (err) {
+      this.logger.warn(
+        `[ForumPostsService] Failed to persist offline posts store: ${String(err)}`,
+      );
+    }
+  }
 
   /**
    * Tra cứu bài viết trong bộ nhớ offline theo id hoặc slug (phục vụ đồng bộ kiểm duyệt Admin ↔ User)
@@ -161,7 +210,12 @@ export class ForumPostsService {
     post.updated_at = new Date();
     if (post.id) this.mockPostsStore.set(post.id, post);
     if (post.slug) this.mockPostsStore.set(post.slug, post);
+    this.persistOfflinePostsToDisk();
     return post;
+  }
+
+  getAllModerationStates() {
+    return this.moderationService?.getAllModerationStates() || {};
   }
 
   /**
@@ -174,8 +228,13 @@ export class ForumPostsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly achievementsService?: AchievementsService,
-  ) {}
+    @Optional() private readonly achievementsService?: AchievementsService,
+    @Optional()
+    @Inject(forwardRef(() => ForumModerationService))
+    private readonly moderationService?: ForumModerationService,
+  ) {
+    this.loadOfflinePostsFromDisk();
+  }
 
   // =========================================================================
   // 1. HELPER: XÁC THỰC NGƯỜI DÙNG, SLUG TIẾNG VIỆT & XỬ LÝ CÔNG THỨC LATEX
@@ -859,6 +918,7 @@ export class ForumPostsService {
 
     return {
       items,
+      moderation_states: this.getAllModerationStates(),
       pagination: {
         page,
         limit,
@@ -1348,6 +1408,7 @@ export class ForumPostsService {
 
     this.mockPostsStore.set(mockPost.id, mockPost);
     this.mockPostsStore.set(mockPost.slug, mockPost);
+    this.persistOfflinePostsToDisk();
 
     let unlockedAchievements: any[] = [];
     if (requesterId) {
@@ -1585,6 +1646,7 @@ export class ForumPostsService {
         }
         if (mockTarget.id) this.mockPostsStore.delete(mockTarget.id);
         if (mockTarget.slug) this.mockPostsStore.delete(mockTarget.slug);
+        this.persistOfflinePostsToDisk();
       }
       return {
         deleted_id: mockTarget?.id || postIdOrSlug,

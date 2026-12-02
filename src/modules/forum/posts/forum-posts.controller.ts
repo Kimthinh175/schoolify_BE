@@ -45,6 +45,17 @@ export class ForumPostsController {
   // 1. TASK #15: API THỐNG KÊ CỘNG ĐỒNG & DANH SÁCH BOOKMARK
   // =========================================================================
 
+  @Get('moderation-states')
+  @ApiOperation({
+    summary: 'Lấy trạng thái ghim / khóa / ẩn hiện tại của các bài viết Diễn đàn',
+  })
+  getModerationStates() {
+    return {
+      success: true,
+      data: this.forumPostsService.getAllModerationStates(),
+    };
+  }
+
   @Get(['stats', 'community-stats'])
   @ApiOperation({
     summary:

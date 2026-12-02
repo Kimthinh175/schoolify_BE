@@ -52,9 +52,14 @@ export class ForumModerationController {
   async togglePinPost(
     @Param('id') id: string,
     @CurrentUser() user: any,
-    @Body() body?: { slug?: string },
+    @Body() body?: { slug?: string; nextState?: boolean },
   ) {
-    const data = await this.moderationService.togglePinPost(id, user, body?.slug);
+    const data = await this.moderationService.togglePinPost(
+      id,
+      user,
+      body?.slug,
+      body?.nextState,
+    );
     return {
       success: true,
       message: data.message,
@@ -80,9 +85,14 @@ export class ForumModerationController {
   async toggleLockPost(
     @Param('id') id: string,
     @CurrentUser() user: any,
-    @Body() body?: { slug?: string },
+    @Body() body?: { slug?: string; nextState?: boolean },
   ) {
-    const data = await this.moderationService.toggleLockPost(id, user, body?.slug);
+    const data = await this.moderationService.toggleLockPost(
+      id,
+      user,
+      body?.slug,
+      body?.nextState,
+    );
     return {
       success: true,
       message: data.message,
@@ -108,9 +118,14 @@ export class ForumModerationController {
   async toggleHidePost(
     @Param('id') id: string,
     @CurrentUser() user: any,
-    @Body() body?: { slug?: string },
+    @Body() body?: { slug?: string; nextState?: boolean },
   ) {
-    const data = await this.moderationService.toggleHidePost(id, user, body?.slug);
+    const data = await this.moderationService.toggleHidePost(
+      id,
+      user,
+      body?.slug,
+      body?.nextState,
+    );
     return {
       success: true,
       message: data.message,
