@@ -55,7 +55,6 @@ export class ForumModerationService {
     @Inject(forwardRef(() => ForumPostsService))
     private readonly forumPostsService?: ForumPostsService,
   ) {
-    this.initMockReports();
     this.loadModerationStoreFromDisk();
   }
 
@@ -190,35 +189,6 @@ export class ForumModerationService {
       return true;
     }
     return keys.some((k) => this.mockHiddenPosts.has(k));
-  }
-
-  private initMockReports() {
-    this.mockReports.set('mock-rep-01', {
-      id: 'mock-rep-01',
-      reporter_id: 'seed-student-01',
-      target_type: ForumTargetType.POST,
-      post_id: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
-      comment_id: null,
-      target_title:
-        'Toán 11: Tìm số nghiệm của phương trình sin(2x) - √3cos(2x) = 1 trên khoảng (0; 2π)',
-      reason: ForumReportReason.SPAM,
-      description: 'Nội dung có chứa liên kết quảng cáo không phù hợp',
-      evidence_urls: [],
-      status: ForumReportStatus.PENDING,
-      created_at: new Date(Date.now() - 15 * 60 * 1000),
-      reporter: {
-        id: 'seed-student-01',
-        fullname: 'Lê Văn Phúc',
-        role: 'USER',
-      },
-      post: {
-        id: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
-        title:
-          'Toán 11: Tìm số nghiệm của phương trình sin(2x) - √3cos(2x) = 1 trên khoảng (0; 2π)',
-        slug: 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan',
-        status: ForumPostStatus.PUBLISHED,
-      },
-    });
   }
 
   /**
