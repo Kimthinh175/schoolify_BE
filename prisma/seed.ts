@@ -1251,32 +1251,32 @@ async function seedForumData(
         comment_id?: string;
         reaction_type: ForumReactionType;
       }[] = [
-        {
-          user_id: teacherUserId,
-          target_type: ForumTargetType.POST,
-          post_id: post.id,
-          reaction_type: ForumReactionType.LIKE,
-        },
-        {
-          user_id: adminUserId,
-          target_type: ForumTargetType.POST,
-          post_id: post.id,
-          reaction_type:
-            idx % 2 === 0 ? ForumReactionType.HELPFUL : ForumReactionType.LOVE,
-        },
-        {
-          user_id: studentUserId,
-          target_type: ForumTargetType.COMMENT,
-          comment_id: rootComment.id,
-          reaction_type: ForumReactionType.HELPFUL,
-        },
-        {
-          user_id: adminUserId,
-          target_type: ForumTargetType.COMMENT,
-          comment_id: rootComment.id,
-          reaction_type: ForumReactionType.LIKE,
-        },
-      ];
+          {
+            user_id: teacherUserId,
+            target_type: ForumTargetType.POST,
+            post_id: post.id,
+            reaction_type: ForumReactionType.LIKE,
+          },
+          {
+            user_id: adminUserId,
+            target_type: ForumTargetType.POST,
+            post_id: post.id,
+            reaction_type:
+              idx % 2 === 0 ? ForumReactionType.HELPFUL : ForumReactionType.LOVE,
+          },
+          {
+            user_id: studentUserId,
+            target_type: ForumTargetType.COMMENT,
+            comment_id: rootComment.id,
+            reaction_type: ForumReactionType.HELPFUL,
+          },
+          {
+            user_id: adminUserId,
+            target_type: ForumTargetType.COMMENT,
+            comment_id: rootComment.id,
+            reaction_type: ForumReactionType.LIKE,
+          },
+        ];
 
       if (nestedReplyId) {
         reactionRows.push({
@@ -1526,6 +1526,189 @@ async function main() {
   }
 
   console.log(`✅ Hoàn thành nạp ${count} câu hỏi vào PostgreSQL!`);
+
+  await seedDefaultAchievements();
+}
+
+async function seedDefaultAchievements() {
+  console.log(
+    '🏆 Đang nạp danh mục Thành tựu & Danh hiệu chuẩn (reward_type + reward_value)...',
+  );
+  const catalog = [
+    {
+      code: 'TIER_BRONZE',
+      title: 'Thành Tựu Đồng',
+      description:
+        'Hoàn thành đủ cả 3 điều kiện: Đăng nhập lần đầu, Hoàn thành bài luyện thi đầu tiên và Đăng bài viết diễn đàn đầu tiên.',
+      icon: '🥉',
+      category: 'TIER',
+      rule_type: 'TIER_BRONZE',
+      threshold: 3,
+      reward_type: 'LIGHTNING',
+      reward_value: 2,
+    },
+    {
+      code: 'TIER_SILVER',
+      title: 'Thành Tựu Bạc',
+      description:
+        'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 7 bài luyện thi, Đăng 2 bài viết diễn đàn và Học liên tục 3 ngày.',
+      icon: '🥈',
+      category: 'TIER',
+      rule_type: 'TIER_SILVER',
+      threshold: 3,
+      reward_type: 'LIGHTNING',
+      reward_value: 5,
+    },
+    {
+      code: 'TIER_GOLD',
+      title: 'Thành Tựu Vàng',
+      description:
+        'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 15 bài luyện thi, Đạt điểm ≥ 8 bài kiểm tra và Học liên tục 7 ngày.',
+      icon: '🥇',
+      category: 'TIER',
+      rule_type: 'TIER_GOLD',
+      threshold: 3,
+      reward_type: 'GEM',
+      reward_value: 2,
+    },
+    {
+      code: 'TIER_PLATINUM',
+      title: 'Thành Tựu Bạch Kim',
+      description:
+        'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 20 bài luyện thi, Đăng 7 bài viết diễn đàn và Học liên tục 20 ngày.',
+      icon: '💠',
+      category: 'TIER',
+      rule_type: 'TIER_PLATINUM',
+      threshold: 3,
+      reward_type: 'GEM',
+      reward_value: 2,
+    },
+    {
+      code: 'TIER_LEGENDARY',
+      title: 'Thành Tựu Huyền Thoại',
+      description:
+        'Hoàn thành đủ cả 3 điều kiện: Hoàn thành 30 bài luyện thi, Học liên tục 30 ngày và Đạt Top 1 bảng xếp hạng đầu tiên.',
+      icon: '👑',
+      category: 'TIER',
+      rule_type: 'TIER_LEGENDARY',
+      threshold: 3,
+      reward_type: 'GEM',
+      reward_value: 3,
+    },
+    {
+      code: 'FIRST_EXAM',
+      title: 'Bước Chân Đầu Tiên',
+      description: 'Hoàn thành bài luyện thi K-12 đầu tiên trên hệ thống.',
+      icon: '🚀',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 1,
+      reward_type: 'GEM',
+      reward_value: 5,
+    },
+    {
+      code: 'EXAM_VETERAN_10',
+      title: 'Chiến Binh Luyện Đề',
+      description: 'Hoàn thành 10 bài luyện thi bất kỳ.',
+      icon: '⚔️',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 10,
+      reward_type: 'GEM',
+      reward_value: 20,
+    },
+    {
+      code: 'EXAM_MASTER_50',
+      title: 'Bậc Thầy Khảo Thí',
+      description: 'Hoàn thành 50 bài luyện thi trên Schoolify.',
+      icon: '👑',
+      category: 'EXAM',
+      rule_type: 'EXAM_COUNT',
+      threshold: 50,
+      reward_type: 'GEM',
+      reward_value: 60,
+    },
+    {
+      code: 'HIGH_SCORER_5',
+      title: 'Phong Độ Vững Vàng',
+      description: 'Đạt từ 8.5 điểm trở lên ở 5 bài thi.',
+      icon: '🌟',
+      category: 'SCORE',
+      rule_type: 'HIGH_SCORE_COUNT',
+      threshold: 5,
+      reward_type: 'GEM',
+      reward_value: 25,
+    },
+    {
+      code: 'PERFECT_TEN',
+      title: 'Điểm 10 Tuyệt Đối',
+      description: 'Chinh phục ít nhất 1 bài thi đạt 10/10 điểm.',
+      icon: '💯',
+      category: 'SCORE',
+      rule_type: 'PERFECT_SCORE',
+      threshold: 1,
+      reward_type: 'GEM',
+      reward_value: 30,
+    },
+    {
+      code: 'DAILY_STREAK_7',
+      title: 'Chuyên Cần 7 Ngày',
+      description: 'Điểm danh nhận Tia Sáng đủ 7 lần.',
+      icon: '🔥',
+      category: 'STREAK',
+      rule_type: 'DAILY_CLAIM',
+      threshold: 7,
+      reward_type: 'GEM',
+      reward_value: 15,
+    },
+    {
+      code: 'FORUM_HELPER_5',
+      title: 'Người Bạn Đồng Hành',
+      description:
+        'Đóng góp 5 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      icon: '💬',
+      category: 'FORUM',
+      rule_type: 'FORUM_COMMENT_COUNT',
+      threshold: 5,
+      reward_type: 'GEM',
+      reward_value: 15,
+    },
+    {
+      code: 'FORUM_MENTOR_20',
+      title: 'Cố Vấn Cộng Đồng',
+      description:
+        'Đóng góp 20 lời giải hoặc bình luận học thuật trên Diễn đàn.',
+      icon: '🎓',
+      category: 'FORUM',
+      rule_type: 'FORUM_COMMENT_COUNT',
+      threshold: 20,
+      reward_type: 'GEM',
+      reward_value: 40,
+    },
+  ];
+
+  for (const item of catalog) {
+    await prisma.achievement.upsert({
+      where: { code: item.code },
+      update: {
+        title: item.title,
+        description: item.description,
+        icon: item.icon,
+        category: item.category,
+        rule_type: item.rule_type,
+        threshold: item.threshold,
+        reward_type: item.reward_type,
+        reward_value: item.reward_value,
+      },
+      create: {
+        ...item,
+        is_active: true,
+      },
+    });
+  }
+  console.log(
+    `✅ Đã đồng bộ ${catalog.length} thành tựu & danh hiệu vào PostgreSQL!`,
+  );
 }
 
 main()

@@ -273,19 +273,44 @@ export class NotificationsService {
     category?: string;
     link?: string;
   }) {
-    const created = await this.prisma.notification.create({
-      data: {
+    const type = (payload.type || 'info').toUpperCase();
+    const category = (payload.category || 'SYSTEM').toUpperCase();
+    const link = payload.link || null;
+
+    try {
+      const created = await this.prisma.notification.create({
+        data: {
+          user_id: payload.userId,
+          title: payload.title,
+          message: payload.message,
+          type,
+          category,
+          link,
+        },
+      });
+      const formatted = this.formatNotification(created);
+      this.stream$.next({ userId: payload.userId, notification: formatted });
+      return formatted;
+    } catch {
+      const fallbackItem = {
+        id: `user-notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         user_id: payload.userId,
+        type,
+        category,
         title: payload.title,
         message: payload.message,
-        type: (payload.type || 'info').toUpperCase(),
-        category: (payload.category || 'SYSTEM').toUpperCase(),
-        link: payload.link || null,
-      },
-    });
-    const formatted = this.formatNotification(created);
-    this.stream$.next({ userId: payload.userId, notification: formatted });
-    return formatted;
+        link,
+        is_read: false,
+        created_at: new Date(),
+      };
+      this.mockNotifications.unshift(fallbackItem);
+      if (this.mockNotifications.length > 150) {
+        this.mockNotifications.length = 150;
+      }
+      const formatted = this.formatNotification(fallbackItem as Notification);
+      this.stream$.next({ userId: payload.userId, notification: formatted });
+      return formatted;
+    }
   }
 
   async createNotification(

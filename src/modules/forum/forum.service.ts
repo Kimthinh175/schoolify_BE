@@ -17,7 +17,10 @@ import {
   SystemRole,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import { AchievementsService } from '../achievements/achievements.service';
+import {
+  AchievementsService,
+  UserAchievementBadge,
+} from '../achievements/achievements.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import {
   CommentSortOption,
@@ -63,6 +66,26 @@ export class ForumService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
+  private enrichAuthorWithBadge<
+    T extends Record<string, any> | null | undefined,
+  >(author: T, badgeMap: Map<string, UserAchievementBadge>): T {
+    if (!author || typeof author !== 'object') return author;
+    const authorId = String((author as { id?: string }).id || '');
+    const ownedBadge = authorId ? badgeMap.get(authorId) || null : null;
+    const sp = (
+      author as { student_profile?: { equipped_frame?: string | null } }
+    ).student_profile;
+    return {
+      ...author,
+      badge_title:
+        ownedBadge?.badgeTitle ||
+        (author as { badge_title?: string | null }).badge_title ||
+        sp?.equipped_frame ||
+        null,
+      achievement_badge: ownedBadge,
+    };
+  }
+
   private getReportReasonLabelVi(reason?: string): string {
     const map: Record<string, string> = {
       SPAM: 'Spam / Quảng cáo',
@@ -76,6 +99,7 @@ export class ForumService {
 
   private async emitAdminReportNotification(params: {
     reporterName: string;
+    reporterRole?: string;
     targetType: ForumTargetType;
     targetTitle: string;
     reason?: string;
@@ -187,6 +211,19 @@ export class ForumService {
           }),
         ]);
 
+      const allAuthorIds: string[] = [];
+      for (const root of rootComments) {
+        if (root.author?.id) allAuthorIds.push(root.author.id);
+        for (const r of root.replies) {
+          if (r.author?.id) allAuthorIds.push(r.author.id);
+        }
+      }
+      const badgeMap =
+        (await this.achievementsService
+          ?.getHighestBadgeForUsers(allAuthorIds)
+          .catch(() => new Map<string, UserAchievementBadge>())) ||
+        new Map<string, UserAchievementBadge>();
+
       // 3. Chuẩn hóa dữ liệu phân cấp cha - con (Root Comment -> Nested Replies)
       // Đồng thời đảm bảo nếu bài viết có accepted_comment_id trùng khớp thì luôn được đánh dấu ghim đầu.
       const formattedComments = rootComments.map((root) => {
@@ -210,7 +247,7 @@ export class ForumService {
           status: reply.status,
           created_at: reply.created_at,
           updated_at: reply.updated_at,
-          author: reply.author,
+          author: this.enrichAuthorWithBadge(reply.author, badgeMap),
           reply_to_user: reply.reply_to_user,
           reaction_summary: this.buildReactionSummary(
             reply.reactions,
@@ -235,7 +272,7 @@ export class ForumService {
           status: root.status,
           created_at: root.created_at,
           updated_at: root.updated_at,
-          author: root.author,
+          author: this.enrichAuthorWithBadge(root.author, badgeMap),
           reaction_summary: this.buildReactionSummary(
             root.reactions,
             currentUserId,
@@ -306,9 +343,21 @@ export class ForumService {
         }
       }
       if (userMockComments.length > 0) {
+        const mockAuthorIds = userMockComments
+          .map((c) => String(c.author?.id || ''))
+          .filter(Boolean);
+        const mockBadgeMap =
+          (await this.achievementsService
+            ?.getHighestBadgeForUsers(mockAuthorIds)
+            .catch(() => new Map<string, UserAchievementBadge>())) ||
+          new Map<string, UserAchievementBadge>();
+        const enrichedMock = userMockComments.map((c) => ({
+          ...c,
+          author: this.enrichAuthorWithBadge(c.author, mockBadgeMap),
+        }));
         // Phân cấp root vs reply
-        const rootComments = userMockComments.filter((c) => !c.parent_id);
-        const replies = userMockComments.filter((c) => Boolean(c.parent_id));
+        const rootComments = enrichedMock.filter((c) => !c.parent_id);
+        const replies = enrichedMock.filter((c) => Boolean(c.parent_id));
         const formatted = rootComments.map((r) => ({
           ...r,
           replies: replies.filter((sub) => sub.parent_id === r.id),
@@ -617,13 +666,52 @@ export class ForumService {
    * - Tự động cập nhật comments_count trên bài viết & replies_count trên bình luận cha.
    * - Bắn Notification cho chủ bài viết và người được phản hồi.
    */
+  private extractUserIdFromReq(req?: any): string {
+    if (!req) return '';
+    if (req.user?.id) return String(req.user.id);
+    const authHeader: string =
+      req.headers?.authorization || req.headers?.Authorization || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const cookieTok =
+      typeof req.cookies?.access_token === 'string'
+        ? req.cookies.access_token.trim()
+        : '';
+    const candidate =
+      bearer.split('.').length === 3
+        ? bearer
+        : cookieTok.split('.').length === 3
+          ? cookieTok
+          : '';
+    if (candidate) {
+      try {
+        const payload = JSON.parse(
+          Buffer.from(candidate.split('.')[1], 'base64url').toString('utf8'),
+        ) as { sub?: string; id?: string };
+        if (payload.sub || payload.id) {
+          return String(payload.sub || payload.id);
+        }
+      } catch {
+        // ignore decode error
+      }
+    }
+    const headerUserId =
+      typeof req.headers?.['x-user-id'] === 'string'
+        ? req.headers['x-user-id'].trim()
+        : '';
+    return headerUserId;
+  }
+
   async createComment(
     postIdOrSlug: string,
     dto: CreateForumCommentDto,
     currentUser?: any,
+    req?: any,
   ) {
     let authorId =
       currentUser?.id ||
+      this.extractUserIdFromReq(req) ||
       dto.authorId ||
       dto.author_id ||
       dto.userId ||
@@ -825,15 +913,26 @@ export class ForumService {
         }
       }
 
-      await this.achievementsService
-        ?.evaluateForUser(authorId)
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(authorId, { event: 'FORUM_COMMENT' })
         .catch(() => null);
+      const unlockedAchievements = evalRes?.newlyUnlocked || [];
+
+      const commentBadgeMap =
+        (await this.achievementsService
+          ?.getHighestBadgeForUsers(authorId ? [authorId] : [])
+          .catch(() => new Map<string, UserAchievementBadge>())) ||
+        new Map<string, UserAchievementBadge>();
 
       return {
-        comment,
+        comment: {
+          ...comment,
+          author: this.enrichAuthorWithBadge(comment.author, commentBadgeMap),
+        },
         post_id: post.id,
         depth: comment.depth,
         comments_count: updatedPost.comments_count,
+        unlockedAchievements,
         message: 'Thêm lời giải/bình luận thành công',
       };
     } catch (error) {
@@ -1276,9 +1375,9 @@ export class ForumService {
 
       void this.emitAdminReportNotification({
         reporterName:
-          report.reporter?.fullname ||
-          dto.reporterName ||
-          'Học sinh Schoolify',
+          report.reporter?.fullname || dto.reporterName || 'Học sinh Schoolify',
+        reporterRole:
+          currentUser?.role || report.reporter?.role || dto.reporterRole,
         targetType: dto.targetType,
         targetTitle:
           report.post?.title ||
@@ -1306,7 +1405,7 @@ export class ForumService {
 
   // --- MOCK FALLBACK HANDLERS KHI CHẠY OFFLINE ---
 
-  private mockCreateComment(
+  private async mockCreateComment(
     postIdOrSlug: string,
     dto: CreateForumCommentDto,
     authorId: string,
@@ -1367,15 +1466,30 @@ export class ForumService {
       },
     };
 
-    this.mockCommentsStore.set(newId, mockComment);
+    const evalRes = await this.achievementsService
+      ?.evaluateForUser(authorId, { event: 'FORUM_COMMENT' })
+      .catch(() => null);
+    const unlockedAchievements = evalRes?.newlyUnlocked || [];
+    const mockBadgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(authorId ? [authorId] : [])
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+    const enrichedComment = {
+      ...mockComment,
+      author: this.enrichAuthorWithBadge(mockComment.author, mockBadgeMap),
+    };
+
+    this.mockCommentsStore.set(newId, enrichedComment);
 
     this.logger.log(
       `[MockNotification] Bắn thông báo: Bài viết "${postIdOrSlug}" có bình luận mới từ ${mockComment.author.fullname}. comments_count mới: ${this.mockCommentsCount}`,
     );
 
     return {
-      comment: mockComment,
+      comment: enrichedComment,
       post_id: postIdOrSlug,
+      unlockedAchievements,
       depth,
       comments_count: this.mockCommentsCount,
       notification_sent: true,
@@ -1572,6 +1686,7 @@ export class ForumService {
     this.moderationService?.addFallbackReport(mockReport);
     void this.emitAdminReportNotification({
       reporterName,
+      reporterRole: String(reporterRole),
       targetType: dto.targetType,
       targetTitle,
       reason: dto.reason,

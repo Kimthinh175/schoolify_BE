@@ -47,6 +47,7 @@ jobs:
             --filter='P .env.*' \
             --filter='P node_modules/' \
             --filter='P uploads/' \
+            --filter='P data/' \
             --exclude='.env*' \
             --exclude='node_modules' \
             --exclude='*.md' \

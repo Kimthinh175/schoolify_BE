@@ -27,7 +27,10 @@ try {
   // Fallback sang lưu file tĩnh local
 }
 import { createHmac, randomBytes } from 'crypto';
-import { AchievementsService } from '../../achievements/achievements.service';
+import {
+  AchievementsService,
+  UserAchievementBadge,
+} from '../../achievements/achievements.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
@@ -272,6 +275,7 @@ export class ForumPostsService {
     const authHeader: string | undefined =
       req?.headers?.authorization || req?.headers?.Authorization;
     let token: string | null = null;
+    let tokenFromCookie = false;
     if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
       token = authHeader.toLowerCase().startsWith('bearer ')
         ? authHeader.slice(7).trim()
@@ -279,6 +283,7 @@ export class ForumPostsService {
     }
     if (!token && req?.cookies?.access_token) {
       token = req.cookies.access_token;
+      tokenFromCookie = true;
     }
 
     const headerUserId =
@@ -343,7 +348,8 @@ export class ForumPostsService {
         const uid = String(
           jwtPayload.sub || jwtPayload.id || jwtPayload.userId || '',
         );
-        if (uid) {
+        // Nếu token lấy từ cookie cũ bị lệch với x-user-id hiện tại của phiên FE -> ưu tiên x-user-id bên dưới
+        if (uid && !(tokenFromCookie && headerUserId && headerUserId !== uid)) {
           try {
             const dbUser = await this.prisma.user.findUnique({
               where: { id: uid },
@@ -470,6 +476,7 @@ export class ForumPostsService {
     post: any,
     bookmarkedSet: Set<string>,
     reactionMap: Map<string, ForumReactionType>,
+    badgeMap?: Map<string, UserAchievementBadge>,
   ) {
     const subjectDisplay = this.normalizeSubjectDisplay(post.subject);
     const subjectSlug =
@@ -543,17 +550,25 @@ export class ForumPostsService {
       time_ago: timeAgo,
       timeAgo,
       author: post.author
-        ? {
-            id: post.author.id,
-            fullname: post.author.fullname,
-            avatar_url:
-              post.author.avatar_url ||
-              'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
-            role: authorRoleCode,
-            role_label: authorRoleLabel,
-            grade: authorGradeLabel,
-            badge_title: post.author.student_profile?.equipped_frame || null,
-          }
+        ? (() => {
+            const authorIdStr = String(post.author.id || post.author_id || '');
+            const ownedBadge = badgeMap?.get(authorIdStr) || null;
+            return {
+              id: post.author.id,
+              fullname: post.author.fullname,
+              avatar_url:
+                post.author.avatar_url ||
+                'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
+              role: authorRoleCode,
+              role_label: authorRoleLabel,
+              grade: authorGradeLabel,
+              badge_title:
+                ownedBadge?.badgeTitle ||
+                post.author.student_profile?.equipped_frame ||
+                null,
+              achievement_badge: ownedBadge,
+            };
+          })()
         : null,
     };
   }
@@ -778,8 +793,17 @@ export class ForumPostsService {
       posts = mockList.slice(skip, skip + limit);
     }
 
+    const postAuthorIds = posts
+      .map((p) => String(p.author?.id || p.author_id || ''))
+      .filter(Boolean);
+    const badgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(postAuthorIds)
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+
     const items = posts.map((post) =>
-      this.formatPostResponse(post, bookmarkedSet, reactionMap),
+      this.formatPostResponse(post, bookmarkedSet, reactionMap, badgeMap),
     );
 
     const totalPages = Math.max(1, Math.ceil(totalItems / limit));
@@ -1025,10 +1049,18 @@ export class ForumPostsService {
       relatedPostsRaw = [];
     }
 
+    const detailAuthorId = String(post.author?.id || post.author_id || '');
+    const detailBadgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(detailAuthorId ? [detailAuthorId] : [])
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+
     const formattedPost = this.formatPostResponse(
       { ...post, views_count: currentViewsCount },
       bookmarkedSet,
       reactionMap,
+      detailBadgeMap,
     );
 
     return {
@@ -1138,15 +1170,34 @@ export class ForumPostsService {
         },
       });
 
+      let unlockedAchievements: any[] = [];
       if (created.author_id) {
-        this.achievementsService
-          ?.evaluateForUser(created.author_id)
-          .catch(() => {});
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(created.author_id, {
+            event: 'FORUM_POST',
+            userName: created.author?.fullname,
+            userEmail: currentUser?.email,
+          })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
       }
 
-      const formatted = this.formatPostResponse(created, new Set(), new Map());
+      const createdBadgeMap =
+        (await this.achievementsService
+          ?.getHighestBadgeForUsers(
+            created.author_id ? [created.author_id] : [],
+          )
+          .catch(() => new Map<string, UserAchievementBadge>())) ||
+        new Map<string, UserAchievementBadge>();
+      const formatted = this.formatPostResponse(
+        created,
+        new Set(),
+        new Map(),
+        createdBadgeMap,
+      );
       return {
         post: formatted,
+        unlockedAchievements,
       };
     } catch (error) {
       this.logger.warn(
@@ -1156,7 +1207,7 @@ export class ForumPostsService {
     }
   }
 
-  private mockCreatePost(
+  private async mockCreatePost(
     dto: CreateForumPostDto,
     req?: any,
     currentUser?: any,
@@ -1183,11 +1234,39 @@ export class ForumPostsService {
         ? Array.from(new Set(dto.tags.map((t) => t.trim()).filter(Boolean)))
         : [subjectDisplay, `Lớp ${grade}`];
 
+    const resolved = await this.resolveRequester(
+      req,
+      currentUser,
+      dto.authorId || dto.author_id || dto.userId || dto.user_id,
+      false,
+    ).catch(() => null);
+    const headerUserId =
+      typeof req?.headers?.['x-user-id'] === 'string'
+        ? req.headers['x-user-id'].trim()
+        : '';
+    const headerUserName =
+      typeof req?.headers?.['x-user-name'] === 'string'
+        ? decodeURIComponent(req.headers['x-user-name']).trim()
+        : '';
+    const requesterId =
+      currentUser?.id ||
+      resolved?.id ||
+      headerUserId ||
+      dto.authorId ||
+      dto.author_id ||
+      'seed-student-01';
     const requesterName =
       currentUser?.fullname ||
       currentUser?.name ||
-      'Nguyễn Hoàng Minh (Học Sinh 12A1)';
-    const requesterId = currentUser?.id || 'seed-student-01';
+      resolved?.fullname ||
+      headerUserName ||
+      'Học sinh Schoolify';
+    const requesterEmail = currentUser?.email || resolved?.email || undefined;
+    const requesterRole =
+      String(currentUser?.role || resolved?.role || '').toUpperCase() ===
+      'SUPER_ADMIN'
+        ? SystemRole.SUPER_ADMIN
+        : SystemRole.USER;
 
     const mockPost = {
       id: `mock-post-${Date.now()}`,
@@ -1222,7 +1301,7 @@ export class ForumPostsService {
         avatar_url:
           currentUser?.avatar ||
           'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-        role: SystemRole.USER,
+        role: requesterRole,
         student_profile: { grade_level: grade },
       },
     };
@@ -1230,13 +1309,32 @@ export class ForumPostsService {
     this.mockPostsStore.set(mockPost.id, mockPost);
     this.mockPostsStore.set(mockPost.slug, mockPost);
 
+    let unlockedAchievements: any[] = [];
     if (requesterId) {
-      this.achievementsService?.evaluateForUser(requesterId).catch(() => {});
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(requesterId, {
+          event: 'FORUM_POST',
+          userName: requesterName,
+          userEmail: requesterEmail,
+        })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
     }
 
-    const formatted = this.formatPostResponse(mockPost, new Set(), new Map());
+    const mockBadgeMap =
+      (await this.achievementsService
+        ?.getHighestBadgeForUsers(requesterId ? [requesterId] : [])
+        .catch(() => new Map<string, UserAchievementBadge>())) ||
+      new Map<string, UserAchievementBadge>();
+    const formatted = this.formatPostResponse(
+      mockPost,
+      new Set(),
+      new Map(),
+      mockBadgeMap,
+    );
     return {
       post: formatted,
+      unlockedAchievements,
     };
   }
 
@@ -1426,9 +1524,31 @@ export class ForumPostsService {
       };
     } catch (err) {
       if (err instanceof ForbiddenException) throw err;
+      const mockTarget = this.mockPostsStore.get(postIdOrSlug);
+      if (mockTarget) {
+        const requester = await this.resolveRequester(
+          req,
+          currentUser,
+          queryUserId,
+          false,
+        ).catch(() => null);
+        const isOwner = Boolean(
+          requester?.id && String(requester.id) === String(mockTarget.author_id),
+        );
+        const isAdmin =
+          requester?.role === SystemRole.SUPER_ADMIN ||
+          requester?.role === 'ADMIN';
+        if (requester && !isOwner && !isAdmin) {
+          throw new ForbiddenException(
+            'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền xóa.',
+          );
+        }
+        if (mockTarget.id) this.mockPostsStore.delete(mockTarget.id);
+        if (mockTarget.slug) this.mockPostsStore.delete(mockTarget.slug);
+      }
       return {
-        deleted_id: postIdOrSlug,
-        slug: postIdOrSlug,
+        deleted_id: mockTarget?.id || postIdOrSlug,
+        slug: mockTarget?.slug || postIdOrSlug,
         status: ForumPostStatus.DELETED,
       };
     }
@@ -1721,6 +1841,7 @@ export class ForumPostsService {
   async uploadForumAttachment(
     file: Express.Multer.File | undefined,
     req?: any,
+    requestedFolder?: string,
   ) {
     if (!file || !file.buffer) {
       throw new BadRequestException({
@@ -1752,10 +1873,18 @@ export class ForumPostsService {
       });
     }
 
-    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-    const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
-    const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
-    const folder = 'schoolify_forum';
+    const cleanEnv = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
+    const cloudName = cleanEnv(process.env.CLOUDINARY_CLOUD_NAME);
+    const apiKey = cleanEnv(process.env.CLOUDINARY_API_KEY);
+    const apiSecret = cleanEnv(process.env.CLOUDINARY_API_SECRET);
+    const allowedFolders = new Set([
+      'schoolify_forum',
+      'schoolify_forum/reports',
+    ]);
+    const folder =
+      requestedFolder && allowedFolders.has(requestedFolder.trim())
+        ? requestedFolder.trim()
+        : 'schoolify_forum';
 
     const hasRealCloudinary =
       Boolean(cloudinary && streamifier && cloudName && apiKey && apiSecret) &&
