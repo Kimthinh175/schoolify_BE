@@ -99,6 +99,7 @@ export class ForumService {
   }
 
   private async emitAdminReportNotification(params: {
+    reportId?: string;
     reporterName: string;
     reporterRole?: string;
     targetType: ForumTargetType;
@@ -112,13 +113,16 @@ export class ForumService {
         ? `${params.targetTitle.slice(0, 70)}...`
         : params.targetTitle;
     const reasonLabel = this.getReportReasonLabelVi(params.reason);
+    const link = params.reportId
+      ? `/admin/forum?tab=REPORTS&reportId=${encodeURIComponent(params.reportId)}`
+      : '/admin/forum?tab=REPORTS';
 
     await this.notificationsService?.notifyAdmins({
       type: 'warning',
       category: 'COMMUNITY',
       title: 'Báo cáo vi phạm mới trên Diễn đàn',
       message: `${params.reporterName} vừa báo cáo ${targetKind} "${shortTitle}" (Lý do: ${reasonLabel}).`,
-      link: '/admin/forum?tab=REPORTS',
+      link,
     });
   }
 
@@ -1382,6 +1386,7 @@ export class ForumService {
       });
 
       void this.emitAdminReportNotification({
+        reportId: report.id,
         reporterName:
           report.reporter?.fullname || dto.reporterName || 'Học sinh Schoolify',
         reporterRole:
@@ -1710,6 +1715,7 @@ export class ForumService {
     this.mockReportsStore.set(reportId, mockReport);
     this.moderationService?.addFallbackReport(mockReport);
     void this.emitAdminReportNotification({
+      reportId,
       reporterName,
       reporterRole: String(reporterRole),
       targetType: dto.targetType,
