@@ -1078,38 +1078,17 @@ export class ForumPostsService {
    */
   async createPost(dto: CreateForumPostDto, req?: any, currentUser?: any) {
     try {
-      let requester = await this.resolveRequester(
+      const requester = await this.resolveRequester(
         req,
         currentUser,
         dto.authorId || dto.author_id || dto.userId || dto.user_id,
         false,
       );
 
-      // Nếu gọi từ giao diện public hoặc Swagger chưa truyền token, mặc định gắn cho tài khoản học sinh chuẩn
       if (!requester) {
-        try {
-          const defaultStudent = await this.prisma.user.findUnique({
-            where: { email: 'student.minh@schoolify.edu.vn' },
-          });
-          if (defaultStudent) {
-            requester = {
-              id: defaultStudent.id,
-              email: defaultStudent.email,
-              fullname: defaultStudent.fullname,
-              role: defaultStudent.role,
-            };
-          }
-        } catch {
-          // DB offline
-        }
-        if (!requester) {
-          requester = {
-            id: 'seed-student-01',
-            email: 'student.minh@schoolify.edu.vn',
-            fullname: 'Nguyễn Hoàng Minh',
-            role: SystemRole.USER,
-          };
-        }
+        throw new UnauthorizedException(
+          'Vui lòng đăng nhập tài khoản để đăng câu hỏi lên Diễn đàn.',
+        );
       }
 
       const title = dto.title.trim();
@@ -1200,6 +1179,13 @@ export class ForumPostsService {
         unlockedAchievements,
       };
     } catch (error) {
+      if (
+        error instanceof UnauthorizedException ||
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException
+      ) {
+        throw error;
+      }
       this.logger.warn(
         `[ForumPostsService] DB offline fallback cho createPost: ${error}`,
       );
@@ -1254,7 +1240,12 @@ export class ForumPostsService {
       headerUserId ||
       dto.authorId ||
       dto.author_id ||
-      'seed-student-01';
+      '';
+    if (!requesterId) {
+      throw new UnauthorizedException(
+        'Vui lòng đăng nhập tài khoản để đăng câu hỏi lên Diễn đàn.',
+      );
+    }
     const requesterName =
       currentUser?.fullname ||
       currentUser?.name ||
