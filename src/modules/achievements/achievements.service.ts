@@ -598,7 +598,7 @@ function encodeRewardConfig(
 
 function formatRewardLabel(lightning: number, gem: number): string {
   const parts: string[] = [];
-  if (lightning > 0) parts.push(`+${lightning} Sét ⚡`);
+  if (lightning > 0) parts.push(`+${lightning} Tia Sáng ✨`);
   if (gem > 0) parts.push(`+${gem} Ngọc 💎`);
   return parts.length > 0 ? parts.join(' & ') : '0 thưởng';
 }
@@ -873,9 +873,9 @@ export class AchievementsService {
       rules: ACHIEVEMENT_RULE_CATALOG,
       categories: ACHIEVEMENT_CATEGORY_CATALOG,
       rewardTypes: [
-        { code: 'LIGHTNING', label: 'Tia Sáng (Sét ⚡)' },
-        { code: 'GEM', label: 'Ngọc Tri Thức (💎)' },
-        { code: 'BOTH', label: 'Kết hợp Sét ⚡ & Ngọc 💎' },
+        { code: 'LIGHTNING', label: 'Tia Sáng ✨' },
+        { code: 'GEM', label: 'Ngọc Tri Thức 💎' },
+        { code: 'BOTH', label: 'Kết hợp Tia Sáng ✨ & Ngọc 💎' },
       ],
     };
   }
@@ -1611,7 +1611,7 @@ export class AchievementsService {
           pointsBefore: before,
           pointsDelta: rewardLightning,
           pointsAfter: 9 + ledger.lightning,
-          note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Sét ⚡)`,
+          note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Tia Sáng ✨)`,
           createdAt: now.toISOString(),
         });
       }
@@ -1737,7 +1737,7 @@ export class AchievementsService {
                     points_before: beforePoints,
                     points_delta: rewardLightning,
                     points_after: runningExamPoints,
-                    note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Sét ⚡)`,
+                    note: `Thưởng mở khóa ${ach.title} (+${rewardLightning} Tia Sáng ✨)`,
                   },
                 });
               }
@@ -2749,7 +2749,7 @@ export class AchievementsService {
                 points_before: before,
                 points_delta: rewardLightning,
                 points_after: before + rewardLightning,
-                note: `Quản trị viên trao tặng ${ach.title} (+${rewardLightning} Sét ⚡)`,
+                note: `Quản trị viên trao tặng ${ach.title} (+${rewardLightning} Tia Sáng ✨)`,
               },
             });
           }
@@ -2844,7 +2844,7 @@ export class AchievementsService {
           pointsBefore: before,
           pointsDelta: rewardLightning,
           pointsAfter: 9 + ledger.lightning,
-          note: `Quản trị viên trao tặng ${targetAch.title} (+${rewardLightning} Sét ⚡)`,
+          note: `Quản trị viên trao tặng ${targetAch.title} (+${rewardLightning} Tia Sáng ✨)`,
           createdAt: now.toISOString(),
         });
       }
