@@ -1,9 +1,12 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
+  forwardRef,
 } from '@nestjs/common';
 import {
   ForumCommentStatus,
@@ -14,6 +17,7 @@ import {
   SystemRole,
 } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
+import { ForumPostsService } from '../posts/forum-posts.service';
 import { GetReportsQueryDto } from './dto/get-reports-query.dto';
 import { ResolveReportDto } from './dto/resolve-report.dto';
 
@@ -28,8 +32,52 @@ export class ForumModerationService {
   private readonly mockHiddenComments = new Set<string>();
   private readonly mockReports = new Map<string, any>();
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    @Inject(forwardRef(() => ForumPostsService))
+    private readonly forumPostsService?: ForumPostsService,
+  ) {
     this.initMockReports();
+  }
+
+  private resolveOfflinePostKeys(
+    postIdOrSlug: string,
+    extraSlug?: string,
+  ): {
+    keys: string[];
+    post: any | null;
+  } {
+    const clean = String(postIdOrSlug || '').trim();
+    const cleanExtra = String(extraSlug || '').trim();
+    const post =
+      this.forumPostsService?.getOfflinePostByIdOrSlug(clean) ||
+      (cleanExtra
+        ? this.forumPostsService?.getOfflinePostByIdOrSlug(cleanExtra)
+        : null) ||
+      null;
+    const keys = Array.from(
+      new Set(
+        [clean, cleanExtra, post?.id, post?.slug].filter(Boolean).map(String),
+      ),
+    );
+    return { keys, post };
+  }
+
+  isPostLockedOffline(postIdOrSlug: string): boolean {
+    const { keys, post } = this.resolveOfflinePostKeys(postIdOrSlug);
+    if (post && post.is_locked !== undefined) {
+      return Boolean(post.is_locked);
+    }
+    return keys.some((k) => this.mockLockedPosts.has(k));
+  }
+
+  isPostHiddenOffline(postIdOrSlug: string): boolean {
+    const { keys, post } = this.resolveOfflinePostKeys(postIdOrSlug);
+    if (post && post.status === ForumPostStatus.HIDDEN) {
+      return true;
+    }
+    return keys.some((k) => this.mockHiddenPosts.has(k));
   }
 
   private initMockReports() {
@@ -124,7 +172,7 @@ export class ForumModerationService {
   /**
    * Ghim / Bỏ ghim bài viết (toggle is_pinned)
    */
-  async togglePinPost(postId: string, currentUser?: any) {
+  async togglePinPost(postId: string, currentUser?: any, postSlug?: string) {
     this.checkSuperAdmin(currentUser);
 
     try {
@@ -160,14 +208,20 @@ export class ForumModerationService {
         throw error;
       }
       this.logger.warn(`[ForumModeration] DB offline fallback togglePinPost: ${error}`);
-      const isPinned = !this.mockPinnedPosts.has(postId);
-      if (isPinned) {
-        this.mockPinnedPosts.add(postId);
-      } else {
-        this.mockPinnedPosts.delete(postId);
+      const { keys, post } = this.resolveOfflinePostKeys(postId, postSlug);
+      const currentlyPinned = post
+        ? Boolean(post.is_pinned)
+        : keys.some((k) => this.mockPinnedPosts.has(k));
+      const isPinned = !currentlyPinned;
+      for (const k of keys) {
+        if (isPinned) this.mockPinnedPosts.add(k);
+        else this.mockPinnedPosts.delete(k);
       }
+      this.forumPostsService?.applyOfflineModeration(postId, {
+        is_pinned: isPinned,
+      });
       return {
-        post_id: postId,
+        post_id: post?.id || postId,
         is_pinned: isPinned,
         message: isPinned
           ? 'Đã ghim bài viết thành công (Offline Mode)'
@@ -179,7 +233,7 @@ export class ForumModerationService {
   /**
    * Khóa / Mở khóa bình luận bài viết (toggle is_locked)
    */
-  async toggleLockPost(postId: string, currentUser?: any) {
+  async toggleLockPost(postId: string, currentUser?: any, postSlug?: string) {
     this.checkSuperAdmin(currentUser);
 
     try {
@@ -215,14 +269,20 @@ export class ForumModerationService {
         throw error;
       }
       this.logger.warn(`[ForumModeration] DB offline fallback toggleLockPost: ${error}`);
-      const isLocked = !this.mockLockedPosts.has(postId);
-      if (isLocked) {
-        this.mockLockedPosts.add(postId);
-      } else {
-        this.mockLockedPosts.delete(postId);
+      const { keys, post } = this.resolveOfflinePostKeys(postId, postSlug);
+      const currentlyLocked = post
+        ? Boolean(post.is_locked)
+        : keys.some((k) => this.mockLockedPosts.has(k));
+      const isLocked = !currentlyLocked;
+      for (const k of keys) {
+        if (isLocked) this.mockLockedPosts.add(k);
+        else this.mockLockedPosts.delete(k);
       }
+      this.forumPostsService?.applyOfflineModeration(postId, {
+        is_locked: isLocked,
+      });
       return {
-        post_id: postId,
+        post_id: post?.id || postId,
         is_locked: isLocked,
         message: isLocked
           ? 'Đã khóa bài viết thành công (Offline Mode)'
@@ -234,7 +294,7 @@ export class ForumModerationService {
   /**
    * Ẩn / Bỏ ẩn bài viết vi phạm (toggle status: HIDDEN <-> PUBLISHED)
    */
-  async toggleHidePost(postId: string, currentUser?: any) {
+  async toggleHidePost(postId: string, currentUser?: any, postSlug?: string) {
     this.checkSuperAdmin(currentUser);
 
     try {
@@ -275,15 +335,24 @@ export class ForumModerationService {
         throw error;
       }
       this.logger.warn(`[ForumModeration] DB offline fallback toggleHidePost: ${error}`);
-      const isHidden = !this.mockHiddenPosts.has(postId);
-      if (isHidden) {
-        this.mockHiddenPosts.add(postId);
-      } else {
-        this.mockHiddenPosts.delete(postId);
+      const { keys, post } = this.resolveOfflinePostKeys(postId, postSlug);
+      const currentlyHidden = post
+        ? post.status === ForumPostStatus.HIDDEN
+        : keys.some((k) => this.mockHiddenPosts.has(k));
+      const isHidden = !currentlyHidden;
+      for (const k of keys) {
+        if (isHidden) this.mockHiddenPosts.add(k);
+        else this.mockHiddenPosts.delete(k);
       }
+      const nextStatus = isHidden
+        ? ForumPostStatus.HIDDEN
+        : ForumPostStatus.PUBLISHED;
+      this.forumPostsService?.applyOfflineModeration(postId, {
+        status: nextStatus,
+      });
       return {
-        post_id: postId,
-        status: isHidden ? ForumPostStatus.HIDDEN : ForumPostStatus.PUBLISHED,
+        post_id: post?.id || postId,
+        status: nextStatus,
         is_hidden: isHidden,
         message: isHidden
           ? 'Đã ẩn bài viết thành công (Offline Mode)'
@@ -607,6 +676,20 @@ export class ForumModerationService {
       };
       this.mockReports.set(reportId, updated);
       this.resolveSiblingMockReports(existing, dto, resolverId);
+
+      if (existing.target_type === ForumTargetType.POST && existing.post_id) {
+        if (dto.moderationAction === 'HIDE_CONTENT') {
+          const { keys } = this.resolveOfflinePostKeys(existing.post_id);
+          keys.forEach((k) => this.mockHiddenPosts.add(k));
+          this.forumPostsService?.applyOfflineModeration(existing.post_id, {
+            status: ForumPostStatus.HIDDEN,
+          });
+        } else if (dto.moderationAction === 'DELETE_CONTENT') {
+          this.forumPostsService?.applyOfflineModeration(existing.post_id, {
+            status: ForumPostStatus.DELETED,
+          });
+        }
+      }
 
       return {
         report: updated,

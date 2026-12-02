@@ -127,6 +127,44 @@ export class ForumPostsService {
   private readonly mockPostsStore = new Map<string, any>();
 
   /**
+   * Tra cứu bài viết trong bộ nhớ offline theo id hoặc slug (phục vụ đồng bộ kiểm duyệt Admin ↔ User)
+   */
+  getOfflinePostByIdOrSlug(idOrSlug: string): any | null {
+    const clean = String(idOrSlug || '').trim();
+    if (!clean) return null;
+    const direct = this.mockPostsStore.get(clean);
+    if (direct) return direct;
+    for (const post of this.mockPostsStore.values()) {
+      if (post && (post.id === clean || post.slug === clean)) {
+        return post;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Áp dụng trạng thái kiểm duyệt (ghim / khóa / ẩn / xóa) trực tiếp lên bài viết trong kho offline
+   */
+  applyOfflineModeration(
+    idOrSlug: string,
+    patch: {
+      is_pinned?: boolean;
+      is_locked?: boolean;
+      status?: ForumPostStatus;
+    },
+  ): any | null {
+    const post = this.getOfflinePostByIdOrSlug(idOrSlug);
+    if (!post) return null;
+    if (patch.is_pinned !== undefined) post.is_pinned = patch.is_pinned;
+    if (patch.is_locked !== undefined) post.is_locked = patch.is_locked;
+    if (patch.status !== undefined) post.status = patch.status;
+    post.updated_at = new Date();
+    if (post.id) this.mockPostsStore.set(post.id, post);
+    if (post.slug) this.mockPostsStore.set(post.slug, post);
+    return post;
+  }
+
+  /**
    * Bộ nhớ chống spam tăng view (Anti-Spam Smart View Counter):
    * Key: `${postId}:${viewerFingerprint}` -> Timestamp lần tăng view gần nhất.
    * Cooldown: 15 phút (900_000 ms) cho mỗi (viewer, post).
@@ -539,6 +577,7 @@ export class ForumPostsService {
       is_solved: Boolean(post.is_solved),
       is_pinned: Boolean(post.is_pinned),
       is_locked: Boolean(post.is_locked),
+      is_hidden: post.status === ForumPostStatus.HIDDEN,
       is_liked: isLiked,
       is_bookmarked: isBookmarked,
       my_reaction: myReaction,
@@ -772,7 +811,9 @@ export class ForumPostsService {
       this.logger.warn(
         `[ForumPostsService] DB offline fallback cho getPosts: ${err}`,
       );
-      let mockList = Array.from(new Set(this.mockPostsStore.values()));
+      let mockList = Array.from(new Set(this.mockPostsStore.values())).filter(
+        (p) => p && p.status !== ForumPostStatus.DELETED,
+      );
       if (tab === 'DAY') {
         const dayAgo = Date.now() - timeVal * 24 * 3600 * 1000;
         mockList = mockList.filter(
@@ -789,6 +830,14 @@ export class ForumPostsService {
           (p) => new Date(p.created_at || Date.now()).getTime() >= monthAgo,
         );
       }
+      mockList.sort((a, b) => {
+        const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
+        return (
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime()
+        );
+      });
       totalItems = mockList.length;
       posts = mockList.slice(skip, skip + limit);
     }

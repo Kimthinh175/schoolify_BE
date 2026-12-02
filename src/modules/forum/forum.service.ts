@@ -370,7 +370,9 @@ export class ForumService {
             title: postIdOrSlug,
             slug: postIdOrSlug,
             is_solved: false,
-            is_locked: false,
+            is_locked: Boolean(
+              this.moderationService?.isPostLockedOffline(postIdOrSlug),
+            ),
             accepted_comment_id: null,
           },
           accepted_comment: null,
@@ -418,7 +420,9 @@ export class ForumService {
           title: postIdOrSlug,
           slug: postIdOrSlug,
           is_solved: false,
-          is_locked: false,
+          is_locked: Boolean(
+            this.moderationService?.isPostLockedOffline(postIdOrSlug),
+          ),
           accepted_comment_id: null,
         },
         accepted_comment: null,
@@ -632,7 +636,9 @@ export class ForumService {
         chapter_name:
           'Chương 1: Ứng dụng đạo hàm để khảo sát và vẽ đồ thị hàm số',
         is_solved: true,
-        is_locked: false,
+        is_locked: Boolean(
+          this.moderationService?.isPostLockedOffline(postIdOrSlug),
+        ),
         accepted_comment_id: acceptedId,
       },
       accepted_comment: acceptedRoot,
@@ -1429,8 +1435,9 @@ export class ForumService {
     dto: CreateForumCommentDto,
     authorId: string,
   ) {
-    // Mô phỏng kiểm tra bài viết bị khóa (nếu slug hoặc id có chữ 'locked' hoặc slug là bài đã khóa)
+    // Kiểm tra bài viết bị khóa từ trạng thái kiểm duyệt Admin
     if (
+      this.moderationService?.isPostLockedOffline(postIdOrSlug) ||
       postIdOrSlug.includes('locked') ||
       postIdOrSlug === 'toan-11-tim-so-nghiem-phuong-trinh-luong-giac-tren-doan'
     ) {
@@ -1521,7 +1528,12 @@ export class ForumService {
     dto: UpdateForumCommentDto,
     requesterId?: string,
   ) {
-    if (commentId.includes('locked')) {
+    const existingForLock = this.mockCommentsStore.get(commentId);
+    if (
+      commentId.includes('locked') ||
+      (existingForLock?.post_id &&
+        this.moderationService?.isPostLockedOffline(existingForLock.post_id))
+    ) {
       throw new ForbiddenException(
         'Bài viết đã bị Admin khóa (is_locked = true), không thể chỉnh sửa bình luận.',
       );
