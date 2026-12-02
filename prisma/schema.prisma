@@ -1146,9 +1146,10 @@ model Achievement {
   icon         String   @default("🏆")
   category     String   @default("EXAM") // TIER | EXAM | SCORE | STREAK | FORUM | LEARNING | LEADERBOARD | SPECIAL
   rule_type    String   // TIER_BRONZE..TIER_LEGENDARY | EXAM_COUNT | PERFECT_SCORE | HIGH_SCORE_COUNT | FORUM_COMMENT_COUNT | DAILY_CLAIM | CUSTOM
-  threshold    Int      @default(1)
-  reward_type  String   @default("GEM") // LIGHTNING | GEM
-  reward_value Int      @default(1)
+  threshold       Int      @default(1)
+  reward_diamonds Int      @default(0)
+  reward_type     String   @default("GEM") // LIGHTNING | GEM
+  reward_value    Int      @default(1)
   is_active    Boolean  @default(true)
   created_at   DateTime @default(now())
 

@@ -155,7 +155,10 @@ export class UsersService {
       }
 
       return user!;
-    } catch {
+    } catch (err) {
+      if (process.env.NODE_ENV === 'production') {
+        throw err;
+      }
       const now = new Date();
       const suffix =
         data.googleId.replace(/[^a-zA-Z0-9]/g, '').slice(-10) ||
@@ -215,7 +218,10 @@ export class UsersService {
       }
 
       return user!;
-    } catch {
+    } catch (err) {
+      if (process.env.NODE_ENV === 'production') {
+        throw err;
+      }
       // Fallback khi PostgreSQL đang offline ở môi trường local dev
       const now = new Date();
       const suffix = clean.replace(/[^a-z0-9]/g, '').slice(-8) || 'student';

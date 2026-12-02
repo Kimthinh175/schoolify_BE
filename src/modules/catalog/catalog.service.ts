@@ -24,7 +24,7 @@ export class CatalogService {
     private readonly prisma: PrismaService,
     private readonly payosService: PayOSService,
     @Optional() private readonly notificationsService?: NotificationsService,
-  ) { }
+  ) {}
 
 
   /**
@@ -43,7 +43,7 @@ export class CatalogService {
             price: { in: [199000, 499000] },
           },
         });
-      } catch { }
+      } catch {}
 
       const existing50k = await this.prisma.subscriptionPackage.findFirst({ where: { price: 50000 } });
       if (!existing50k) {
@@ -278,8 +278,8 @@ export class CatalogService {
       ? packages.find((p) => p.id === payload.packageId)
       : payload.packageName
         ? packages.find((p) =>
-          p.name.toLowerCase().includes(payload.packageName!.toLowerCase()),
-        )
+            p.name.toLowerCase().includes(payload.packageName!.toLowerCase()),
+          )
         : packages[1] || packages[0];
 
     if (!pkg) {
@@ -455,10 +455,10 @@ export class CatalogService {
       order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
         ? (order.item_name_snapshot as Record<string, any>)
         : {
-          packageName: String(
-            order.item_name_snapshot || order.subscription?.name || 'Gói Luyện Thi Schoolify',
-          ),
-        };
+            packageName: String(
+              order.item_name_snapshot || order.subscription?.name || 'Gói Luyện Thi Schoolify',
+            ),
+          };
 
     const updatedOrder = await this.prisma.order.update({
       where: { id: orderId },
@@ -509,8 +509,8 @@ export class CatalogService {
       ? packages.find((p) => p.id === payload.packageId)
       : payload.packageName
         ? packages.find((p) =>
-          p.name.toLowerCase().includes(payload.packageName!.toLowerCase()),
-        )
+            p.name.toLowerCase().includes(payload.packageName!.toLowerCase()),
+          )
         : packages[1] || packages[0];
 
     if (!pkg) {
@@ -850,11 +850,11 @@ export class CatalogService {
       const avgScore =
         totalExams > 0
           ? Number(
-            (
-              st.submissions.reduce((acc, s) => acc + Number(s.score || 0), 0) /
-              totalExams
-            ).toFixed(2),
-          )
+              (
+                st.submissions.reduce((acc, s) => acc + Number(s.score || 0), 0) /
+                totalExams
+              ).toFixed(2),
+            )
           : 8.5;
 
       const schoolName = 'THPT Chuyên Schoolify';
@@ -1452,7 +1452,7 @@ export class CatalogService {
           message: `Mã voucher của bạn: ${voucherCode}. Đã trừ ${requiredPoints} Tia Sáng.`,
           link: '/student/rewards',
         })
-        .catch(() => { });
+        .catch(() => {});
     }
 
     return {
@@ -2335,8 +2335,8 @@ export class CatalogService {
         parsed.deviceType === 'BOT'
           ? 'BOT'
           : (v.device_type === 'MOBILE' || v.device_type === 'TABLET' || v.device_type === 'BOT'
-            ? v.device_type
-            : parsed.deviceType) || 'DESKTOP';
+              ? v.device_type
+              : parsed.deviceType) || 'DESKTOP';
       const osName = v.os_name || parsed.osName || 'Khác';
       const browserName = v.browser_name || parsed.browserName || 'Trình duyệt khác';
       const deviceModel = v.device_model || parsed.deviceModel || 'Thiết bị Web';
@@ -2680,9 +2680,9 @@ export class CatalogService {
         1,
         Number(
           snap.totalQuestions ||
-          snap.originalExam?.totalQuestions ||
-          snap.originalExam?.questions?.length ||
-          10,
+            snap.originalExam?.totalQuestions ||
+            snap.originalExam?.questions?.length ||
+            10,
         ),
       );
 
@@ -2785,11 +2785,11 @@ export class CatalogService {
     const avgCompletedScore =
       completedScoresList.length > 0
         ? Number(
-          (
-            completedScoresList.reduce((sum, val) => sum + val, 0) /
-            completedScoresList.length
-          ).toFixed(2),
-        )
+            (
+              completedScoresList.reduce((sum, val) => sum + val, 0) /
+              completedScoresList.length
+            ).toFixed(2),
+          )
         : 0;
 
     // =========================================================================
@@ -3461,7 +3461,7 @@ export class CatalogService {
             message: `Bạn nhận được +${award} Ngọc Tri Thức và danh hiệu "${tier.badgeName || 'Xuất Sắc'}".`,
             link: '/leaderboard',
           })
-          .catch(() => { });
+          .catch(() => {});
       }
     }
 

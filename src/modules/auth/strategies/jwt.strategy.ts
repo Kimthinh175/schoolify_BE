@@ -53,28 +53,32 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         return user;
       }
     } catch (err: any) {
-      if (err instanceof UnauthorizedException) throw err;
+      if (err instanceof UnauthorizedException || process.env.NODE_ENV === 'production') {
+        throw err;
+      }
       dbOffline = true;
     }
 
-    if (payload.role === 'SUPER_ADMIN' || payload.sub?.includes('admin')) {
-      return {
-        id: payload.sub || 'usr-admin-default-01',
-        email: payload.email || 'admin@schoolify.top',
-        fullname: 'Kim Thịnh (Super Admin)',
-        role: 'SUPER_ADMIN',
-        status: true,
-      };
-    }
+    if (dbOffline && process.env.NODE_ENV !== 'production') {
+      if (payload.role === 'SUPER_ADMIN' || payload.sub?.includes('admin')) {
+        return {
+          id: payload.sub || 'usr-admin-default-01',
+          email: payload.email || 'admin@schoolify.top',
+          fullname: 'Kim Thịnh (Super Admin)',
+          role: 'SUPER_ADMIN',
+          status: true,
+        };
+      }
 
-    if (dbOffline && payload.sub) {
-      return {
-        id: payload.sub,
-        email: payload.email || '',
-        fullname: 'Học sinh Schoolify',
-        role: payload.role || 'USER',
-        status: true,
-      };
+      if (payload.sub) {
+        return {
+          id: payload.sub,
+          email: payload.email || '',
+          fullname: 'Học sinh Schoolify',
+          role: payload.role || 'USER',
+          status: true,
+        };
+      }
     }
 
     throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khóa');

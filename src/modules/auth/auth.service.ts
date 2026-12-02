@@ -82,13 +82,16 @@ export class AuthService {
     try {
       user = await this.usersService.findByEmail(normalizedEmail);
     } catch (err: any) {
+      if (process.env.NODE_ENV === 'production') {
+        throw err;
+      }
       this.logger.warn(
         `DB offline during login for ${normalizedEmail}: ${err?.message || err}`,
       );
       dbOffline = true;
     }
 
-    if (dbOffline) {
+    if (dbOffline && process.env.NODE_ENV !== 'production') {
       const offlineAdmins: Record<
         string,
         { id: string; email: string; fullname: string; phone: string; avatar_url: string }
