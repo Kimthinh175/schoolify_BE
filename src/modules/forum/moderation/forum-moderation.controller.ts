@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -213,6 +214,60 @@ export class ForumModerationController {
       success: true,
       message: data.message,
       data: data.report,
+    };
+  }
+
+  @Delete('reports/resolved/clear')
+  @ApiOperation({
+    summary: 'Dọn toàn bộ lịch sử báo cáo đã xử lý (RESOLVED / REJECTED) (SUPER_ADMIN)',
+    description:
+      'Chỉ xóa các bản ghi báo cáo đã ở trạng thái RESOLVED hoặc REJECTED. Không ảnh hưởng đến các báo cáo đang chờ duyệt (PENDING).',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã dọn sạch lịch sử báo cáo đã xử lý thành công',
+  })
+  async clearResolvedReports() {
+    const data = await this.moderationService.clearResolvedReports();
+    return {
+      success: true,
+      message: data.message,
+      data,
+    };
+  }
+
+  @Delete('reports/:id')
+  @ApiOperation({
+    summary: 'Xóa 1 bản ghi lịch sử báo cáo đã xử lý (SUPER_ADMIN)',
+    description:
+      'Xóa bản ghi báo cáo (hoặc nhóm ID báo cáo) ở trạng thái Đã giải quyết (RESOLVED) hoặc Đã bác bỏ (REJECTED).',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID của báo cáo vi phạm đã xử lý',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Đã xóa bản ghi báo cáo thành công',
+  })
+  async deleteResolvedReport(
+    @Param('id') id: string,
+    @Query('ids') idsQuery?: string,
+  ) {
+    const extraIds = idsQuery
+      ? idsQuery
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [];
+    const data = await this.moderationService.deleteResolvedReport(
+      id,
+      extraIds,
+    );
+    return {
+      success: true,
+      message: data.message,
+      data,
     };
   }
 }

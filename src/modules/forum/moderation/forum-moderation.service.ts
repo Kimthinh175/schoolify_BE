@@ -844,4 +844,123 @@ export class ForumModerationService {
       };
     }
   }
+
+  /**
+   * Xóa 1 bản ghi (hoặc 1 nhóm gom) báo cáo vi phạm ĐÃ XỬ LÝ (RESOLVED / REJECTED)
+   * Không cho phép xóa báo cáo đang ở trạng thái PENDING để tránh mất báo cáo chưa duyệt.
+   */
+  async deleteResolvedReport(reportId: string, extraIds: string[] = []) {
+    const targetIds = Array.from(
+      new Set([reportId, ...extraIds].map((x) => x.trim()).filter(Boolean)),
+    );
+
+    try {
+      const existingRows = await this.prisma.forumReport.findMany({
+        where: { id: { in: targetIds } },
+        select: { id: true, status: true },
+      });
+
+      const hasPending = existingRows.some(
+        (row) => row.status === ForumReportStatus.PENDING,
+      );
+      if (hasPending) {
+        throw new BadRequestException(
+          'Không thể xóa báo cáo đang chờ duyệt. Vui lòng duyệt hoặc bác bỏ trước.',
+        );
+      }
+
+      const deleted = await this.prisma.forumReport.deleteMany({
+        where: {
+          id: { in: targetIds },
+          status: {
+            in: [ForumReportStatus.RESOLVED, ForumReportStatus.REJECTED],
+          },
+        },
+      });
+
+      for (const id of targetIds) {
+        this.mockReports.delete(id);
+      }
+
+      return {
+        deleted_count: deleted.count,
+        deleted_ids: targetIds,
+        message: 'Đã xóa lịch sử báo cáo thành công.',
+      };
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      this.logger.warn(
+        `[ForumModeration] DB offline fallback deleteResolvedReport: ${error}`,
+      );
+
+      let deletedCount = 0;
+      for (const id of targetIds) {
+        const mock = this.mockReports.get(id);
+        if (mock && mock.status === ForumReportStatus.PENDING) {
+          throw new BadRequestException(
+            'Không thể xóa báo cáo đang chờ duyệt. Vui lòng duyệt hoặc bác bỏ trước.',
+          );
+        }
+        if (this.mockReports.delete(id)) {
+          deletedCount += 1;
+        }
+      }
+
+      return {
+        deleted_count: deletedCount,
+        deleted_ids: targetIds,
+        message: 'Đã xóa lịch sử báo cáo thành công.',
+      };
+    }
+  }
+
+  /**
+   * Dọn toàn bộ lịch sử báo cáo đã xử lý (RESOLVED & REJECTED), giữ nguyên các báo cáo PENDING.
+   */
+  async clearResolvedReports() {
+    try {
+      const deleted = await this.prisma.forumReport.deleteMany({
+        where: {
+          status: {
+            in: [ForumReportStatus.RESOLVED, ForumReportStatus.REJECTED],
+          },
+        },
+      });
+
+      for (const [id, rep] of Array.from(this.mockReports.entries())) {
+        if (rep.status !== ForumReportStatus.PENDING) {
+          this.mockReports.delete(id);
+        }
+      }
+
+      return {
+        deleted_count: deleted.count,
+        message: `Đã dọn sạch ${deleted.count} báo cáo đã xử lý.`,
+      };
+    } catch (error) {
+      this.logger.warn(
+        `[ForumModeration] DB offline fallback clearResolvedReports: ${error}`,
+      );
+
+      let deletedCount = 0;
+      for (const [id, rep] of Array.from(this.mockReports.entries())) {
+        if (rep.status !== ForumReportStatus.PENDING) {
+          this.mockReports.delete(id);
+          deletedCount += 1;
+        }
+      }
+
+      return {
+        deleted_count: deletedCount,
+        message: `Đã dọn sạch ${deletedCount} báo cáo đã xử lý.`,
+      };
+    }
+  }
 }
