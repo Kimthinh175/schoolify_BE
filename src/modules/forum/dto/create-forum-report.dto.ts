@@ -75,4 +75,18 @@ export class CreateForumReportDto {
   @IsString()
   @IsOptional()
   reporterRole?: string;
+
+  @ApiPropertyOptional({
+    description: 'ID tác giả bài viết / bình luận bị báo cáo (dùng khi chạy offline fallback)',
+  })
+  @IsString()
+  @IsOptional()
+  targetAuthorId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Slug bài viết chứa đối tượng bị báo cáo (để tạo link thông báo)',
+  })
+  @IsString()
+  @IsOptional()
+  postSlug?: string;
 }

@@ -1092,6 +1092,25 @@ export class ForumService {
         });
       }
 
+      // Nếu Quản trị viên trực tiếp xóa bình luận của học sinh -> gửi thông báo cho tác giả
+      if (isAdmin && !isOwner && comment.author_id) {
+        const snippet =
+          (comment.content || '').trim().length > 60
+            ? `${comment.content.trim().slice(0, 60)}...`
+            : (comment.content || '').trim();
+        const link = comment.post?.slug
+          ? `/forum/${encodeURIComponent(comment.post.slug)}`
+          : '/forum';
+        void this.notificationsService?.createForUser({
+          userId: comment.author_id,
+          type: 'error',
+          category: 'COMMUNITY',
+          title: 'Bình luận của bạn đã bị gỡ bỏ',
+          message: `Quản trị viên đã gỡ bỏ bình luận "${snippet || 'của bạn'}" vì vi phạm quy tắc cộng đồng.`,
+          link,
+        });
+      }
+
       return {
         deleted_id: commentId,
         post_id: comment.post_id,
@@ -1581,6 +1600,26 @@ export class ForumService {
       }
       existing.status = ForumCommentStatus.DELETED;
       this.mockCommentsStore.set(commentId, existing);
+      if (
+        isAdmin &&
+        existing.author_id &&
+        String(existing.author_id) !== String(requesterId || '')
+      ) {
+        const snippet =
+          (existing.content || '').trim().length > 60
+            ? `${existing.content.trim().slice(0, 60)}...`
+            : (existing.content || '').trim();
+        void this.notificationsService?.createForUser({
+          userId: String(existing.author_id),
+          type: 'error',
+          category: 'COMMUNITY',
+          title: 'Bình luận của bạn đã bị gỡ bỏ',
+          message: `Quản trị viên đã gỡ bỏ bình luận "${snippet || 'của bạn'}" vì vi phạm quy tắc cộng đồng.`,
+          link: existing.post_id
+            ? `/forum/${encodeURIComponent(String(existing.post_id))}`
+            : '/forum',
+        });
+      }
     }
     this.mockCommentsCount = Math.max(0, this.mockCommentsCount - 1);
 
@@ -1675,6 +1714,21 @@ export class ForumService {
         ? `Bài viết #${dto.targetId}`
         : `Bình luận #${dto.targetId}`);
 
+    const storedComment =
+      dto.targetType === ForumTargetType.COMMENT
+        ? this.mockCommentsStore.get(dto.targetId)
+        : null;
+    const resolvedTargetAuthorId =
+      dto.targetAuthorId?.trim() ||
+      (storedComment?.author_id ? String(storedComment.author_id) : null);
+    const resolvedPostSlug =
+      dto.postSlug?.trim() ||
+      (dto.targetType === ForumTargetType.POST
+        ? dto.targetId
+        : storedComment?.post_id
+          ? String(storedComment.post_id)
+          : null);
+
     const mockReport = {
       id: reportId,
       reporter_id: reporterId,
@@ -1683,6 +1737,8 @@ export class ForumService {
       comment_id:
         dto.targetType === ForumTargetType.COMMENT ? dto.targetId : null,
       target_title: targetTitle,
+      target_author_id: resolvedTargetAuthorId,
+      post_slug: resolvedPostSlug,
       reason: dto.reason || ForumReportReason.OTHER,
       description: dto.description || null,
       evidence_urls: dto.evidenceUrls || [],

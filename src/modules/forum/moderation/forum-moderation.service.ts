@@ -19,6 +19,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { ForumPostsService } from '../posts/forum-posts.service';
 import { GetReportsQueryDto } from './dto/get-reports-query.dto';
 import { ResolveReportDto } from './dto/resolve-report.dto';
@@ -54,8 +55,63 @@ export class ForumModerationService {
     @Optional()
     @Inject(forwardRef(() => ForumPostsService))
     private readonly forumPostsService?: ForumPostsService,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {
     this.loadModerationStoreFromDisk();
+  }
+
+  private getReportReasonLabelVi(reason?: string): string {
+    switch (String(reason || '').toUpperCase()) {
+      case 'SPAM':
+        return 'Spam / Quảng cáo';
+      case 'OFFENSIVE_LANGUAGE':
+        return 'Ngôn từ thiếu chuẩn mực';
+      case 'MISINFORMATION':
+        return 'Sai kiến thức nghiêm trọng';
+      case 'HARASSMENT':
+        return 'Quấy rối / Công kích cá nhân';
+      default:
+        return 'Vi phạm quy tắc cộng đồng';
+    }
+  }
+
+  private shortenText(text?: string | null, maxLen = 70): string {
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    return clean.length > maxLen ? `${clean.slice(0, maxLen)}...` : clean;
+  }
+
+  private notifyAuthorModeration(params: {
+    authorId?: string | null;
+    actorId?: string | null;
+    type: 'success' | 'info' | 'warning' | 'error';
+    title: string;
+    message: string;
+    link?: string;
+  }) {
+    const targetUserId = String(params.authorId || '').trim();
+    if (!targetUserId) return;
+    if (
+      params.actorId &&
+      String(params.actorId).trim() === targetUserId
+    ) {
+      return;
+    }
+    void this.notificationsService
+      ?.createForUser({
+        userId: targetUserId,
+        type: params.type,
+        category: 'COMMUNITY',
+        title: params.title,
+        message: params.message,
+        link: params.link || '/forum',
+      })
+      .catch((err) => {
+        this.logger.warn(
+          `[ForumModeration] Không thể gửi thông báo kiểm duyệt tới user "${targetUserId}": ${err}`,
+        );
+      });
   }
 
   private loadModerationStoreFromDisk() {
@@ -352,6 +408,23 @@ export class ForumModerationService {
         data: { is_locked: nextLocked },
       });
 
+      const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+      const postLink = post.slug
+        ? `/forum/${encodeURIComponent(post.slug)}`
+        : `/forum/${encodeURIComponent(post.id)}`;
+      this.notifyAuthorModeration({
+        authorId: post.author_id,
+        actorId: currentUser?.id,
+        type: updated.is_locked ? 'warning' : 'success',
+        title: updated.is_locked
+          ? 'Bài viết của bạn đã bị khóa bình luận'
+          : 'Bài viết của bạn đã được mở khóa bình luận',
+        message: updated.is_locked
+          ? `Quản trị viên đã khóa tính năng bình luận trên bài viết "${shortTitle}".`
+          : `Quản trị viên đã mở khóa bình luận cho bài viết "${shortTitle}". Các thành viên đã có thể tiếp tục thảo luận.`,
+        link: postLink,
+      });
+
       return {
         post_id: updated.id,
         is_locked: updated.is_locked,
@@ -383,6 +456,24 @@ export class ForumModerationService {
       this.forumPostsService?.applyOfflineModeration(postId, {
         is_locked: isLocked,
       });
+
+      if (post?.author_id) {
+        const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+        const slugTarget = post.slug || postSlug || post.id || postId;
+        this.notifyAuthorModeration({
+          authorId: post.author_id,
+          actorId: currentUser?.id,
+          type: isLocked ? 'warning' : 'success',
+          title: isLocked
+            ? 'Bài viết của bạn đã bị khóa bình luận'
+            : 'Bài viết của bạn đã được mở khóa bình luận',
+          message: isLocked
+            ? `Quản trị viên đã khóa tính năng bình luận trên bài viết "${shortTitle}".`
+            : `Quản trị viên đã mở khóa bình luận cho bài viết "${shortTitle}". Các thành viên đã có thể tiếp tục thảo luận.`,
+          link: `/forum/${encodeURIComponent(String(slugTarget))}`,
+        });
+      }
+
       return {
         post_id: post?.id || postId,
         is_locked: isLocked,
@@ -428,14 +519,31 @@ export class ForumModerationService {
         data: { status: nextStatus },
       });
 
+      const isNowHidden = updated.status === ForumPostStatus.HIDDEN;
+      const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+      const postLink = post.slug
+        ? `/forum/${encodeURIComponent(post.slug)}`
+        : `/forum/${encodeURIComponent(post.id)}`;
+      this.notifyAuthorModeration({
+        authorId: post.author_id,
+        actorId: currentUser?.id,
+        type: isNowHidden ? 'warning' : 'success',
+        title: isNowHidden
+          ? 'Bài viết của bạn đã bị ẩn'
+          : 'Bài viết của bạn đã được khôi phục hiển thị',
+        message: isNowHidden
+          ? `Quản trị viên đã ẩn bài viết "${shortTitle}" khỏi diễn đàn cộng đồng.`
+          : `Quản trị viên đã bỏ ẩn và khôi phục hiển thị bài viết "${shortTitle}" trên diễn đàn.`,
+        link: isNowHidden ? '/forum' : postLink,
+      });
+
       return {
         post_id: updated.id,
         status: updated.status,
-        is_hidden: updated.status === ForumPostStatus.HIDDEN,
-        message:
-          updated.status === ForumPostStatus.HIDDEN
-            ? 'Đã ẩn bài viết vi phạm khỏi diễn đàn cộng đồng'
-            : 'Đã bỏ ẩn bài viết, khôi phục hiển thị công khai',
+        is_hidden: isNowHidden,
+        message: isNowHidden
+          ? 'Đã ẩn bài viết vi phạm khỏi diễn đàn cộng đồng'
+          : 'Đã bỏ ẩn bài viết, khôi phục hiển thị công khai',
       };
     } catch (error) {
       if (
@@ -464,6 +572,26 @@ export class ForumModerationService {
       this.forumPostsService?.applyOfflineModeration(postId, {
         status: nextStatus,
       });
+
+      if (post?.author_id) {
+        const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+        const slugTarget = post.slug || postSlug || post.id || postId;
+        this.notifyAuthorModeration({
+          authorId: post.author_id,
+          actorId: currentUser?.id,
+          type: isHidden ? 'warning' : 'success',
+          title: isHidden
+            ? 'Bài viết của bạn đã bị ẩn'
+            : 'Bài viết của bạn đã được khôi phục hiển thị',
+          message: isHidden
+            ? `Quản trị viên đã ẩn bài viết "${shortTitle}" khỏi diễn đàn cộng đồng.`
+            : `Quản trị viên đã bỏ ẩn và khôi phục hiển thị bài viết "${shortTitle}" trên diễn đàn.`,
+          link: isHidden
+            ? '/forum'
+            : `/forum/${encodeURIComponent(String(slugTarget))}`,
+        });
+      }
+
       return {
         post_id: post?.id || postId,
         status: nextStatus,
@@ -484,6 +612,9 @@ export class ForumModerationService {
     try {
       const comment = await this.prisma.forumComment.findUnique({
         where: { id: commentId },
+        include: {
+          post: { select: { slug: true, title: true } },
+        },
       });
 
       if (!comment) {
@@ -500,14 +631,31 @@ export class ForumModerationService {
         data: { status: nextStatus },
       });
 
+      const isNowHidden = updated.status === ForumCommentStatus.HIDDEN;
+      const snippet = this.shortenText(comment.content, 60) || 'của bạn';
+      const postLink = comment.post?.slug
+        ? `/forum/${encodeURIComponent(comment.post.slug)}`
+        : '/forum';
+      this.notifyAuthorModeration({
+        authorId: comment.author_id,
+        actorId: currentUser?.id,
+        type: isNowHidden ? 'warning' : 'success',
+        title: isNowHidden
+          ? 'Bình luận của bạn đã bị ẩn'
+          : 'Bình luận của bạn đã được khôi phục hiển thị',
+        message: isNowHidden
+          ? `Quản trị viên đã ẩn bình luận "${snippet}" khỏi cuộc thảo luận.`
+          : `Quản trị viên đã bỏ ẩn và khôi phục hiển thị bình luận "${snippet}".`,
+        link: postLink,
+      });
+
       return {
         comment_id: updated.id,
         status: updated.status,
-        is_hidden: updated.status === ForumCommentStatus.HIDDEN,
-        message:
-          updated.status === ForumCommentStatus.HIDDEN
-            ? 'Đã ẩn bình luận vi phạm khỏi cuộc thảo luận'
-            : 'Đã bỏ ẩn bình luận, khôi phục hiển thị công khai',
+        is_hidden: isNowHidden,
+        message: isNowHidden
+          ? 'Đã ẩn bình luận vi phạm khỏi cuộc thảo luận'
+          : 'Đã bỏ ẩn bình luận, khôi phục hiển thị công khai',
       };
     } catch (error) {
       if (
@@ -653,6 +801,19 @@ export class ForumModerationService {
     try {
       const report = await this.prisma.forumReport.findUnique({
         where: { id: reportId },
+        include: {
+          post: {
+            select: { id: true, title: true, slug: true, author_id: true },
+          },
+          comment: {
+            select: {
+              id: true,
+              content: true,
+              author_id: true,
+              post: { select: { slug: true, title: true } },
+            },
+          },
+        },
       });
 
       if (!report) {
@@ -668,12 +829,57 @@ export class ForumModerationService {
           };
           this.mockReports.set(reportId, updated);
           this.resolveSiblingMockReports(existing, dto, resolverId);
+          const offlinePost = existing?.post_id
+            ? this.forumPostsService?.getOfflinePostByIdOrSlug(existing.post_id)
+            : null;
           if (
-            dto.moderationAction === 'HIDE_CONTENT' &&
             existing?.target_type === ForumTargetType.POST &&
             existing?.post_id
           ) {
-            this.mockHiddenPosts.add(existing.post_id);
+            const { keys } = this.resolveOfflinePostKeys(existing.post_id);
+            if (dto.moderationAction === 'HIDE_CONTENT') {
+              this.saveOfflineStateForKeys(keys, { is_hidden: true });
+              this.forumPostsService?.applyOfflineModeration(existing.post_id, {
+                status: ForumPostStatus.HIDDEN,
+              });
+            } else if (dto.moderationAction === 'DELETE_CONTENT') {
+              this.saveOfflineStateForKeys(keys, { is_hidden: true });
+              this.forumPostsService?.applyOfflineModeration(existing.post_id, {
+                status: ForumPostStatus.DELETED,
+              });
+            }
+          }
+          if (
+            dto.status === ForumReportStatus.RESOLVED &&
+            (dto.moderationAction === 'HIDE_CONTENT' ||
+              dto.moderationAction === 'DELETE_CONTENT')
+          ) {
+            const isDelete = dto.moderationAction === 'DELETE_CONTENT';
+            const isPost = existing?.target_type === ForumTargetType.POST;
+            const authorId =
+              existing?.target_author_id || offlinePost?.author_id || null;
+            const label = this.shortenText(
+              existing?.target_title || offlinePost?.title,
+              65,
+            );
+            const reasonText = this.getReportReasonLabelVi(existing?.reason);
+            const postLink = existing?.post_slug
+              ? `/forum/${encodeURIComponent(existing.post_slug)}`
+              : '/forum';
+            this.notifyAuthorModeration({
+              authorId,
+              actorId: resolverId,
+              type: isDelete ? 'error' : 'warning',
+              title: isPost
+                ? isDelete
+                  ? 'Bài viết của bạn đã bị gỡ bỏ'
+                  : 'Bài viết của bạn đã bị ẩn'
+                : isDelete
+                  ? 'Bình luận của bạn đã bị gỡ bỏ'
+                  : 'Bình luận của bạn đã bị ẩn',
+              message: `${isPost ? 'Bài viết' : 'Bình luận'} "${label || 'của bạn'}" đã bị quản trị viên ${isDelete ? 'gỡ bỏ' : 'ẩn'} do báo cáo vi phạm (Lý do: ${reasonText}).`,
+              link: isPost ? '/forum' : postLink,
+            });
           }
           return {
             report: updated,
@@ -729,6 +935,47 @@ export class ForumModerationService {
           resolved_at: new Date(),
         },
       });
+
+      // Gửi thông báo về tài khoản tác giả khi Admin duyệt & ẩn/xóa bài viết hoặc bình luận vi phạm
+      if (
+        dto.status === ForumReportStatus.RESOLVED &&
+        (dto.moderationAction === 'HIDE_CONTENT' ||
+          dto.moderationAction === 'DELETE_CONTENT')
+      ) {
+        const isDelete = dto.moderationAction === 'DELETE_CONTENT';
+        const reasonText = this.getReportReasonLabelVi(report.reason);
+        if (report.target_type === ForumTargetType.POST && report.post) {
+          const shortTitle = this.shortenText(report.post.title, 65) || 'của bạn';
+          this.notifyAuthorModeration({
+            authorId: report.post.author_id,
+            actorId: resolverId,
+            type: isDelete ? 'error' : 'warning',
+            title: isDelete
+              ? 'Bài viết của bạn đã bị gỡ bỏ'
+              : 'Bài viết của bạn đã bị ẩn',
+            message: `Bài viết "${shortTitle}" đã bị quản trị viên ${isDelete ? 'gỡ bỏ' : 'ẩn'} do báo cáo vi phạm (Lý do: ${reasonText}).`,
+            link: '/forum',
+          });
+        } else if (
+          report.target_type === ForumTargetType.COMMENT &&
+          report.comment
+        ) {
+          const snippet = this.shortenText(report.comment.content, 60) || 'của bạn';
+          const postLink = report.comment.post?.slug
+            ? `/forum/${encodeURIComponent(report.comment.post.slug)}`
+            : '/forum';
+          this.notifyAuthorModeration({
+            authorId: report.comment.author_id,
+            actorId: resolverId,
+            type: isDelete ? 'error' : 'warning',
+            title: isDelete
+              ? 'Bình luận của bạn đã bị gỡ bỏ'
+              : 'Bình luận của bạn đã bị ẩn',
+            message: `Bình luận "${snippet}" đã bị quản trị viên ${isDelete ? 'gỡ bỏ' : 'ẩn'} do báo cáo vi phạm (Lý do: ${reasonText}).`,
+            link: postLink,
+          });
+        }
+      }
 
       // Đồng bộ đóng luôn các báo cáo PENDING khác nhắm vào cùng bài viết/bình luận
       const siblingWhere: any = {
@@ -791,18 +1038,56 @@ export class ForumModerationService {
       this.mockReports.set(reportId, updated);
       this.resolveSiblingMockReports(existing, dto, resolverId);
 
+      const offlinePost = existing.post_id
+        ? this.forumPostsService?.getOfflinePostByIdOrSlug(existing.post_id)
+        : null;
+
       if (existing.target_type === ForumTargetType.POST && existing.post_id) {
+        const { keys } = this.resolveOfflinePostKeys(existing.post_id);
         if (dto.moderationAction === 'HIDE_CONTENT') {
-          const { keys } = this.resolveOfflinePostKeys(existing.post_id);
           this.saveOfflineStateForKeys(keys, { is_hidden: true });
           this.forumPostsService?.applyOfflineModeration(existing.post_id, {
             status: ForumPostStatus.HIDDEN,
           });
         } else if (dto.moderationAction === 'DELETE_CONTENT') {
+          this.saveOfflineStateForKeys(keys, { is_hidden: true });
           this.forumPostsService?.applyOfflineModeration(existing.post_id, {
             status: ForumPostStatus.DELETED,
           });
         }
+      }
+
+      if (
+        dto.status === ForumReportStatus.RESOLVED &&
+        (dto.moderationAction === 'HIDE_CONTENT' ||
+          dto.moderationAction === 'DELETE_CONTENT')
+      ) {
+        const isDelete = dto.moderationAction === 'DELETE_CONTENT';
+        const isPost = existing.target_type === ForumTargetType.POST;
+        const authorId =
+          existing.target_author_id || offlinePost?.author_id || null;
+        const label = this.shortenText(
+          existing.target_title || offlinePost?.title,
+          65,
+        );
+        const reasonText = this.getReportReasonLabelVi(existing.reason);
+        const postLink = existing.post_slug
+          ? `/forum/${encodeURIComponent(existing.post_slug)}`
+          : '/forum';
+        this.notifyAuthorModeration({
+          authorId,
+          actorId: resolverId,
+          type: isDelete ? 'error' : 'warning',
+          title: isPost
+            ? isDelete
+              ? 'Bài viết của bạn đã bị gỡ bỏ'
+              : 'Bài viết của bạn đã bị ẩn'
+            : isDelete
+              ? 'Bình luận của bạn đã bị gỡ bỏ'
+              : 'Bình luận của bạn đã bị ẩn',
+          message: `${isPost ? 'Bài viết' : 'Bình luận'} "${label || 'của bạn'}" đã bị quản trị viên ${isDelete ? 'gỡ bỏ' : 'ẩn'} do báo cáo vi phạm (Lý do: ${reasonText}).`,
+          link: isPost ? '/forum' : postLink,
+        });
       }
 
       return {

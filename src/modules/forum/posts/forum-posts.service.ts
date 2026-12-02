@@ -34,6 +34,7 @@ import {
   AchievementsService,
   UserAchievementBadge,
 } from '../../achievements/achievements.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { ForumModerationService } from '../moderation/forum-moderation.service';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -232,6 +233,7 @@ export class ForumPostsService {
     @Optional()
     @Inject(forwardRef(() => ForumModerationService))
     private readonly moderationService?: ForumModerationService,
+    @Optional() private readonly notificationsService?: NotificationsService,
   ) {
     this.loadOfflinePostsFromDisk();
   }
@@ -1743,6 +1745,19 @@ export class ForumPostsService {
         data: { status: ForumPostStatus.DELETED },
       });
 
+      if (isAdmin && !isOwner && post.author_id) {
+        const shortTitle =
+          post.title.length > 70 ? `${post.title.slice(0, 70)}...` : post.title;
+        void this.notificationsService?.createForUser({
+          userId: post.author_id,
+          type: 'error',
+          category: 'COMMUNITY',
+          title: 'Bài viết của bạn đã bị gỡ bỏ',
+          message: `Quản trị viên đã gỡ bỏ bài viết "${shortTitle}" vì vi phạm quy tắc cộng đồng.`,
+          link: '/forum',
+        });
+      }
+
       return {
         deleted_id: post.id,
         slug: post.slug,
@@ -1773,6 +1788,20 @@ export class ForumPostsService {
         if (mockTarget.id) this.mockPostsStore.delete(mockTarget.id);
         if (mockTarget.slug) this.mockPostsStore.delete(mockTarget.slug);
         this.persistOfflinePostsToDisk();
+
+        if (isAdmin && !isOwner && mockTarget.author_id) {
+          const titleText = String(mockTarget.title || 'của bạn');
+          const shortTitle =
+            titleText.length > 70 ? `${titleText.slice(0, 70)}...` : titleText;
+          void this.notificationsService?.createForUser({
+            userId: String(mockTarget.author_id),
+            type: 'error',
+            category: 'COMMUNITY',
+            title: 'Bài viết của bạn đã bị gỡ bỏ',
+            message: `Quản trị viên đã gỡ bỏ bài viết "${shortTitle}" vì vi phạm quy tắc cộng đồng.`,
+            link: '/forum',
+          });
+        }
       }
       return {
         deleted_id: mockTarget?.id || postIdOrSlug,
