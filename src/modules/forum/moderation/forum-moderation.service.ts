@@ -337,6 +337,23 @@ export class ForumModerationService {
         data: { is_pinned: nextPinned },
       });
 
+      const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+      const postLink = post.slug
+        ? `/forum/${encodeURIComponent(post.slug)}`
+        : `/forum/${encodeURIComponent(post.id)}`;
+      this.notifyAuthorModeration({
+        authorId: post.author_id,
+        actorId: currentUser?.id,
+        type: updated.is_pinned ? 'success' : 'info',
+        title: updated.is_pinned
+          ? 'Bài viết của bạn đã được ghim lên đầu diễn đàn'
+          : 'Bài viết của bạn đã được bỏ ghim',
+        message: updated.is_pinned
+          ? `Chúc mừng! Quản trị viên đã ghim bài viết "${shortTitle}" lên đầu Diễn đàn học tập.`
+          : `Quản trị viên đã bỏ ghim bài viết "${shortTitle}" khỏi vị trí đầu diễn đàn.`,
+        link: postLink,
+      });
+
       return {
         post_id: updated.id,
         is_pinned: updated.is_pinned,
@@ -368,6 +385,24 @@ export class ForumModerationService {
       this.forumPostsService?.applyOfflineModeration(postId, {
         is_pinned: isPinned,
       });
+
+      if (post?.author_id) {
+        const shortTitle = this.shortenText(post.title, 70) || 'bài viết của bạn';
+        const slugTarget = post.slug || postSlug || post.id || postId;
+        this.notifyAuthorModeration({
+          authorId: post.author_id,
+          actorId: currentUser?.id,
+          type: isPinned ? 'success' : 'info',
+          title: isPinned
+            ? 'Bài viết của bạn đã được ghim lên đầu diễn đàn'
+            : 'Bài viết của bạn đã được bỏ ghim',
+          message: isPinned
+            ? `Chúc mừng! Quản trị viên đã ghim bài viết "${shortTitle}" lên đầu Diễn đàn học tập.`
+            : `Quản trị viên đã bỏ ghim bài viết "${shortTitle}" khỏi vị trí đầu diễn đàn.`,
+          link: `/forum/${encodeURIComponent(String(slugTarget))}`,
+        });
+      }
+
       return {
         post_id: post?.id || postId,
         is_pinned: isPinned,
