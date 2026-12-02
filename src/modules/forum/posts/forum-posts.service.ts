@@ -890,8 +890,19 @@ export class ForumPostsService {
         );
       }
       mockList.sort((a, b) => {
-        const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
-        if (pinDiff !== 0) return pinDiff;
+        if (sortOption === 'most_liked') {
+          const diff = (b.likes_count || 0) - (a.likes_count || 0);
+          if (diff !== 0) return diff;
+        } else if (sortOption === 'most_commented') {
+          const diff = (b.comments_count || 0) - (a.comments_count || 0);
+          if (diff !== 0) return diff;
+        } else if (sortOption === 'most_viewed') {
+          const diff = (b.views_count || 0) - (a.views_count || 0);
+          if (diff !== 0) return diff;
+        } else {
+          const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0);
+          if (pinDiff !== 0) return pinDiff;
+        }
         return (
           new Date(b.created_at || 0).getTime() -
           new Date(a.created_at || 0).getTime()
@@ -960,15 +971,11 @@ export class ForumPostsService {
           { created_at: 'desc' },
         ];
       case 'most_viewed':
-        return [pinnedFirst, { views_count: 'desc' }, { created_at: 'desc' }];
+        return [{ views_count: 'desc' }, { created_at: 'desc' }];
       case 'most_liked':
-        return [pinnedFirst, { likes_count: 'desc' }, { created_at: 'desc' }];
+        return [{ likes_count: 'desc' }, { created_at: 'desc' }];
       case 'most_commented':
-        return [
-          pinnedFirst,
-          { comments_count: 'desc' },
-          { created_at: 'desc' },
-        ];
+        return [{ comments_count: 'desc' }, { created_at: 'desc' }];
       case 'unsolved':
         return [pinnedFirst, { is_solved: 'asc' }, { created_at: 'desc' }];
       case 'oldest':
