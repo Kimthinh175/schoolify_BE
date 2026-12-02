@@ -26,6 +26,101 @@ export class CatalogService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
+  /**
+   * Chuẩn hóa số ngày hiệu lực mặc định của gói dựa trên billing_cycle và duration_days.
+   * Trả về null nếu là gói trọn đời (LIFETIME).
+   */
+  private resolvePackageDurationDays(
+    billingCycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME' | string | null,
+    explicitDurationDays?: number | null,
+  ): number | null {
+    const cycle = String(billingCycle || 'MONTHLY').trim().toUpperCase();
+    if (explicitDurationDays !== undefined && explicitDurationDays !== null) {
+      const parsed = Math.floor(Number(explicitDurationDays));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    if (cycle === 'LIFETIME') return null;
+    if (cycle === 'YEARLY') return 365;
+    return 30;
+  }
+
+  /**
+   * Tính số ngày hiệu lực thực tế của một đơn hàng gói đăng ký:
+   * - LIFETIME => null (vô thời hạn, package_expires_at = null)
+   * - YEARLY => ưu tiên snapshot.durationDays (> 30), hoặc package.duration_days nếu gói gốc là YEARLY, mặc định 365 ngày
+   * - MONTHLY => ưu tiên snapshot.durationDays, hoặc package.duration_days, mặc định 30 ngày
+   */
+  private resolveOrderDurationDays(params: {
+    billingCycle?: string | null;
+    snapshotDurationDays?: unknown;
+    packageBillingCycle?: string | null;
+    packageDurationDays?: number | null;
+    amount?: number;
+    packageName?: string;
+  }): number | null {
+    const rawCycle = String(params.billingCycle || '').trim().toUpperCase();
+    const pkgCycle = String(params.packageBillingCycle || '').trim().toUpperCase();
+    const nameLower = String(params.packageName || '').toLowerCase();
+    const amount = Number(params.amount || 0);
+
+    const inferredYearly =
+      nameLower.includes('1 năm') ||
+      amount === 480000 ||
+      amount === 960000 ||
+      amount === 1788000;
+
+    const effectiveCycle =
+      rawCycle || (inferredYearly ? 'YEARLY' : pkgCycle || 'MONTHLY');
+
+    if (effectiveCycle === 'LIFETIME') {
+      return null;
+    }
+
+    const snapDaysNum = Number(params.snapshotDurationDays);
+    const snapDays =
+      Number.isFinite(snapDaysNum) && snapDaysNum > 0 ? Math.floor(snapDaysNum) : null;
+
+    const pkgDaysNum = Number(params.packageDurationDays);
+    const pkgDays =
+      Number.isFinite(pkgDaysNum) && pkgDaysNum > 0 ? Math.floor(pkgDaysNum) : null;
+
+    if (effectiveCycle === 'YEARLY') {
+      if (snapDays && snapDays > 30) return snapDays;
+      if (pkgCycle === 'YEARLY' && pkgDays) return pkgDays;
+      return 365;
+    }
+
+    if (inferredYearly && !rawCycle) {
+      return 365;
+    }
+
+    return snapDays || pkgDays || 30;
+  }
+
+  /** Chuẩn hóa chu kỳ và số ngày hiệu lực khi khởi tạo đơn hàng */
+  private resolveCheckoutTerm(
+    pkg: { billing_cycle?: string | null; duration_days?: number | null },
+    billingCycle?: string,
+    amount?: number,
+    packageName?: string,
+  ): { billingCycle: string; durationDays: number | null } {
+    const resolvedBillingCycle = String(
+      billingCycle || pkg.billing_cycle || 'MONTHLY',
+    )
+      .trim()
+      .toUpperCase();
+    const durationDays = this.resolveOrderDurationDays({
+      billingCycle: resolvedBillingCycle,
+      packageBillingCycle: pkg.billing_cycle,
+      packageDurationDays: pkg.duration_days,
+      amount,
+      packageName,
+    });
+    return { billingCycle: resolvedBillingCycle, durationDays };
+  }
+
 
   /**
    * Lấy danh sách gói cước SaaS (2 gói học sinh duy nhất 50k & 100k + Gói Miễn Phí)
@@ -50,7 +145,7 @@ export class CatalogService {
         await this.prisma.subscriptionPackage.create({
           data: {
             name: 'Gói Bứt Phá (50k)',
-            description: '+5 Điểm Xịn mỗi ngày (tích lũy), +9 Điểm Free mỗi ngày (tổng 18đ Free/ngày) để tạo & luyện đề thả ga.',
+            description: '+5 Ngọc Tri Thức mỗi ngày (giới hạn trên 50 Ngọc), +9 Tia Sáng mỗi ngày (tổng 18 Tia Sáng/ngày) để tạo & luyện đề thả ga.',
             price: 50000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
@@ -62,10 +157,10 @@ export class CatalogService {
             can_sell_courses: false,
             is_active: true,
             features: [
-              '+5 Điểm Xịn (💎) mỗi ngày tự động cộng dồn vào ví',
-              '+9 Điểm Free thêm mỗi ngày (Tổng 18 Điểm Free / ngày)',
+              '+5 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 50 Ngọc)',
+              '+9 Tia Sáng thêm mỗi ngày (Tổng 18 Tia Sáng / ngày)',
               'Đủ làm 6 đề Cơ bản hoặc 4 đề Trung bình hoặc 2 đề Giỏi mỗi ngày',
-              'Cày thêm Điểm Xịn khi làm đề đạt >= 8.5 điểm',
+              'Cày thêm Ngọc Tri Thức từ đề thi đạt >= 8.5 điểm (không giới hạn trần gói)',
               'Đổi quà hấp dẫn trong Schoolify Store',
             ],
           },
@@ -77,7 +172,7 @@ export class CatalogService {
         await this.prisma.subscriptionPackage.create({
           data: {
             name: 'Gói Thủ Khoa VIP (100k)',
-            description: '+10 Điểm Xịn mỗi ngày, +20 Điểm Free (tổng 29đ Free/ngày), GIẢM 50% Điểm khi dùng Gia Sư AI.',
+            description: '+10 Ngọc Tri Thức mỗi ngày (giới hạn trên 100 Ngọc), +20 Tia Sáng (tổng 29 Tia Sáng/ngày), GIẢM 50% Điểm khi dùng Gia Sư AI.',
             price: 100000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
@@ -89,10 +184,10 @@ export class CatalogService {
             can_sell_courses: true,
             is_active: true,
             features: [
-              '+10 Điểm Xịn (💎) mỗi ngày tự động cộng dồn vào ví',
-              '+20 Điểm Free thêm mỗi ngày (Tổng 29 Điểm Free / ngày)',
-              '⚡ GIẢM 50% ĐIỂM XỊN KHI DÙNG GIA SƯ AI (chỉ từ 0.25 💎/câu)',
-              'Luyện đề không giới hạn, cày Điểm Xịn cực nhanh',
+              '+10 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 100 Ngọc)',
+              '+20 Tia Sáng thêm mỗi ngày (Tổng 29 Tia Sáng / ngày)',
+              '⚡ GIẢM 50% NGỌC TRI THỨC KHI DÙNG GIA SƯ AI (chỉ từ 0.03 💎/câu)',
+              'Luyện đề không giới hạn, cày thêm Ngọc từ đề thi không bị giới hạn trần gói',
               'AI Deep-Reasoning giải câu Vận dụng cao & mẹo Casio',
               'Đổi toàn bộ quà hiện vật độc quyền trong Schoolify Store',
             ],
@@ -160,6 +255,9 @@ export class CatalogService {
       throw new BadRequestException('Tên gói cước không được để trống');
     }
 
+    const billingCycle = payload.billing_cycle || 'MONTHLY';
+    const durationDays = this.resolvePackageDurationDays(billingCycle, payload.duration_days);
+
     const created = await this.prisma.subscriptionPackage.create({
       data: {
         name: payload.name.trim(),
@@ -167,8 +265,8 @@ export class CatalogService {
           payload.description ||
           'Gói đăng ký bản quyền dịch vụ luyện thi & quản lý học tập trên nền tảng Schoolify.',
         price: Number(payload.price ?? 199000),
-        billing_cycle: payload.billing_cycle || 'MONTHLY',
-        duration_days: Number(payload.duration_days || 30),
+        billing_cycle: billingCycle,
+        duration_days: durationDays,
         max_teachers: Number(payload.max_teachers || 10),
         max_students_total: Number(payload.max_students_total || 500),
         max_classes: Number(payload.max_classes || 20),
@@ -200,6 +298,7 @@ export class CatalogService {
       description?: string;
       price?: number;
       billing_cycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
+      duration_days?: number | null;
       max_teachers?: number;
       max_students_total?: number;
       storage_limit_gb?: number;
@@ -212,6 +311,29 @@ export class CatalogService {
       throw new NotFoundException(`Không tìm thấy gói cước ID=${id}`);
     }
 
+    const nextCycle = payload.billing_cycle ?? existing.billing_cycle;
+    let nextDurationDays: number | null | undefined = undefined;
+    if (payload.duration_days !== undefined) {
+      nextDurationDays =
+        payload.duration_days === null
+          ? null
+          : this.resolvePackageDurationDays(nextCycle, payload.duration_days);
+    } else if (payload.billing_cycle !== undefined && payload.billing_cycle !== existing.billing_cycle) {
+      if (payload.billing_cycle === 'LIFETIME') {
+        nextDurationDays = null;
+      } else if (
+        payload.billing_cycle === 'YEARLY' &&
+        (!existing.duration_days || existing.duration_days === 30)
+      ) {
+        nextDurationDays = 365;
+      } else if (
+        payload.billing_cycle === 'MONTHLY' &&
+        (!existing.duration_days || existing.duration_days === 365)
+      ) {
+        nextDurationDays = 30;
+      }
+    }
+
     const updated = await this.prisma.subscriptionPackage.update({
       where: { id },
       data: {
@@ -219,6 +341,7 @@ export class CatalogService {
         ...(payload.description !== undefined ? { description: payload.description } : {}),
         ...(payload.price !== undefined ? { price: Number(payload.price) } : {}),
         ...(payload.billing_cycle !== undefined ? { billing_cycle: payload.billing_cycle } : {}),
+        ...(nextDurationDays !== undefined ? { duration_days: nextDurationDays } : {}),
         ...(payload.max_teachers !== undefined ? { max_teachers: Number(payload.max_teachers) } : {}),
         ...(payload.max_students_total !== undefined
           ? { max_students_total: Number(payload.max_students_total) }
@@ -289,6 +412,8 @@ export class CatalogService {
     const price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
     const displayPackageName = payload.packageName || pkg.name;
     const vietQrCode = `SCHOOLIFY-${Date.now().toString().slice(-6)}`;
+    const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
+      this.resolveCheckoutTerm(pkg, payload.billingCycle, price, displayPackageName);
 
     const order = await this.prisma.order.create({
       data: {
@@ -297,8 +422,8 @@ export class CatalogService {
         subscription_id: pkg.id,
         item_name_snapshot: {
           packageName: displayPackageName,
-          billingCycle: payload.billingCycle || pkg.billing_cycle,
-          durationDays: pkg.duration_days || 30,
+          billingCycle: resolvedBillingCycle,
+          durationDays: resolvedDurationDays,
           vietQrCode,
         },
         item_price_snapshot: price,
@@ -352,12 +477,35 @@ export class CatalogService {
     });
 
     // Kích hoạt gói học sinh (50k hoặc 100k) và cấp quyền lợi tương ứng
+    const snap =
+      order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+        ? (order.item_name_snapshot as Record<string, any>)
+        : {};
     const amount = Number(order.item_price_snapshot);
-    const packageName = String((order.item_name_snapshot as any)?.packageName || '').toLowerCase();
+    const packageName = String(
+      typeof order.item_name_snapshot === 'string'
+        ? order.item_name_snapshot
+        : snap.packageName || order.subscription?.name || '',
+    ).toLowerCase();
+
+    const durationDays = this.resolveOrderDurationDays({
+      billingCycle: snap.billingCycle,
+      snapshotDurationDays: snap.durationDays,
+      packageBillingCycle: order.subscription?.billing_cycle,
+      packageDurationDays: order.subscription?.duration_days,
+      amount,
+      packageName,
+    });
+    const expiresAt =
+      durationDays === null
+        ? null
+        : new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
 
     let activePackage = 'STUDENT_50K';
     let dailyFreeAllowance = 18;
-    let initialBonusXin = 50;
+    let dailyXinAllowance = 5;
+    let dailyXinCap = 50;
+    const initialBonusXin = 0;
 
     if (
       amount === 100000 ||
@@ -368,7 +516,8 @@ export class CatalogService {
     ) {
       activePackage = 'STUDENT_100K';
       dailyFreeAllowance = 29;
-      initialBonusXin = 100;
+      dailyXinAllowance = 10;
+      dailyXinCap = 100;
     } else if (
       amount === 50000 ||
       amount === 480000 ||
@@ -377,11 +526,11 @@ export class CatalogService {
     ) {
       activePackage = 'STUDENT_50K';
       dailyFreeAllowance = 18;
-      initialBonusXin = 50;
+      dailyXinAllowance = 5;
+      dailyXinCap = 50;
     }
 
     if (order.user?.student_profile) {
-      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
 
@@ -391,7 +540,6 @@ export class CatalogService {
           active_package: activePackage,
           package_expires_at: expiresAt,
           exam_points: dailyFreeAllowance,
-          points: { increment: initialBonusXin },
         },
       });
 
@@ -401,8 +549,8 @@ export class CatalogService {
           action_type: 'PACKAGE_ACTIVATED',
           points_before: currentXin,
           points_delta: initialBonusXin,
-          points_after: currentXin + initialBonusXin,
-          note: `Kích hoạt gói ${activePackage}: Cấp ngay ${dailyFreeAllowance} điểm Free/ngày và tặng +${initialBonusXin} Điểm Xịn (💎)`,
+          points_after: currentXin,
+          note: `Kích hoạt gói ${activePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
     }
@@ -411,7 +559,7 @@ export class CatalogService {
       data: {
         user_id: order.user_id,
         title: `Kích hoạt ${activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP (100k)' : 'Gói Bứt Phá (50k)'} thành công!`,
-        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ${dailyFreeAllowance} Điểm Free/ngày và tặng +${initialBonusXin} Điểm Xịn (💎 tích lũy vĩnh viễn)!`,
+        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tự động tích lũy +${dailyXinAllowance} Ngọc Tri Thức/ngày (tối đa ${dailyXinCap} Ngọc)!`,
       },
     });
 
@@ -420,6 +568,10 @@ export class CatalogService {
       activePackage,
       bonusPointsAwarded: initialBonusXin,
       dailyFreeAllowance,
+      dailyXinAllowance,
+      dailyXinCap,
+      durationDays,
+      packageExpiresAt: expiresAt,
     };
   }
 
@@ -519,6 +671,8 @@ export class CatalogService {
 
     const price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
     const displayPackageName = payload.packageName || pkg.name;
+    const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
+      this.resolveCheckoutTerm(pkg, payload.billingCycle, price, displayPackageName);
 
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
@@ -534,8 +688,8 @@ export class CatalogService {
         subscription_id: pkg.id,
         item_name_snapshot: {
           packageName: displayPackageName,
-          billingCycle: payload.billingCycle || pkg.billing_cycle,
-          durationDays: pkg.duration_days || 30,
+          billingCycle: resolvedBillingCycle,
+          durationDays: resolvedDurationDays,
           orderCode,
           vietQrCode,
         },

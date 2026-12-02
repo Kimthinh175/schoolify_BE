@@ -43,6 +43,11 @@ import {
 } from './curriculum-chapters.constant';
 
 export const DAILY_EXAM_POINT_ALLOWANCE = 9;
+export const PACKAGE_DAILY_XIN_CAP = {
+  FREE: 0,
+  STUDENT_50K: 50,
+  STUDENT_100K: 100,
+} as const;
 export const EXAM_LEVEL_COSTS = {
   BASIC: 3,    // Cơ bản: 3đ/bài -> 9đ làm được 3 bài
   MEDIUM: 4,   // Trung bình: 4đ/bài -> 9đ làm được 2 bài
@@ -3478,14 +3483,16 @@ export class ExamsService implements OnModuleInit {
   }
 
   /**
-   * Xác định hạn mức Điểm Free và Điểm Xịn hàng ngày dựa trên Gói học sinh
-   * - FREE: 9đ Free / ngày, 0đ Xịn / ngày
-   * - STUDENT_50K: 18đ Free / ngày (9 free + 9 gói), +5đ Xịn / ngày (tích lũy)
-   * - STUDENT_100K: 29đ Free / ngày (9 free + 20 gói), +10đ Xịn / ngày (tích lũy), giảm 50% Điểm AI
+   * Xác định hạn mức Tia Sáng (Điểm Free) và Ngọc Tri Thức (Điểm Xịn) hàng ngày dựa trên Gói học sinh
+   * - FREE: 9 Tia Sáng / ngày, 0 Ngọc / ngày (không có trần tích lũy gói)
+   * - STUDENT_50K: 18 Tia Sáng / ngày (9 free + 9 gói), +5 Ngọc / ngày (tích lũy có giới hạn trên 50 Ngọc)
+   * - STUDENT_100K: 29 Tia Sáng / ngày (9 free + 20 gói), +10 Ngọc / ngày (tích lũy có giới hạn trên 100 Ngọc), giảm 50% Điểm AI
+   * Lưu ý: Giới hạn trên (maxXinCap) CHỈ áp dụng cho nguồn +Ngọc hàng ngày của gói, KHÔNG ảnh hưởng các nguồn thưởng khác (đề Khó >= 8.5đ, điểm danh, thành tựu, BXH...).
    */
   getPackageQuota(profile: any): {
     dailyFreeAllowance: number;
     dailyXinPoints: number;
+    maxXinCap: number;
     activePackage: string;
     hasAi50PercentDiscount: boolean;
   } {
@@ -3494,12 +3501,30 @@ export class ExamsService implements OnModuleInit {
       pkg = 'FREE';
     }
     if (pkg === 'STUDENT_100K') {
-      return { dailyFreeAllowance: 29, dailyXinPoints: 10, activePackage: 'STUDENT_100K', hasAi50PercentDiscount: true };
+      return {
+        dailyFreeAllowance: 29,
+        dailyXinPoints: 10,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_100K,
+        activePackage: 'STUDENT_100K',
+        hasAi50PercentDiscount: true,
+      };
     }
     if (pkg === 'STUDENT_50K') {
-      return { dailyFreeAllowance: 18, dailyXinPoints: 5, activePackage: 'STUDENT_50K', hasAi50PercentDiscount: false };
+      return {
+        dailyFreeAllowance: 18,
+        dailyXinPoints: 5,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_50K,
+        activePackage: 'STUDENT_50K',
+        hasAi50PercentDiscount: false,
+      };
     }
-    return { dailyFreeAllowance: 9, dailyXinPoints: 0, activePackage: 'FREE', hasAi50PercentDiscount: false };
+    return {
+      dailyFreeAllowance: 9,
+      dailyXinPoints: 0,
+      maxXinCap: PACKAGE_DAILY_XIN_CAP.FREE,
+      activePackage: 'FREE',
+      hasAi50PercentDiscount: false,
+    };
   }
 
   /**
@@ -3565,12 +3590,19 @@ export class ExamsService implements OnModuleInit {
       };
     }
 
-    // Kiểm tra nếu sang ngày mới -> Reset điểm Free theo gói và cấp Điểm Xịn nếu có gói
+    // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)
     if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
       const freeBefore = Number(profile.exam_points ?? 0);
       const xinBefore = Number(profile.points ?? 0);
-      const newXinPoints = Number((xinBefore + pkgInfo.dailyXinPoints).toFixed(2));
+      const remainingCapRoom =
+        pkgInfo.dailyXinPoints > 0 && pkgInfo.maxXinCap > 0
+          ? Math.max(0, Number((pkgInfo.maxXinCap - xinBefore).toFixed(2)))
+          : 0;
+      const grantedXinPoints = Number(
+        Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
+      );
+      const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
 
       profile = await this.prisma.studentProfile.update({
         where: { id: profile.id },
@@ -3592,15 +3624,19 @@ export class ExamsService implements OnModuleInit {
         },
       });
 
-      if (pkgInfo.dailyXinPoints > 0) {
+      if (grantedXinPoints > 0) {
+        const cappedSuffix =
+          grantedXinPoints < pkgInfo.dailyXinPoints
+            ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
+            : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
         await this.prisma.examPointLog.create({
           data: {
             student_id: profile.id,
             action_type: 'DAILY_GRANT_XIN',
             points_before: xinBefore,
-            points_delta: pkgInfo.dailyXinPoints,
+            points_delta: grantedXinPoints,
             points_after: newXinPoints,
-            note: `Cấp +${pkgInfo.dailyXinPoints} Điểm Xịn (💎) tích lũy mỗi ngày từ gói ${pkgInfo.activePackage} (${today})`,
+            note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
           },
         });
       }
@@ -3736,6 +3772,7 @@ export class ExamsService implements OnModuleInit {
       activePackage: pkgInfo.activePackage,
       dailyAllowance: pkgInfo.dailyFreeAllowance,
       dailyXinAllowance: pkgInfo.dailyXinPoints,
+      dailyXinCap: pkgInfo.maxXinCap,
       hasAi50PercentDiscount: pkgInfo.hasAi50PercentDiscount,
       lastDailyGrantDate: profile.last_daily_grant_date || today,
       alreadyClaimedToday,

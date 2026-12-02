@@ -56,6 +56,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
         findMany: jest.fn(),
       },
       examPointLog: {
+        findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
       },
@@ -608,6 +609,170 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       );
       expect(prisma.studentSubjectDiagnostic.upsert).not.toHaveBeenCalled();
       expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Package Daily Ngọc Tri Thức Upper Cap (Anti-Inflation)', () => {
+    const yesterdayVn = '2026-01-01';
+
+    it('STUDENT_50K: caps daily +5 grant to +3 when balance is 47 so total rounds to 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-47',
+        user_id: 'u-50k-47',
+        exam_points: 2,
+        points: 47,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-47',
+        user_id: 'u-50k-47',
+        active_package: 'STUDENT_50K',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-50k-47');
+
+      expect(profile.exam_points).toBe(18);
+      expect(profile.points).toBe(50);
+      expect(prisma.examPointLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action_type: 'DAILY_GRANT_XIN',
+          points_before: 47,
+          points_delta: 3,
+          points_after: 50,
+        }),
+      });
+    });
+
+    it('STUDENT_50K: grants 0 daily package gems and preserves existing 52 Ngọc when already above cap 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-52',
+        user_id: 'u-50k-52',
+        exam_points: 5,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-52',
+        user_id: 'u-50k-52',
+        active_package: 'STUDENT_50K',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-50k-52');
+
+      expect(profile.exam_points).toBe(18);
+      expect(profile.points).toBe(52);
+      const xinLogs = prisma.examPointLog.create.mock.calls.filter(
+        (c: any) => c[0]?.data?.action_type === 'DAILY_GRANT_XIN',
+      );
+      expect(xinLogs).toHaveLength(0);
+    });
+
+    it('STUDENT_50K: grants full +5 when balance is 30 and caps fractional 47.5 -> +2.5 to 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-30',
+        user_id: 'u-50k-30',
+        exam_points: 0,
+        points: 30,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-30',
+        ...data,
+      }));
+      const p1 = await service.getOrInitStudentProfile('u-50k-30');
+      expect(p1.points).toBe(35);
+
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-frac',
+        user_id: 'u-50k-frac',
+        exam_points: 0,
+        points: 47.5,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-frac',
+        ...data,
+      }));
+      const p2 = await service.getOrInitStudentProfile('u-50k-frac');
+      expect(p2.points).toBe(50);
+    });
+
+    it('STUDENT_100K: caps daily +10 grant to +6 when balance is 94 and preserves 105 when above cap 100', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-100k-94',
+        user_id: 'u-100k-94',
+        exam_points: 4,
+        points: 94,
+        active_package: 'STUDENT_100K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-100k-94',
+        ...data,
+      }));
+      const p1 = await service.getOrInitStudentProfile('u-100k-94');
+      expect(p1.exam_points).toBe(29);
+      expect(p1.points).toBe(100);
+      expect(prisma.examPointLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action_type: 'DAILY_GRANT_XIN',
+          points_before: 94,
+          points_delta: 6,
+          points_after: 100,
+        }),
+      });
+
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-100k-105',
+        user_id: 'u-100k-105',
+        exam_points: 4,
+        points: 105,
+        active_package: 'STUDENT_100K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-100k-105',
+        ...data,
+      }));
+      const p2 = await service.getOrInitStudentProfile('u-100k-105');
+      expect(p2.points).toBe(105);
+    });
+
+    it('allows exam score rewards to exceed package daily cap (50 -> 52 on 10-point BASIC exam)', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 15,
+        points: 50,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settled = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'BASIC',
+        score: 10,
+        examTitle: 'Đề luyện Toán 12',
+      } as any);
+
+      expect(settled.diamonds).toBe(52);
     });
   });
 });
