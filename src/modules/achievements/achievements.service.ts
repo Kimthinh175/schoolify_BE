@@ -1824,9 +1824,11 @@ export class AchievementsService {
         { progress: number; unlocked_at: Date }
       >();
       let metrics: ComputedMetrics | null = null;
+      let newlyUnlocked: UnlockedAchievementEvent[] = [];
 
       if (userId) {
-        await this.evaluateForUser(userId);
+        const evalRes = await this.evaluateForUser(userId);
+        newlyUnlocked = evalRes?.newlyUnlocked || [];
         const [userAchs, userMetrics] = await Promise.all([
           this.prisma.userAchievement.findMany({ where: { user_id: userId } }),
           this.getUserMetrics(userId),
@@ -1958,14 +1960,20 @@ export class AchievementsService {
           return (a.order || 99) - (b.order || 99);
         });
 
-      const unlockedTiers = items.filter((i) => i.unlocked && i.badgeTitle);
+      const unlockedWithTitle = items.filter((i) => i.unlocked && i.badgeTitle);
+      const unlockedTierItems = unlockedWithTitle.filter(
+        (i) => (TIER_PRIORITY[i.code] || 0) > 0,
+      );
       const highestTitle =
-        unlockedTiers.length > 0
-          ? unlockedTiers[unlockedTiers.length - 1].badgeTitle
-          : null;
+        unlockedTierItems.length > 0
+          ? unlockedTierItems[unlockedTierItems.length - 1].badgeTitle
+          : unlockedWithTitle.length > 0
+            ? unlockedWithTitle[unlockedWithTitle.length - 1].badgeTitle
+            : null;
 
       return {
         items,
+        newlyUnlocked,
         summary: {
           total: items.length,
           unlockedCount: items.filter((i) => i.unlocked).length,
@@ -1982,8 +1990,10 @@ export class AchievementsService {
       this.logger.warn(
         `[listAchievements] DB offline fallback: ${getErrorMessage(err)}`,
       );
+      let newlyUnlocked: UnlockedAchievementEvent[] = [];
       if (userId) {
-        await this.evaluateOfflineForUser(userId);
+        const evalRes = await this.evaluateOfflineForUser(userId);
+        newlyUnlocked = evalRes?.newlyUnlocked || [];
       }
 
       const userMetrics = userId
@@ -2128,14 +2138,20 @@ export class AchievementsService {
           return (a.order || 99) - (b.order || 99);
         });
 
-      const unlockedTiers = items.filter((i) => i.unlocked && i.badgeTitle);
+      const unlockedWithTitle = items.filter((i) => i.unlocked && i.badgeTitle);
+      const unlockedTierItems = unlockedWithTitle.filter(
+        (i) => (TIER_PRIORITY[i.code] || 0) > 0,
+      );
       const highestTitle =
-        unlockedTiers.length > 0
-          ? unlockedTiers[unlockedTiers.length - 1].badgeTitle
-          : null;
+        unlockedTierItems.length > 0
+          ? unlockedTierItems[unlockedTierItems.length - 1].badgeTitle
+          : unlockedWithTitle.length > 0
+            ? unlockedWithTitle[unlockedWithTitle.length - 1].badgeTitle
+            : null;
 
       return {
         items,
+        newlyUnlocked,
         summary: {
           total: items.length,
           unlockedCount: items.filter((i) => i.unlocked).length,
@@ -2245,6 +2261,9 @@ export class AchievementsService {
       this.logger.warn(
         `[createAchievement] DB offline fallback: ${getErrorMessage(err)}`,
       );
+      if (this.mockAchievements.has(code)) {
+        throw new BadRequestException(`Mã thành tựu "${code}" đã tồn tại`);
+      }
       const created: AchievementRecord = {
         id: `ach-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         code,
@@ -2288,33 +2307,50 @@ export class AchievementsService {
   }
 
   async deleteAchievement(id: string) {
+    const deleteOfflineRecord = (): boolean => {
+      for (const [key, item] of this.mockAchievements.entries()) {
+        if (item.id === id || item.code === id) {
+          this.mockAchievements.delete(key);
+          this.customBadgeTitles.delete(item.code);
+          this.mockUserAchievements = this.mockUserAchievements.filter(
+            (ua) =>
+              ua.achievement_id !== item.id &&
+              ua.achievement?.code !== item.code,
+          );
+          this.persistOfflineStoreToDisk();
+          return true;
+        }
+      }
+      return false;
+    };
+
     try {
       const existing = await this.prisma.achievement.findUnique({
         where: { id },
       });
       if (!existing) throw new NotFoundException('Không tìm thấy thành tựu');
       await this.prisma.achievement.delete({ where: { id } });
+      this.customBadgeTitles.delete(existing.code);
+      this.mockAchievements.delete(existing.code);
+      this.mockUserAchievements = this.mockUserAchievements.filter(
+        (ua) =>
+          ua.achievement_id !== existing.id &&
+          ua.achievement?.code !== existing.code,
+      );
+      this.persistOfflineStoreToDisk();
       return { deletedId: id };
     } catch (err: unknown) {
       if (err instanceof NotFoundException) {
-        for (const [key, item] of this.mockAchievements.entries()) {
-          if (item.id === id || item.code === id) {
-            this.mockAchievements.delete(key);
-            this.persistOfflineStoreToDisk();
-            return { deletedId: id };
-          }
+        if (deleteOfflineRecord()) {
+          return { deletedId: id };
         }
         throw err;
       }
       this.logger.warn(
         `[deleteAchievement] DB offline fallback: ${getErrorMessage(err)}`,
       );
-      for (const [key, item] of this.mockAchievements.entries()) {
-        if (item.id === id || item.code === id) {
-          this.mockAchievements.delete(key);
-          this.persistOfflineStoreToDisk();
-          return { deletedId: id };
-        }
+      if (deleteOfflineRecord()) {
+        return { deletedId: id };
       }
       throw new NotFoundException('Không tìm thấy thành tựu');
     }
@@ -2600,8 +2636,21 @@ export class AchievementsService {
         `[getAdminStats] DB offline fallback: ${getErrorMessage(err)}`,
       );
       const fallbackList = Array.from(this.mockAchievements.values());
+      const activeAchIds = new Set(fallbackList.map((a) => a.id));
+      const validUserAchievements = this.mockUserAchievements.filter((ua) => {
+        if (ua.achievement_id && activeAchIds.has(ua.achievement_id)) {
+          return true;
+        }
+        if (
+          ua.achievement?.code &&
+          this.mockAchievements.has(ua.achievement.code)
+        ) {
+          return true;
+        }
+        return false;
+      });
       const unlockCountByAch = new Map<string, number>();
-      for (const ua of this.mockUserAchievements) {
+      for (const ua of validUserAchievements) {
         const key = ua.achievement_id || ua.achievement?.code;
         if (key) {
           unlockCountByAch.set(key, (unlockCountByAch.get(key) || 0) + 1);
@@ -2661,8 +2710,8 @@ export class AchievementsService {
         totalAchievements: formattedAchievements.length,
         activeAchievements: formattedAchievements.filter((a) => a.isActive)
           .length,
-        totalUnlocks: this.mockUserAchievements.length,
-        recentUnlocks: this.mockUserAchievements.map((u) => ({
+        totalUnlocks: validUserAchievements.length,
+        recentUnlocks: validUserAchievements.map((u) => ({
           id: u.id,
           userId: u.user_id,
           userName: u.user?.fullname || 'Học sinh',
@@ -2726,7 +2775,8 @@ export class AchievementsService {
         });
 
         if (user.student_profile) {
-          if (rewardLightning > 0 || rewardGem > 0 || tierConfig?.badge_title) {
+          const resolvedBadgeTitle = this.resolveBadgeTitle(ach.code);
+          if (rewardLightning > 0 || rewardGem > 0 || resolvedBadgeTitle) {
             await tx.studentProfile.update({
               where: { id: user.student_profile.id },
               data: {
@@ -2734,8 +2784,8 @@ export class AchievementsService {
                   ? { exam_points: { increment: rewardLightning } }
                   : {}),
                 ...(rewardGem > 0 ? { points: { increment: rewardGem } } : {}),
-                ...(tierConfig?.badge_title
-                  ? { equipped_frame: tierConfig.badge_title }
+                ...(resolvedBadgeTitle
+                  ? { equipped_frame: resolvedBadgeTitle }
                   : {}),
               },
             });
@@ -2825,7 +2875,6 @@ export class AchievementsService {
         progress: 100,
         unlocked_at: now,
       });
-      this.persistOfflineStoreToDisk();
 
       let ledger = this.offlineRewardLedger.get(userId);
       if (!ledger) {
@@ -2851,6 +2900,14 @@ export class AchievementsService {
       if (rewardGem > 0) {
         ledger.diamonds += rewardGem;
       }
+      const resolvedBadgeTitle =
+        this.resolveBadgeTitle(targetAch.code, targetAch.badge_title) || null;
+      if (resolvedBadgeTitle) {
+        if (tierConfig?.badge_title || !ledger.highestTitle) {
+          ledger.highestTitle = resolvedBadgeTitle;
+        }
+      }
+      this.persistOfflineStoreToDisk();
 
       const rewardLabel = formatRewardLabel(rewardLightning, rewardGem);
       await this.notificationsService
@@ -2906,6 +2963,7 @@ export class AchievementsService {
               title: true,
               icon: true,
               category: true,
+              is_active: true,
             },
           },
         },
@@ -2916,7 +2974,7 @@ export class AchievementsService {
         UserAchievementBadge & { hasExplicitTitle?: boolean }
       >();
       for (const row of rows) {
-        if (!row.achievement) continue;
+        if (!row.achievement || row.achievement.is_active === false) continue;
         const tierDef = FIVE_TIERS_CONFIG[row.achievement.code];
         const storedAch = this.mockAchievements.get(row.achievement.code);
         const explicitTitle =
@@ -2956,17 +3014,18 @@ export class AchievementsService {
       for (const ua of this.mockUserAchievements) {
         if (!uniqueIds.includes(ua.user_id) || !ua.achievement) continue;
         const storedAch = this.mockAchievements.get(ua.achievement.code);
+        if (!storedAch || !storedAch.is_active) continue;
         const tierDef = FIVE_TIERS_CONFIG[ua.achievement.code];
         const explicitTitle =
-          storedAch?.badge_title || tierDef?.badge_title || null;
+          storedAch.badge_title || tierDef?.badge_title || null;
         const candidate: UserAchievementBadge & {
           hasExplicitTitle?: boolean;
         } = {
           code: ua.achievement.code,
-          title: storedAch?.title || ua.achievement.title,
-          icon: storedAch?.icon || ua.achievement.icon || '🏆',
-          badgeTitle: explicitTitle || ua.achievement.title,
-          category: storedAch?.category || ua.achievement.category,
+          title: storedAch.title || ua.achievement.title,
+          icon: storedAch.icon || ua.achievement.icon || '🏆',
+          badgeTitle: explicitTitle || storedAch.title || ua.achievement.title,
+          category: storedAch.category || ua.achievement.category,
           hasExplicitTitle: Boolean(explicitTitle),
         };
         ranked.set(

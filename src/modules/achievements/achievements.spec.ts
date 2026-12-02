@@ -538,4 +538,83 @@ describe('AchievementsModule (Unit Tests)', () => {
     expect(bonus.lightning).toBeGreaterThanOrEqual(3);
     expect(bonus.diamonds).toBeGreaterThanOrEqual(5);
   });
+
+  it('prevents duplicate offline code, cascades deletes, hides inactive badges, and returns newlyUnlocked on listAchievements', async () => {
+    prisma.achievement.create.mockRejectedValue(new Error('DB offline'));
+    prisma.achievement.findUnique.mockRejectedValue(new Error('DB offline'));
+    prisma.achievement.findMany.mockRejectedValue(new Error('DB offline'));
+    prisma.user.findUnique.mockRejectedValue(new Error('DB offline'));
+    prisma.userAchievement.findMany.mockRejectedValue(new Error('DB offline'));
+
+    const created = await service.createAchievement({
+      code: 'UNIQUE_BADGE_1',
+      title: 'Chiến Binh Diễn Đàn',
+      description: 'Đăng 1 bài viết diễn đàn',
+      category: 'FORUM',
+      ruleType: 'FORUM_POST_COUNT',
+      threshold: 1,
+      rewardLightning: 3,
+      rewardGem: 2,
+      badgeTitle: 'Hiệp Sĩ Bài Viết',
+    });
+
+    // Duplicate code in offline mode must throw instead of silently overwriting
+    await expect(
+      service.createAchievement({
+        code: 'UNIQUE_BADGE_1',
+        title: 'Bản Trùng',
+        description: 'Trùng mã',
+        category: 'FORUM',
+        ruleType: 'FORUM_POST_COUNT',
+        threshold: 1,
+        rewardLightning: 5,
+      }),
+    ).rejects.toThrow('đã tồn tại');
+
+    // Award manually in offline mode and verify ledger + highestTitle + badge
+    await service.awardAchievement('u-audit-1', created.id);
+    const bonusAfterAward = service.getOfflineRewardBonus('u-audit-1');
+    expect(bonusAfterAward.lightning).toBe(3);
+    expect(bonusAfterAward.diamonds).toBe(2);
+    expect(bonusAfterAward.highestTitle).toBe('Hiệp Sĩ Bài Viết');
+
+    const badgesActive = await service.getHighestBadgeForUsers(['u-audit-1']);
+    expect(badgesActive.get('u-audit-1')?.badgeTitle).toBe('Hiệp Sĩ Bài Viết');
+
+    // Deactivating the achievement must hide its badge on Forum
+    await service.toggleAchievement(created.id);
+    const badgesInactive = await service.getHighestBadgeForUsers(['u-audit-1']);
+    expect(badgesInactive.get('u-audit-1')).toBeUndefined();
+
+    // Reactivate, then delete: must cascade-remove unlocks and admin stats
+    await service.toggleAchievement(created.id);
+    await service.deleteAchievement(created.id);
+
+    const badgesAfterDelete = await service.getHighestBadgeForUsers(['u-audit-1']);
+    expect(badgesAfterDelete.get('u-audit-1')).toBeUndefined();
+
+    const adminStats = await service.getAdminStats();
+    expect(
+      adminStats.recentUnlocks.find((u) => u.achievementCode === 'UNIQUE_BADGE_1'),
+    ).toBeUndefined();
+
+    // listAchievements returns newlyUnlocked when a user qualifies upon visiting the page
+    await service.evaluateForUser('u-audit-2', { event: 'LOGIN' });
+    await service.createAchievement({
+      code: 'AUTO_ON_VISIT',
+      title: 'Khách Quen',
+      description: 'Đăng nhập lần đầu',
+      category: 'SPECIAL',
+      ruleType: 'LOGIN_COUNT',
+      threshold: 1,
+      rewardLightning: 1,
+    });
+    const listRes = await service.listAchievements('u-audit-2');
+    expect(
+      listRes.newlyUnlocked?.find((a) => a.code === 'AUTO_ON_VISIT'),
+    ).toMatchObject({
+      code: 'AUTO_ON_VISIT',
+      rewardLightning: 1,
+    });
+  });
 });
