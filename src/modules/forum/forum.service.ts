@@ -969,6 +969,11 @@ export class ForumService {
     currentUser?: any,
   ) {
     const requesterId = currentUser?.id || dto.authorId;
+    if (!requesterId) {
+      throw new UnauthorizedException(
+        'Vui lòng đăng nhập để chỉnh sửa bình luận.',
+      );
+    }
 
     try {
       const comment = await this.prisma.forumComment.findUnique({
@@ -1044,6 +1049,12 @@ export class ForumService {
     queryUserId?: string,
   ) {
     const requesterId = currentUser?.id || queryUserId;
+    if (!requesterId) {
+      throw new UnauthorizedException('Vui lòng đăng nhập để xóa bình luận.');
+    }
+    const isAdmin =
+      currentUser?.role === SystemRole.SUPER_ADMIN ||
+      currentUser?.role === 'ADMIN';
 
     try {
       const comment = await this.prisma.forumComment.findUnique({
@@ -1057,12 +1068,9 @@ export class ForumService {
         );
       }
 
-      const isOwner = requesterId && comment.author_id === requesterId;
-      const isAdmin =
-        currentUser?.role === SystemRole.SUPER_ADMIN ||
-        currentUser?.role === 'ADMIN';
+      const isOwner = comment.author_id === requesterId;
 
-      if (requesterId && !isOwner && !isAdmin) {
+      if (!isOwner && !isAdmin) {
         throw new ForbiddenException('Bạn không có quyền xóa bình luận này.');
       }
 
@@ -1104,7 +1112,7 @@ export class ForumService {
       ) {
         throw error;
       }
-      return this.mockDeleteComment(commentId, requesterId);
+      return this.mockDeleteComment(commentId, requesterId, isAdmin);
     }
   }
 
@@ -1114,7 +1122,10 @@ export class ForumService {
    * - Cập nhật nguyên tử (Atomic update: increment/decrement trong $transaction) chống race condition.
    */
   async toggleReaction(dto: ToggleReactionDto, currentUser?: any) {
-    const userId = currentUser?.id || dto.userId || 'seed-student-01';
+    const userId = currentUser?.id || dto.userId || '';
+    if (!userId) {
+      throw new UnauthorizedException('Vui lòng đăng nhập để thả Hữu ích.');
+    }
     const reactionType =
       (dto.reactionType as ForumReactionType) || ForumReactionType.LIKE;
 
@@ -1553,10 +1564,21 @@ export class ForumService {
     };
   }
 
-  private mockDeleteComment(commentId: string, requesterId?: string) {
-    void requesterId;
+  private mockDeleteComment(
+    commentId: string,
+    requesterId?: string,
+    isAdmin = false,
+  ) {
     const existing = this.mockCommentsStore.get(commentId);
     if (existing) {
+      if (
+        !isAdmin &&
+        existing.author_id &&
+        requesterId &&
+        existing.author_id !== requesterId
+      ) {
+        throw new ForbiddenException('Bạn không có quyền xóa bình luận này.');
+      }
       existing.status = ForumCommentStatus.DELETED;
       this.mockCommentsStore.set(commentId, existing);
     }

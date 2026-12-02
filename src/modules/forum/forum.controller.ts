@@ -8,9 +8,12 @@ import {
   Post,
   Query,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
   ApiBody,
+  ApiCookieAuth,
   ApiOperation,
   ApiParam,
   ApiQuery,
@@ -24,6 +27,7 @@ import { UpdateForumCommentDto } from './dto/update-comment.dto';
 import { ToggleReactionDto } from './dto/toggle-reaction.dto';
 import { CreateForumReportDto } from './dto/create-forum-report.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @ApiTags('Forum & Community (Diễn đàn học thuật)')
 @Controller(['api/v1/forum', 'forum'])
@@ -109,6 +113,9 @@ export class ForumController {
   }
 
   @Patch('comments/:commentId')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
   @ApiOperation({
     summary:
       'Chỉnh sửa lời giải / bình luận an toàn (chặn nếu bài viết bị Admin khóa is_locked & kiểm tra quyền)',
@@ -147,6 +154,9 @@ export class ForumController {
   }
 
   @Delete('comments/:commentId')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
   @ApiOperation({
     summary:
       'Xóa lời giải / bình luận an toàn (Soft delete, tự động giảm comments_count trên bài viết)',
@@ -194,6 +204,9 @@ export class ForumController {
   }
 
   @Post('reactions/toggle')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
   @ApiOperation({
     summary:
       'Thả / gỡ Hữu ích (ThumbsUp) cho Bài hỏi & Lời giải không bị race condition',
@@ -218,6 +231,9 @@ export class ForumController {
   }
 
   @Post('reports')
+  @UseGuards(JwtAuthGuard)
+  @ApiCookieAuth('access_token')
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Báo cáo vi phạm quy tắc cộng đồng (bài viết hoặc bình luận)',
     description:
