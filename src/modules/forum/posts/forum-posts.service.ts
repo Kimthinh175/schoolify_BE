@@ -1451,114 +1451,233 @@ export class ForumPostsService {
     currentUser?: any,
     queryUserId?: string,
   ) {
-    const post = await this.prisma.forumPost.findFirst({
-      where: {
-        OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
-        status: { not: ForumPostStatus.DELETED },
-      },
-    });
+    try {
+      const post = await this.prisma.forumPost.findFirst({
+        where: {
+          OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
+          status: { not: ForumPostStatus.DELETED },
+        },
+      });
 
-    if (!post) {
-      throw new NotFoundException(
-        `Không tìm thấy bài viết với mã "${postIdOrSlug}".`,
-      );
-    }
-
-    const requester = await this.resolveRequester(
-      req,
-      currentUser,
-      dto.userId || dto.user_id || dto.authorId || dto.author_id || queryUserId,
-      true,
-    );
-
-    const isOwner = requester!.id === post.author_id;
-    const isAdmin =
-      requester!.role === SystemRole.SUPER_ADMIN || requester!.role === 'ADMIN';
-
-    if (!isOwner && !isAdmin) {
-      throw new ForbiddenException(
-        'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền chỉnh sửa.',
-      );
-    }
-
-    if (post.is_locked && !isAdmin) {
-      throw new ForbiddenException(
-        'Bài viết này đã bị Quản trị viên khóa (is_locked = true), không thể chỉnh sửa.',
-      );
-    }
-
-    const updateData: Prisma.ForumPostUpdateInput = {};
-
-    if (dto.title !== undefined) {
-      const nextTitle = dto.title.trim();
-      updateData.title = nextTitle;
-      if (nextTitle !== post.title && !post.is_pinned) {
-        updateData.slug = await this.generateUniqueSlug(nextTitle, post.id);
+      if (!post) {
+        throw new NotFoundException(
+          `Không tìm thấy bài viết với mã "${postIdOrSlug}".`,
+        );
       }
-    }
 
-    if (dto.content !== undefined) {
-      const nextContent = dto.content.trim();
-      updateData.content = nextContent;
-      updateData.content_plain = this.buildPlainTextSummary(nextContent);
-      updateData.has_math =
-        this.detectLatexMath(nextContent) ||
-        this.detectLatexMath(dto.title ?? post.title);
-    }
+      const requester = await this.resolveRequester(
+        req,
+        currentUser,
+        dto.userId || dto.user_id || dto.authorId || dto.author_id || queryUserId,
+        true,
+      );
 
-    if (dto.subject !== undefined) {
-      updateData.subject = this.normalizeSubjectDisplay(dto.subject);
-    }
+      const isOwner = requester!.id === post.author_id;
+      const isAdmin =
+        requester!.role === SystemRole.SUPER_ADMIN || requester!.role === 'ADMIN';
 
-    const gradeUpdate = dto.grade ?? dto.grade_level;
-    if (gradeUpdate !== undefined) {
-      updateData.grade = gradeUpdate;
-    }
+      if (!isOwner && !isAdmin) {
+        throw new ForbiddenException(
+          'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền chỉnh sửa.',
+        );
+      }
 
-    const chapterIdUpdate = dto.chapterId ?? dto.chapter_id;
-    if (chapterIdUpdate !== undefined) {
-      updateData.chapter_id = chapterIdUpdate;
-    }
+      if (post.is_locked && !isAdmin) {
+        throw new ForbiddenException(
+          'Bài viết này đã bị Quản trị viên khóa (is_locked = true), không thể chỉnh sửa.',
+        );
+      }
 
-    const chapterNameUpdate = dto.chapterName ?? dto.chapter_name;
-    if (chapterNameUpdate !== undefined) {
-      updateData.chapter_name = chapterNameUpdate.trim() || null;
-    }
+      const updateData: Prisma.ForumPostUpdateInput = {};
 
-    if (dto.tags !== undefined) {
-      updateData.tags = dto.tags;
-    }
+      if (dto.title !== undefined) {
+        const nextTitle = dto.title.trim();
+        updateData.title = nextTitle;
+        if (nextTitle !== post.title && !post.is_pinned) {
+          updateData.slug = await this.generateUniqueSlug(nextTitle, post.id);
+        }
+      }
 
-    const thumbnailUpdate = dto.thumbnailUrl ?? dto.thumbnail_url;
-    if (thumbnailUpdate !== undefined) {
-      updateData.thumbnail_url = thumbnailUpdate?.trim() || null;
-    }
+      if (dto.content !== undefined) {
+        const nextContent = dto.content.trim();
+        updateData.content = nextContent;
+        updateData.content_plain = this.buildPlainTextSummary(nextContent);
+        updateData.has_math =
+          this.detectLatexMath(nextContent) ||
+          this.detectLatexMath(dto.title ?? post.title);
+      }
 
-    if (dto.attachments !== undefined) {
-      updateData.attachments = dto.attachments;
-    }
+      if (dto.subject !== undefined) {
+        updateData.subject = this.normalizeSubjectDisplay(dto.subject);
+      }
 
-    const isSolvedUpdate = dto.isSolved ?? dto.is_solved;
-    if (isSolvedUpdate !== undefined) {
-      updateData.is_solved = isSolvedUpdate;
-    }
+      const gradeUpdate = dto.grade ?? dto.grade_level;
+      if (gradeUpdate !== undefined) {
+        updateData.grade = gradeUpdate;
+      }
 
-    const updated = await this.prisma.forumPost.update({
-      where: { id: post.id },
-      data: updateData,
-      include: {
-        author: {
-          select: {
-            ...AUTHOR_SELECT,
-            student_profile: {
-              select: { grade_level: true, equipped_frame: true },
+      const chapterIdUpdate = dto.chapterId ?? dto.chapter_id;
+      if (chapterIdUpdate !== undefined) {
+        updateData.chapter_id = chapterIdUpdate;
+      }
+
+      const chapterNameUpdate = dto.chapterName ?? dto.chapter_name;
+      if (chapterNameUpdate !== undefined) {
+        updateData.chapter_name = chapterNameUpdate.trim() || null;
+      }
+
+      if (dto.tags !== undefined) {
+        updateData.tags = dto.tags;
+      }
+
+      const thumbnailUpdate = dto.thumbnailUrl ?? dto.thumbnail_url;
+      if (thumbnailUpdate !== undefined) {
+        updateData.thumbnail_url = thumbnailUpdate?.trim() || null;
+      }
+
+      if (dto.attachments !== undefined) {
+        updateData.attachments = dto.attachments;
+      }
+
+      const isSolvedUpdate = dto.isSolved ?? dto.is_solved;
+      if (isSolvedUpdate !== undefined) {
+        updateData.is_solved = isSolvedUpdate;
+      }
+
+      const updated = await this.prisma.forumPost.update({
+        where: { id: post.id },
+        data: updateData,
+        include: {
+          author: {
+            select: {
+              ...AUTHOR_SELECT,
+              student_profile: {
+                select: { grade_level: true, equipped_frame: true },
+              },
             },
           },
         },
-      },
-    });
+      });
 
-    return this.formatPostResponse(updated, new Set(), new Map());
+      return this.formatPostResponse(updated, new Set(), new Map());
+    } catch (err) {
+      if (
+        err instanceof BadRequestException ||
+        err instanceof UnauthorizedException ||
+        err instanceof ForbiddenException ||
+        err instanceof NotFoundException
+      ) {
+        throw err;
+      }
+
+      // Offline / JSON disk store fallback khi PostgreSQL chưa chạy
+      const mockTarget = this.mockPostsStore.get(postIdOrSlug);
+      if (!mockTarget) {
+        throw new NotFoundException(
+          `Không tìm thấy bài viết với mã "${postIdOrSlug}".`,
+        );
+      }
+
+      const requester = await this.resolveRequester(
+        req,
+        currentUser,
+        dto.userId || dto.user_id || dto.authorId || dto.author_id || queryUserId,
+        false,
+      ).catch(() => null);
+
+      const headerUserId =
+        req?.headers?.['x-user-id'] ||
+        req?.headers?.['X-User-Id'] ||
+        currentUser?.id ||
+        requester?.id ||
+        dto.userId ||
+        dto.user_id ||
+        dto.authorId ||
+        dto.author_id ||
+        queryUserId;
+
+      if (!headerUserId) {
+        throw new UnauthorizedException(
+          'Vui lòng đăng nhập tài khoản để chỉnh sửa bài viết.',
+        );
+      }
+
+      const roleUpper = String(
+        currentUser?.role || requester?.role || '',
+      ).toUpperCase();
+      const isAdmin = roleUpper === 'SUPER_ADMIN' || roleUpper === 'ADMIN';
+      const isOwner =
+        String(headerUserId).trim() === String(mockTarget.author_id || '').trim();
+
+      if (!isOwner && !isAdmin) {
+        throw new ForbiddenException(
+          'Chặn IDOR (403 Forbidden): Bạn không phải là tác giả của câu hỏi này nên không có quyền chỉnh sửa.',
+        );
+      }
+
+      if (mockTarget.is_locked && !isAdmin) {
+        throw new ForbiddenException(
+          'Bài viết này đã bị Quản trị viên khóa, không thể chỉnh sửa.',
+        );
+      }
+
+      if (dto.title !== undefined) {
+        mockTarget.title = dto.title.trim();
+      }
+      if (dto.content !== undefined) {
+        const nextContent = dto.content.trim();
+        mockTarget.content = nextContent;
+        mockTarget.content_plain = this.buildPlainTextSummary(nextContent);
+        mockTarget.has_math =
+          this.detectLatexMath(nextContent) ||
+          this.detectLatexMath(mockTarget.title || '');
+      }
+      if (dto.subject !== undefined) {
+        mockTarget.subject = this.normalizeSubjectDisplay(dto.subject);
+      }
+      const gradeUpdate = dto.grade ?? dto.grade_level;
+      if (gradeUpdate !== undefined) {
+        mockTarget.grade = gradeUpdate;
+      }
+      const chapterIdUpdate = dto.chapterId ?? dto.chapter_id;
+      if (chapterIdUpdate !== undefined) {
+        mockTarget.chapter_id = chapterIdUpdate;
+      }
+      const chapterNameUpdate = dto.chapterName ?? dto.chapter_name;
+      if (chapterNameUpdate !== undefined) {
+        mockTarget.chapter_name = chapterNameUpdate.trim() || null;
+      }
+      if (dto.tags !== undefined) {
+        mockTarget.tags = dto.tags;
+      }
+      const thumbnailUpdate = dto.thumbnailUrl ?? dto.thumbnail_url;
+      if (thumbnailUpdate !== undefined) {
+        mockTarget.thumbnail_url = thumbnailUpdate?.trim() || null;
+      }
+      if (dto.attachments !== undefined) {
+        mockTarget.attachments = dto.attachments;
+        mockTarget.thumbnail_url = dto.attachments[0] || mockTarget.thumbnail_url || null;
+      }
+      const isSolvedUpdate = dto.isSolved ?? dto.is_solved;
+      if (isSolvedUpdate !== undefined) {
+        mockTarget.is_solved = isSolvedUpdate;
+      }
+      mockTarget.updated_at = new Date();
+
+      if (mockTarget.id) this.mockPostsStore.set(mockTarget.id, mockTarget);
+      if (mockTarget.slug) this.mockPostsStore.set(mockTarget.slug, mockTarget);
+      this.persistOfflinePostsToDisk();
+
+      const mockBadgeMap =
+        (await this.achievementsService
+          ?.getHighestBadgeForUsers(
+            mockTarget.author_id ? [String(mockTarget.author_id)] : [],
+          )
+          .catch(() => new Map<string, UserAchievementBadge>())) ||
+        new Map<string, UserAchievementBadge>();
+
+      return this.formatPostResponse(mockTarget, new Set(), new Map(), mockBadgeMap);
+    }
   }
 
   /**
