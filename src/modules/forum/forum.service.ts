@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   ForumCommentStatus,
@@ -718,6 +719,12 @@ export class ForumService {
       dto.user_id ||
       '';
 
+    if (!authorId) {
+      throw new UnauthorizedException(
+        'Vui lòng đăng nhập tài khoản để gửi lời giải hoặc bình luận trên Diễn đàn.',
+      );
+    }
+
     try {
       // Giải quyết user thực tế trong PostgreSQL để không bị lỗi Foreign Key khi tạo ForumComment
       let resolvedAuthor = authorId
@@ -937,6 +944,7 @@ export class ForumService {
       };
     } catch (error) {
       if (
+        error instanceof UnauthorizedException ||
         error instanceof NotFoundException ||
         error instanceof ForbiddenException ||
         error instanceof BadRequestException
