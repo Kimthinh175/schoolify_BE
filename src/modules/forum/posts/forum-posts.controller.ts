@@ -488,6 +488,48 @@ export class ForumPostsController {
       message: data.message,
       bookmarked: data.bookmarked,
       is_bookmarked: data.is_bookmarked,
+      note: data.note,
+      bookmarks_count: data.bookmarks_count,
+      data,
+    };
+  }
+
+  @Patch('posts/:id/bookmark')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Lưu hoặc cập nhật ghi chú cá nhân (note) cho bài viết đã lưu (PATCH /api/v1/forum/posts/:id/bookmark)',
+    description:
+      'Chỉ lưu và cập nhật ghi chú cá nhân cho đúng tài khoản đang đăng nhập (`user_id`). Nếu bài viết chưa lưu thì tự động lưu kèm ghi chú.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'ID hoặc Slug của bài viết',
+  })
+  @ApiBody({ type: ToggleForumBookmarkDto, required: false })
+  @ApiResponse({
+    status: 200,
+    description: 'Cập nhật ghi chú cá nhân cho bài viết đã lưu thành công',
+  })
+  async updatePostBookmarkNote(
+    @Param('id') id: string,
+    @Body() dto: ToggleForumBookmarkDto = {},
+    @Req() req: any,
+    @CurrentUser() user: any,
+  ) {
+    const data = await this.forumPostsService.updateBookmarkNote(
+      id,
+      dto,
+      req,
+      user,
+    );
+    return {
+      success: true,
+      message: data.message,
+      bookmarked: data.bookmarked,
+      is_bookmarked: data.is_bookmarked,
+      note: data.note,
       bookmarks_count: data.bookmarks_count,
       data,
     };

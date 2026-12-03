@@ -134,7 +134,92 @@ export class ForumPostsService {
     'data',
     'forum-store.json',
   );
+  private readonly offlineBookmarksPath = path.resolve(
+    process.cwd(),
+    'data',
+    'forum-bookmarks.json',
+  );
   private readonly mockPostsStore = new Map<string, any>();
+  // Lưu bookmark & ghi chú cá nhân tách biệt tuyệt đối theo từng userId -> (postKey -> record)
+  private readonly offlineBookmarksStore = new Map<
+    string,
+    Map<
+      string,
+      {
+        bookmark_id: string;
+        post_id: string;
+        slug?: string;
+        note: string | null;
+        created_at: string;
+      }
+    >
+  >();
+
+  private loadOfflineBookmarksFromDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      if (!fs.existsSync(this.offlineBookmarksPath)) return;
+      const raw = fs.readFileSync(this.offlineBookmarksPath, 'utf-8');
+      const parsed = JSON.parse(raw) as {
+        byUser?: Record<
+          string,
+          Array<{
+            bookmark_id: string;
+            post_id: string;
+            slug?: string;
+            note: string | null;
+            created_at: string;
+          }>
+        >;
+      };
+      if (parsed?.byUser && typeof parsed.byUser === 'object') {
+        for (const [uid, list] of Object.entries(parsed.byUser)) {
+          if (!uid || !Array.isArray(list)) continue;
+          const userMap = new Map<
+            string,
+            {
+              bookmark_id: string;
+              post_id: string;
+              slug?: string;
+              note: string | null;
+              created_at: string;
+            }
+          >();
+          for (const item of list) {
+            if (item?.post_id) {
+              userMap.set(String(item.post_id), item);
+            }
+          }
+          this.offlineBookmarksStore.set(uid, userMap);
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `[ForumPostsService] Failed to load offline bookmarks store: ${String(err)}`,
+      );
+    }
+  }
+
+  private persistOfflineBookmarksToDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      const dir = path.dirname(this.offlineBookmarksPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const byUser: Record<string, any[]> = {};
+      for (const [uid, userMap] of this.offlineBookmarksStore.entries()) {
+        byUser[uid] = Array.from(userMap.values());
+      }
+      fs.writeFileSync(
+        this.offlineBookmarksPath,
+        JSON.stringify({ byUser }, null, 2),
+        'utf-8',
+      );
+    } catch (err) {
+      this.logger.warn(
+        `[ForumPostsService] Failed to persist offline bookmarks store: ${String(err)}`,
+      );
+    }
+  }
 
   private loadOfflinePostsFromDisk() {
     if (process.env.JEST_WORKER_ID !== undefined) return;
@@ -236,6 +321,7 @@ export class ForumPostsService {
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {
     this.loadOfflinePostsFromDisk();
+    this.loadOfflineBookmarksFromDisk();
   }
 
   // =========================================================================
@@ -1859,8 +1945,30 @@ export class ForumPostsService {
   // 4. TASK #15: API BOOKMARK CÂU HỎI & API THỐNG KÊ CỘNG ĐỒNG (SIDEBAR PHẢI)
   // =========================================================================
 
+  private async resolveStrictBookmarkUserId(
+    req?: any,
+    currentUser?: any,
+    fallbackUserId?: string,
+  ): Promise<string | null> {
+    const resolved = await this.resolveRequester(
+      req,
+      currentUser,
+      fallbackUserId,
+      false,
+    ).catch(() => null);
+    const uid =
+      resolved?.id ||
+      currentUser?.id ||
+      req?.headers?.['x-user-id'] ||
+      req?.headers?.['X-User-Id'] ||
+      fallbackUserId ||
+      null;
+    return uid ? String(uid).trim() : null;
+  }
+
   /**
    * Lưu / Bỏ lưu câu hỏi quan tâm (POST /api/v1/forum/posts/:id/bookmark)
+   * - Tách biệt nghiêm ngặt theo từng tài khoản (`user_id = requester.id`), không dùng chung giữa các tài khoản.
    * - Sử dụng Transaction nguyên tử (`$transaction`) để toggle bản ghi `ForumBookmark`
    *   và đồng bộ chính xác bộ đếm `bookmarks_count` trên `ForumPost`.
    */
@@ -1870,111 +1978,338 @@ export class ForumPostsService {
     req?: any,
     currentUser?: any,
   ) {
-    const post = await this.prisma.forumPost.findFirst({
-      where: {
-        OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
-        status: { not: ForumPostStatus.DELETED },
-      },
-      select: {
-        id: true,
-        slug: true,
-        title: true,
-        bookmarks_count: true,
-      },
-    });
+    const cleanNote =
+      typeof dto.note === 'string' && dto.note.trim().length > 0
+        ? dto.note.trim().slice(0, 300)
+        : null;
 
-    if (!post) {
-      throw new NotFoundException(
-        `Không tìm thấy bài viết với mã "${postIdOrSlug}" để lưu Bookmark.`,
+    try {
+      const requester = await this.resolveRequester(
+        req,
+        currentUser,
+        dto.userId || dto.user_id,
+        true,
       );
-    }
 
-    let requester = await this.resolveRequester(
-      req,
-      currentUser,
-      dto.userId || dto.user_id,
-      false,
-    );
-
-    if (!requester) {
-      const defaultStudent = await this.prisma.user.findUnique({
-        where: { email: 'student.minh@schoolify.edu.vn' },
+      const post = await this.prisma.forumPost.findFirst({
+        where: {
+          OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
+          status: { not: ForumPostStatus.DELETED },
+        },
+        select: {
+          id: true,
+          slug: true,
+          title: true,
+          bookmarks_count: true,
+        },
       });
-      if (!defaultStudent) {
-        throw new UnauthorizedException(
-          'Vui lòng đăng nhập để lưu câu hỏi quan tâm.',
+
+      if (!post) {
+        throw new NotFoundException(
+          `Không tìm thấy bài viết với mã "${postIdOrSlug}" để lưu Bookmark.`,
         );
       }
-      requester = {
-        id: defaultStudent.id,
-        email: defaultStudent.email,
-        fullname: defaultStudent.fullname,
-        role: defaultStudent.role,
-      };
-    }
 
-    const existing = await this.prisma.forumBookmark.findUnique({
-      where: {
-        user_id_post_id: {
-          user_id: requester.id,
-          post_id: post.id,
+      const existing = await this.prisma.forumBookmark.findUnique({
+        where: {
+          user_id_post_id: {
+            user_id: requester!.id,
+            post_id: post.id,
+          },
         },
-      },
-    });
+      });
 
-    if (existing) {
-      // Nếu đã lưu -> Bỏ lưu (Unbookmark) và giảm bookmarks_count (không âm)
-      const nextCount = Math.max(0, (post.bookmarks_count || 1) - 1);
-      await this.prisma.$transaction([
-        this.prisma.forumBookmark.delete({
-          where: { id: existing.id },
+      if (existing) {
+        // Nếu đã lưu -> Bỏ lưu (Unbookmark) và giảm bookmarks_count (không âm)
+        const nextCount = Math.max(0, (post.bookmarks_count || 1) - 1);
+        await this.prisma.$transaction([
+          this.prisma.forumBookmark.delete({
+            where: { id: existing.id },
+          }),
+          this.prisma.forumPost.update({
+            where: { id: post.id },
+            data: { bookmarks_count: nextCount },
+          }),
+        ]);
+
+        return {
+          post_id: post.id,
+          slug: post.slug,
+          user_id: requester!.id,
+          note: null,
+          bookmarked: false,
+          is_bookmarked: false,
+          bookmarks_count: nextCount,
+          action: 'REMOVED',
+          message: 'Đã bỏ lưu câu hỏi khỏi danh sách quan tâm',
+        };
+      }
+
+      // Nếu chưa lưu -> Tạo mới ForumBookmark và tăng bookmarks_count
+      const [bookmark, updatedPost] = await this.prisma.$transaction([
+        this.prisma.forumBookmark.create({
+          data: {
+            user_id: requester!.id,
+            post_id: post.id,
+            note: cleanNote,
+          },
         }),
         this.prisma.forumPost.update({
           where: { id: post.id },
-          data: { bookmarks_count: nextCount },
+          data: { bookmarks_count: { increment: 1 } },
+          select: { bookmarks_count: true },
         }),
       ]);
 
       return {
+        bookmark_id: bookmark.id,
         post_id: post.id,
         slug: post.slug,
-        user_id: requester.id,
-        bookmarked: false,
-        is_bookmarked: false,
-        bookmarks_count: nextCount,
-        action: 'REMOVED',
-        message: 'Đã bỏ lưu câu hỏi khỏi danh sách quan tâm',
+        user_id: requester!.id,
+        note: bookmark.note,
+        bookmarked: true,
+        is_bookmarked: true,
+        bookmarks_count: updatedPost.bookmarks_count,
+        action: 'ADDED',
+        message: 'Đã lưu câu hỏi vào danh sách quan tâm',
+      };
+    } catch (err) {
+      if (
+        err instanceof UnauthorizedException ||
+        err instanceof ForbiddenException ||
+        err instanceof NotFoundException ||
+        err instanceof BadRequestException
+      ) {
+        throw err;
+      }
+
+      const userId = await this.resolveStrictBookmarkUserId(
+        req,
+        currentUser,
+        dto.userId || dto.user_id,
+      );
+      if (!userId) {
+        throw new UnauthorizedException(
+          'Vui lòng đăng nhập để lưu câu hỏi quan tâm.',
+        );
+      }
+
+      const offlinePost = this.getOfflinePostByIdOrSlug(postIdOrSlug);
+      const canonicalPostId = String(offlinePost?.id || postIdOrSlug);
+      const canonicalSlug = offlinePost?.slug ? String(offlinePost.slug) : undefined;
+
+      let userMap = this.offlineBookmarksStore.get(userId);
+      if (!userMap) {
+        userMap = new Map();
+        this.offlineBookmarksStore.set(userId, userMap);
+      }
+
+      const existing =
+        userMap.get(canonicalPostId) ||
+        (canonicalSlug ? userMap.get(canonicalSlug) : undefined) ||
+        userMap.get(postIdOrSlug);
+
+      if (existing) {
+        userMap.delete(existing.post_id);
+        userMap.delete(canonicalPostId);
+        if (canonicalSlug) userMap.delete(canonicalSlug);
+        this.persistOfflineBookmarksToDisk();
+        return {
+          post_id: canonicalPostId,
+          slug: canonicalSlug,
+          user_id: userId,
+          note: null,
+          bookmarked: false,
+          is_bookmarked: false,
+          bookmarks_count: 0,
+          action: 'REMOVED',
+          message: 'Đã bỏ lưu câu hỏi khỏi danh sách quan tâm',
+        };
+      }
+
+      const record = {
+        bookmark_id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        post_id: canonicalPostId,
+        slug: canonicalSlug,
+        note: cleanNote,
+        created_at: new Date().toISOString(),
+      };
+      userMap.set(canonicalPostId, record);
+      this.persistOfflineBookmarksToDisk();
+
+      return {
+        bookmark_id: record.bookmark_id,
+        post_id: canonicalPostId,
+        slug: canonicalSlug,
+        user_id: userId,
+        note: record.note,
+        bookmarked: true,
+        is_bookmarked: true,
+        bookmarks_count: 1,
+        action: 'ADDED',
+        message: 'Đã lưu câu hỏi vào danh sách quan tâm',
       };
     }
+  }
 
-    // Nếu chưa lưu -> Tạo mới ForumBookmark và tăng bookmarks_count
-    const [bookmark, updatedPost] = await this.prisma.$transaction([
-      this.prisma.forumBookmark.create({
-        data: {
-          user_id: requester.id,
-          post_id: post.id,
-          note: dto.note?.trim() || null,
+  /**
+   * Cập nhật ghi chú cá nhân cho bài viết đã lưu (PATCH /api/v1/forum/posts/:id/bookmark)
+   * - Chỉ cập nhật bản ghi thuộc đúng tài khoản đăng nhập (`user_id = requester.id`).
+   * - Nếu bài chưa được lưu trước đó thì tự động lưu kèm ghi chú cho tài khoản đó.
+   */
+  async updateBookmarkNote(
+    postIdOrSlug: string,
+    dto: ToggleForumBookmarkDto = {},
+    req?: any,
+    currentUser?: any,
+  ) {
+    const cleanNote =
+      typeof dto.note === 'string' && dto.note.trim().length > 0
+        ? dto.note.trim().slice(0, 300)
+        : null;
+
+    try {
+      const requester = await this.resolveRequester(
+        req,
+        currentUser,
+        dto.userId || dto.user_id,
+        true,
+      );
+
+      const post = await this.prisma.forumPost.findFirst({
+        where: {
+          OR: [{ id: postIdOrSlug }, { slug: postIdOrSlug }],
+          status: { not: ForumPostStatus.DELETED },
         },
-      }),
-      this.prisma.forumPost.update({
-        where: { id: post.id },
-        data: { bookmarks_count: { increment: 1 } },
-        select: { bookmarks_count: true },
-      }),
-    ]);
+        select: { id: true, slug: true, bookmarks_count: true },
+      });
 
-    return {
-      bookmark_id: bookmark.id,
-      post_id: post.id,
-      slug: post.slug,
-      user_id: requester.id,
-      note: bookmark.note,
-      bookmarked: true,
-      is_bookmarked: true,
-      bookmarks_count: updatedPost.bookmarks_count,
-      action: 'ADDED',
-      message: 'Đã lưu câu hỏi vào danh sách quan tâm',
-    };
+      if (!post) {
+        throw new NotFoundException(
+          `Không tìm thấy bài viết với mã "${postIdOrSlug}".`,
+        );
+      }
+
+      const existing = await this.prisma.forumBookmark.findUnique({
+        where: {
+          user_id_post_id: {
+            user_id: requester!.id,
+            post_id: post.id,
+          },
+        },
+      });
+
+      if (existing) {
+        const updated = await this.prisma.forumBookmark.update({
+          where: { id: existing.id },
+          data: { note: cleanNote },
+        });
+        return {
+          bookmark_id: updated.id,
+          post_id: post.id,
+          slug: post.slug,
+          user_id: requester!.id,
+          note: updated.note,
+          bookmarked: true,
+          is_bookmarked: true,
+          bookmarks_count: post.bookmarks_count,
+          action: 'UPDATED_NOTE',
+          message: cleanNote
+            ? 'Đã lưu ghi chú cá nhân cho bài viết'
+            : 'Đã xóa ghi chú cá nhân',
+        };
+      }
+
+      const [created, updatedPost] = await this.prisma.$transaction([
+        this.prisma.forumBookmark.create({
+          data: {
+            user_id: requester!.id,
+            post_id: post.id,
+            note: cleanNote,
+          },
+        }),
+        this.prisma.forumPost.update({
+          where: { id: post.id },
+          data: { bookmarks_count: { increment: 1 } },
+          select: { bookmarks_count: true },
+        }),
+      ]);
+
+      return {
+        bookmark_id: created.id,
+        post_id: post.id,
+        slug: post.slug,
+        user_id: requester!.id,
+        note: created.note,
+        bookmarked: true,
+        is_bookmarked: true,
+        bookmarks_count: updatedPost.bookmarks_count,
+        action: 'ADDED',
+        message: 'Đã lưu bài viết kèm ghi chú cá nhân',
+      };
+    } catch (err) {
+      if (
+        err instanceof UnauthorizedException ||
+        err instanceof ForbiddenException ||
+        err instanceof NotFoundException ||
+        err instanceof BadRequestException
+      ) {
+        throw err;
+      }
+
+      const userId = await this.resolveStrictBookmarkUserId(
+        req,
+        currentUser,
+        dto.userId || dto.user_id,
+      );
+      if (!userId) {
+        throw new UnauthorizedException(
+          'Vui lòng đăng nhập để lưu ghi chú cá nhân.',
+        );
+      }
+
+      const offlinePost = this.getOfflinePostByIdOrSlug(postIdOrSlug);
+      const canonicalPostId = String(offlinePost?.id || postIdOrSlug);
+      const canonicalSlug = offlinePost?.slug ? String(offlinePost.slug) : undefined;
+
+      let userMap = this.offlineBookmarksStore.get(userId);
+      if (!userMap) {
+        userMap = new Map();
+        this.offlineBookmarksStore.set(userId, userMap);
+      }
+
+      const existing =
+        userMap.get(canonicalPostId) ||
+        (canonicalSlug ? userMap.get(canonicalSlug) : undefined) ||
+        userMap.get(postIdOrSlug);
+
+      const record = {
+        bookmark_id:
+          existing?.bookmark_id ||
+          `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        post_id: canonicalPostId,
+        slug: canonicalSlug || existing?.slug,
+        note: cleanNote,
+        created_at: existing?.created_at || new Date().toISOString(),
+      };
+      userMap.set(canonicalPostId, record);
+      this.persistOfflineBookmarksToDisk();
+
+      return {
+        bookmark_id: record.bookmark_id,
+        post_id: canonicalPostId,
+        slug: record.slug,
+        user_id: userId,
+        note: record.note,
+        bookmarked: true,
+        is_bookmarked: true,
+        bookmarks_count: 1,
+        action: existing ? 'UPDATED_NOTE' : 'ADDED',
+        message: cleanNote
+          ? 'Đã lưu ghi chú cá nhân cho bài viết'
+          : 'Đã xóa ghi chú cá nhân',
+      };
+    }
   }
 
   /**
@@ -2252,70 +2587,79 @@ export class ForumPostsService {
   }
 
   /**
-   * Lấy danh sách các câu hỏi đã lưu (Bookmark) của người dùng hiện tại
+   * Lấy danh sách các câu hỏi đã lưu (Bookmark) và ghi chú cá nhân của ĐÚNG người dùng đang đăng nhập
    * GET /api/v1/forum/bookmarks
    */
   async getUserBookmarks(req?: any, currentUser?: any, queryUserId?: string) {
-    let requester = await this.resolveRequester(
+    const strictUserId = await this.resolveStrictBookmarkUserId(
       req,
       currentUser,
       queryUserId,
-      false,
     );
 
-    if (!requester) {
-      const defaultStudent = await this.prisma.user.findUnique({
-        where: { email: 'student.minh@schoolify.edu.vn' },
-      });
-      if (defaultStudent) {
-        requester = {
-          id: defaultStudent.id,
-          email: defaultStudent.email,
-          fullname: defaultStudent.fullname,
-          role: defaultStudent.role,
-        };
-      }
-    }
-
-    if (!requester) {
+    if (!strictUserId) {
       return { items: [], total: 0 };
     }
 
-    const bookmarks = await this.prisma.forumBookmark.findMany({
-      where: {
-        user_id: requester.id,
-        post: { status: ForumPostStatus.PUBLISHED },
-      },
-      orderBy: { created_at: 'desc' },
-      include: {
-        post: {
-          include: {
-            author: {
-              select: {
-                ...AUTHOR_SELECT,
-                student_profile: {
-                  select: { grade_level: true, equipped_frame: true },
+    try {
+      const bookmarks = await this.prisma.forumBookmark.findMany({
+        where: {
+          user_id: strictUserId,
+          post: { status: ForumPostStatus.PUBLISHED },
+        },
+        orderBy: { created_at: 'desc' },
+        include: {
+          post: {
+            include: {
+              author: {
+                select: {
+                  ...AUTHOR_SELECT,
+                  student_profile: {
+                    select: { grade_level: true, equipped_frame: true },
+                  },
                 },
               },
             },
           },
         },
-      },
-    });
+      });
 
-    const bookmarkedSet = new Set<string>(bookmarks.map((b) => b.post_id));
-    const items = bookmarks.map((b) => ({
-      bookmark_id: b.id,
-      note: b.note,
-      bookmarked_at: b.created_at,
-      post: this.formatPostResponse(b.post, bookmarkedSet, new Map()),
-    }));
+      const bookmarkedSet = new Set<string>(bookmarks.map((b) => b.post_id));
+      const items = bookmarks.map((b) => ({
+        bookmark_id: b.id,
+        post_id: b.post_id,
+        slug: b.post.slug,
+        note: b.note,
+        bookmarked_at: b.created_at,
+        post: this.formatPostResponse(b.post, bookmarkedSet, new Map()),
+      }));
 
-    return {
-      user_id: requester.id,
-      total: items.length,
-      items,
-    };
+      return {
+        user_id: strictUserId,
+        total: items.length,
+        items,
+      };
+    } catch {
+      const userMap = this.offlineBookmarksStore.get(strictUserId);
+      const list = userMap ? Array.from(userMap.values()) : [];
+      const items = list
+        .sort(
+          (a, b) =>
+            new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+        )
+        .map((b) => ({
+          bookmark_id: b.bookmark_id,
+          post_id: b.post_id,
+          slug: b.slug,
+          note: b.note,
+          bookmarked_at: b.created_at,
+        }));
+      return {
+        user_id: strictUserId,
+        total: items.length,
+        items,
+      };
+    }
   }
 
   /**
