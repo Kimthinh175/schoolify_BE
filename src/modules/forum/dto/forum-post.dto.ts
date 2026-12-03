@@ -210,6 +210,14 @@ export class GetForumPostsQueryDto {
   bookmarked?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Bao gồm cả bài viết đang bị ẩn (HIDDEN) — chỉ áp dụng khi người gọi là SUPER_ADMIN',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  includeHidden?: boolean;
+
+  @ApiPropertyOptional({
     description:
       'Từ khóa tìm kiếm theo tiêu đề, nội dung công thức LaTeX, tên chương hoặc tag',
     example: 'đồng biến',

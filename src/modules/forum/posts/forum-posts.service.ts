@@ -687,8 +687,19 @@ export class ForumPostsService {
       query.user_id?.trim() ||
       undefined;
 
+    const isAdminViewer =
+      String(currentUser?.role || '').toUpperCase() === 'SUPER_ADMIN' ||
+      String(currentUser?.role || '').toUpperCase() === 'ADMIN';
+    const includeHidden = Boolean(isAdminViewer && query.includeHidden);
+
     const andConditions: Prisma.ForumPostWhereInput[] = [
-      { status: ForumPostStatus.PUBLISHED },
+      includeHidden
+        ? {
+            status: {
+              in: [ForumPostStatus.PUBLISHED, ForumPostStatus.HIDDEN],
+            },
+          }
+        : { status: ForumPostStatus.PUBLISHED },
     ];
 
     // 1. Lọc theo Môn học (chấp nhận cả "Toán Học" lẫn "toan-hoc", bỏ qua nếu là "Tất cả" / "all")
@@ -823,6 +834,7 @@ export class ForumPostsService {
 
     let totalItems = 0;
     let posts: any[] = [];
+    let source: 'database' | 'offline' = 'database';
     const bookmarkedSet = new Set<string>();
     const reactionMap = new Map<string, ForumReactionType>();
 
@@ -869,11 +881,15 @@ export class ForumPostsService {
         }
       }
     } catch (err) {
+      source = 'offline';
       this.logger.warn(
         `[ForumPostsService] DB offline fallback cho getPosts: ${err}`,
       );
       let mockList = Array.from(new Set(this.mockPostsStore.values())).filter(
-        (p) => p && p.status !== ForumPostStatus.DELETED,
+        (p) =>
+          p &&
+          p.status !== ForumPostStatus.DELETED &&
+          (includeHidden || p.status !== ForumPostStatus.HIDDEN),
       );
       if (tab === 'DAY') {
         const dayAgo = Date.now() - timeVal * 24 * 3600 * 1000;
@@ -931,6 +947,7 @@ export class ForumPostsService {
 
     return {
       items,
+      source,
       moderation_states: this.getAllModerationStates(),
       pagination: {
         page,

@@ -142,6 +142,8 @@ export class ForumPostsController {
       success: true,
       message: 'Lấy danh sách câu hỏi diễn đàn thành công',
       data: result.items,
+      source: result.source,
+      moderation_states: result.moderation_states,
       pagination: result.pagination,
       filters: result.filters_applied,
     };
