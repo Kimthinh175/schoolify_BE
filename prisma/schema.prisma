@@ -76,6 +76,7 @@ enum StoreItemType {
   BADGE
   THEME
   OTHER
+  FRAME
 }
 
 enum SubmissionStatus {
@@ -195,6 +196,7 @@ model StudentProfile {
   province              String?   @db.VarChar(120)
   bio                   String?   @db.Text
   equipped_frame        String?   @db.VarChar(120)
+  equipped_avatar_frame String?   @db.VarChar(60)
   points                Float     @default(0)
   exam_points           Int       @default(9)
   last_daily_grant_date String?   @db.VarChar(20)
@@ -392,6 +394,7 @@ model SubmissionAnswer {
 model StoreItem {
   id          String         @id @default(uuid())
   user_id     String?
+  slug        String?        @unique
   type        StoreItemType? @default(OTHER)
   name        String
   description String?
@@ -399,6 +402,7 @@ model StoreItem {
   stock       Int            @default(0)
   image_url   String?
   status      ItemStatus     @default(ACTIVE)
+  meta        Json?
   expired     DateTime?
   created_at  DateTime       @default(now())
   updated_at  DateTime       @updatedAt

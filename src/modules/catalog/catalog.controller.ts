@@ -278,6 +278,31 @@ export class CatalogController {
     };
   }
 
+  @Get('store-items/me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Cửa hàng kèm trạng thái sở hữu & điều kiện voucher của học sinh đang đăng nhập' })
+  async listStoreItemsForMe(@Req() req: any) {
+    const data = await this.catalogService.listStoreItems(req?.user?.id);
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  @Post('inventory/equip-frame')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Trang bị / gỡ khung avatar đã sở hữu (frame = null để gỡ)' })
+  async equipAvatarFrame(@Req() req: any, @Body() body: { frame?: string | null }) {
+    const data = await this.catalogService.equipAvatarFrame(req?.user?.id, body?.frame ?? null);
+    return {
+      success: true,
+      message: data.equippedAvatarFrame ? 'Đã trang bị khung avatar' : 'Đã gỡ khung avatar',
+      data,
+    };
+  }
+
   @Get('store-items')
   @ApiOperation({ summary: 'Danh sách vật phẩm Cửa hàng Đổi quà (PostgreSQL store_items)' })
   async listStoreItems() {

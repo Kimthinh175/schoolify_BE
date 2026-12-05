@@ -41,6 +41,7 @@ const AUTHOR_SELECT = {
   student_profile: {
     select: {
       equipped_frame: true,
+      equipped_avatar_frame: true,
     },
   },
 } satisfies Prisma.UserSelect;
@@ -74,7 +75,9 @@ export class ForumService {
     const authorId = String((author as { id?: string }).id || '');
     const ownedBadge = authorId ? badgeMap.get(authorId) || null : null;
     const sp = (
-      author as { student_profile?: { equipped_frame?: string | null } }
+      author as {
+        student_profile?: { equipped_frame?: string | null; equipped_avatar_frame?: string | null };
+      }
     ).student_profile;
     return {
       ...author,
@@ -84,6 +87,7 @@ export class ForumService {
         sp?.equipped_frame ||
         null,
       achievement_badge: ownedBadge,
+      avatar_frame: sp?.equipped_avatar_frame || null,
     };
   }
 

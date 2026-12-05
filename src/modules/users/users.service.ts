@@ -283,6 +283,8 @@ export class UsersService {
       bio: sp?.bio || null,
       equipped_frame: sp?.equipped_frame || null,
       equippedFrame: sp?.equipped_frame || null,
+      equipped_avatar_frame: sp?.equipped_avatar_frame || null,
+      equippedAvatarFrame: sp?.equipped_avatar_frame || null,
       points: sp?.points ?? 0,
       exam_points: sp?.exam_points ?? 9,
       examPoints: sp?.exam_points ?? 9,
