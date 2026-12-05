@@ -394,7 +394,7 @@ model SubmissionAnswer {
 model StoreItem {
   id          String         @id @default(uuid())
   user_id     String?
-  slug        String?        @unique
+  slug        String?
   type        StoreItemType? @default(OTHER)
   name        String
   description String?
@@ -411,6 +411,7 @@ model StoreItem {
   inventory StudentInventory[]
 
   @@index([user_id])
+  @@index([slug])
   @@map("store_items")
 }
 

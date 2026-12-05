@@ -411,4 +411,40 @@ describe('CatalogService', () => {
     expect(update100.data.points).toBeUndefined();
     expect(update100.data.exam_points).toBe(29);
   });
+
+  describe('validateVoucher', () => {
+    const voucherInv = (over: Record<string, unknown> = {}) => ({
+      id: 'inv-1',
+      type: 'SCH-VCH-123456',
+      active: true,
+      item: { type: 'VOUCHER', name: 'Voucher giảm 50% gói 100.000đ', meta: { discountPct: 50, packagePrice: 100000 } },
+      ...over,
+    });
+
+    beforeEach(() => {
+      mockPrisma.studentProfile.findUnique = jest.fn().mockResolvedValue({ id: 'sp-1', user_id: 'u1' });
+      mockPrisma.studentInventory = { findFirst: jest.fn() };
+    });
+
+    it('returns discounted price for a valid voucher on the matching package', async () => {
+      mockPrisma.studentInventory.findFirst.mockResolvedValue(voucherInv());
+      const res = await service.validateVoucher('u1', ' sch-vch-123456 ', 100000);
+      expect(res).toMatchObject({ valid: true, discountPct: 50, originalPrice: 100000, finalPrice: 50000 });
+    });
+
+    it('rejects a voucher used on the wrong package price', async () => {
+      mockPrisma.studentInventory.findFirst.mockResolvedValue(voucherInv());
+      await expect(service.validateVoucher('u1', 'SCH-VCH-123456', 50000)).rejects.toThrow(/chỉ áp dụng cho gói/);
+    });
+
+    it('rejects an already used voucher', async () => {
+      mockPrisma.studentInventory.findFirst.mockResolvedValue(voucherInv({ active: false }));
+      await expect(service.validateVoucher('u1', 'SCH-VCH-123456', 100000)).rejects.toThrow(/đã được sử dụng/);
+    });
+
+    it('rejects unknown codes', async () => {
+      mockPrisma.studentInventory.findFirst.mockResolvedValue(null);
+      await expect(service.validateVoucher('u1', 'NOPE', 100000)).rejects.toThrow(/không hợp lệ/);
+    });
+  });
 });

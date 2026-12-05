@@ -381,6 +381,57 @@ export class CatalogService {
   }
 
   /**
+   * Tìm voucher (mã trong Túi đồ) thuộc về học sinh và còn hiệu lực.
+   * Mã được lưu ở StudentInventory.type khi nhận voucher ở Cửa hàng.
+   */
+  private async resolveVoucher(userId: string | undefined, rawCode: string) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) throw new BadRequestException('Vui lòng nhập mã voucher');
+    const profile = await this.findStudentProfileByUser(userId);
+    if (!profile) throw new BadRequestException('Chỉ tài khoản học sinh mới dùng được voucher');
+
+    const inv = await this.prisma.studentInventory.findFirst({
+      where: { student_id: profile.id, type: { equals: code, mode: 'insensitive' }, item: { type: 'VOUCHER' } },
+      include: { item: true },
+    });
+    if (!inv) throw new BadRequestException('Mã voucher không hợp lệ hoặc không thuộc về tài khoản của bạn');
+    if (!inv.active) throw new BadRequestException('Voucher này đã được sử dụng');
+
+    const meta = (inv.item?.meta || {}) as Record<string, any>;
+    const discountPct = Number(meta.discountPct || 0);
+    const packagePrice = Number(meta.packagePrice || 0);
+    if (!(discountPct > 0) || !(packagePrice > 0)) {
+      throw new BadRequestException('Voucher không hợp lệ');
+    }
+    return {
+      inventoryId: inv.id,
+      code: inv.type || code,
+      name: inv.item?.name || 'Voucher',
+      discountPct,
+      packagePrice,
+    };
+  }
+
+  /** Kiểm tra voucher cho ô nhập mã ở trang gói đăng ký (không tiêu thụ voucher). */
+  async validateVoucher(userId: string | undefined, code: string, packagePrice?: number) {
+    const v = await this.resolveVoucher(userId, code);
+    if (packagePrice !== undefined && Number(packagePrice) !== v.packagePrice) {
+      throw new BadRequestException(
+        `Voucher này chỉ áp dụng cho gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`,
+      );
+    }
+    const finalPrice = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+    return {
+      valid: true,
+      code: v.code,
+      name: v.name,
+      discountPct: v.discountPct,
+      originalPrice: v.packagePrice,
+      finalPrice,
+    };
+  }
+
+  /**
    * Tạo đơn hàng mua gói SaaS (VietQR / MoMo / Ngân hàng)
    */
   async createOrder(payload: {
@@ -488,7 +539,7 @@ export class CatalogService {
       order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
         ? (order.item_name_snapshot as Record<string, any>)
         : {};
-    const amount = Number(order.item_price_snapshot);
+    const amount = Number(snap.originalPrice ?? order.item_price_snapshot);
     const packageName = String(
       typeof order.item_name_snapshot === 'string'
         ? order.item_name_snapshot
@@ -560,6 +611,14 @@ export class CatalogService {
           note: `Kích hoạt gói ${activePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
+    }
+
+    // Tiêu thụ voucher đã áp cho đơn này (idempotent)
+    const voucherSnap = snap.voucher as { inventoryId?: string } | undefined;
+    if (voucherSnap?.inventoryId) {
+      await this.prisma.studentInventory
+        .updateMany({ where: { id: voucherSnap.inventoryId, active: true }, data: { active: false } })
+        .catch(() => undefined);
     }
 
     await this.prisma.notification.create({
@@ -648,6 +707,7 @@ export class CatalogService {
     packageName?: string;
     amount?: number;
     billingCycle?: string;
+    voucherCode?: string;
     cancelUrl?: string;
     returnUrl?: string;
   }) {
@@ -676,10 +736,31 @@ export class CatalogService {
       pkg = packages[0];
     }
 
-    const price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
-    const displayPackageName = payload.packageName || pkg.name;
+    let price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
+    let displayPackageName = payload.packageName || pkg.name;
+    let originalPrice = price;
+
+    // Voucher: chỉ áp dụng cho gói tháng đúng mệnh giá; giá tính ở server, không tin giá từ client
+    let voucherSnapshot: Record<string, unknown> | null = null;
+    if (payload.voucherCode && String(payload.voucherCode).trim()) {
+      if (String(payload.billingCycle || 'MONTHLY').toUpperCase() !== 'MONTHLY') {
+        throw new BadRequestException('Voucher chỉ áp dụng cho gói đăng ký theo tháng');
+      }
+      const v = await this.resolveVoucher(user.id, payload.voucherCode);
+      const voucherPkg = packages.find((p) => Number(p.price) === v.packagePrice);
+      if (!voucherPkg) throw new BadRequestException('Không tìm thấy gói áp dụng voucher');
+      pkg = voucherPkg;
+      displayPackageName = voucherPkg.name;
+      price = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+      voucherSnapshot = {
+        inventoryId: v.inventoryId,
+        code: v.code,
+        discountPct: v.discountPct,
+      };
+      originalPrice = v.packagePrice;
+    }
     const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
-      this.resolveCheckoutTerm(pkg, payload.billingCycle, price, displayPackageName);
+      this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
 
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
@@ -699,9 +780,10 @@ export class CatalogService {
           durationDays: resolvedDurationDays,
           orderCode,
           vietQrCode,
-        },
+          ...(voucherSnapshot ? { voucher: voucherSnapshot, originalPrice } : {}),
+        } as Prisma.InputJsonValue,
         item_price_snapshot: price,
-        status: price === 0 ? 'PAID' : 'PENDING',
+        status: price === 0 && !voucherSnapshot ? 'PAID' : 'PENDING',
         payment_method: 'BANK',
       },
       include: {
@@ -709,6 +791,22 @@ export class CatalogService {
         subscription: true,
       },
     });
+
+    // Voucher giảm 100%: không qua PayOS, kích hoạt gói ngay
+    if (price === 0 && voucherSnapshot) {
+      const confirmed = await this.confirmOrderPayment(order.id);
+      return {
+        order: confirmed.order,
+        bonusPointsAwarded: confirmed.bonusPointsAwarded,
+        payos: {
+          isLivePayOS: true,
+          orderCode,
+          amount: 0,
+          description: 'Voucher giảm 100%',
+          status: 'PAID',
+        },
+      };
+    }
 
     if (price === 0) {
       return {
@@ -1342,12 +1440,21 @@ export class CatalogService {
    * Seed/đồng bộ danh mục Cửa hàng chính thức (idempotent, theo `slug`).
    * Không ghi đè `stock` của vật phẩm đã tồn tại để giữ tồn kho thực tế.
    */
-  private storeCatalogReady = false;
+  private storeCatalogPromise: Promise<void> | null = null;
 
-  private async ensureStoreCatalog() {
-    if (this.storeCatalogReady) return;
+  private ensureStoreCatalog(): Promise<void> {
+    if (!this.storeCatalogPromise) {
+      this.storeCatalogPromise = this.syncStoreCatalog().catch((err) => {
+        this.storeCatalogPromise = null;
+        throw err;
+      });
+    }
+    return this.storeCatalogPromise;
+  }
+
+  private async syncStoreCatalog() {
     for (const entry of STORE_CATALOG) {
-      const existing = await this.prisma.storeItem.findUnique({ where: { slug: entry.slug } });
+      const existing = await this.prisma.storeItem.findFirst({ where: { slug: entry.slug } });
       const common = {
         type: entry.type,
         name: entry.name,
@@ -1364,7 +1471,6 @@ export class CatalogService {
         await this.prisma.storeItem.update({ where: { id: existing.id }, data: common });
       }
     }
-    this.storeCatalogReady = true;
   }
 
   private async findStudentProfileByUser(userId?: string | null) {

@@ -120,6 +120,23 @@ export class CatalogController {
     };
   }
 
+  @Post('vouchers/validate')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Kiểm tra mã voucher ở trang gói đăng ký (không tiêu thụ voucher)' })
+  async validateVoucher(@Req() req: any, @Body() body: { code?: string; packagePrice?: number }) {
+    const data = await this.catalogService.validateVoucher(
+      req?.user?.id,
+      body?.code || '',
+      body?.packagePrice !== undefined ? Number(body.packagePrice) : undefined,
+    );
+    return {
+      success: true,
+      message: 'Voucher hợp lệ',
+      data,
+    };
+  }
+
   @Post('payos/create-payment-link')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
