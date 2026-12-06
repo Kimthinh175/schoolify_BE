@@ -1059,6 +1059,8 @@ export class ExamsService implements OnModuleInit {
       { partIndex: number; partTitle: string; pointsPerQuestion: number }
     >();
 
+    let diagnosticSections: StructuredPartSpec[] | null = null;
+
     if (isAssessmentMode) {
       const diagSample = await this.sampleDiagnosticAssessmentPool({
         subjectGradePool,
@@ -1071,6 +1073,10 @@ export class ExamsService implements OnModuleInit {
       });
       primaryCandidatePool = diagSample.eligiblePool;
       sampledMeta = diagSample.sampledMeta;
+      diagnosticSections = diagSample.sections;
+      for (const [qid, secMeta] of diagSample.sectionMetaByQuestionId.entries()) {
+        sectionMetaByQuestionId.set(qid, secMeta);
+      }
     } else if (structuredPartSpecs && structuredPartSpecs.length > 0) {
       const structured = await this.sampleStructuredExamParts({
         subjectGradePool: formatFilteredSubjectPool,
@@ -1147,7 +1153,7 @@ export class ExamsService implements OnModuleInit {
 
     const sessionId = `SES-${Date.now()}`;
     const resolvedDuration = isAssessmentMode
-      ? 15
+      ? 25
       : durationMinutes !== undefined
         ? Number(durationMinutes)
         : normalizedExamTrack === 'GRADUATION_EXAM'
@@ -1184,8 +1190,14 @@ export class ExamsService implements OnModuleInit {
       grade: resolvedGrade,
       durationMinutes: resolvedDuration,
       totalQuestions: selectedQuestions.length,
-      sections: structuredPartSpecs
-        ? structuredPartSpecs.map((part, pIdx) => ({
+      sections: (diagnosticSections && diagnosticSections.length > 0
+        ? diagnosticSections
+        : structuredPartSpecs
+      )
+        ? (diagnosticSections && diagnosticSections.length > 0
+            ? diagnosticSections
+            : structuredPartSpecs!
+          ).map((part, pIdx) => ({
             partIndex: pIdx + 1,
             partTitle: part.partTitle,
             format: part.format,
@@ -4969,6 +4981,14 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
+    // Gọi getDiagnosticStatus TRƯỚC khi tải progressRows để nếu học sinh đã làm đánh giá ở khối cao hơn
+    // (VD: Lớp 12 -> chuyển sang ôn Lớp 11/10) thì hệ thống tự động kế thừa & mở khóa lộ trình ngay lập tức.
+    const diagnosticStatus = await this.getDiagnosticStatus(
+      userId,
+      normalizedSubject,
+      effectiveGrade,
+    );
+
     const progressRows = studentProfileId
       ? await this.prisma.studentChapterProgress.findMany({
           where: {
@@ -5165,11 +5185,6 @@ export class ExamsService implements OnModuleInit {
 
     const totalCrownsAll = tracks.reduce((acc, t) => acc + t.totalCrowns, 0);
     const maxCrownsAll = tracks.reduce((acc, t) => acc + t.maxCrowns, 0);
-    const diagnosticStatus = await this.getDiagnosticStatus(
-      userId,
-      normalizedSubject,
-      effectiveGrade,
-    );
 
     return {
       subject: normalizedSubject,
@@ -5506,6 +5521,7 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: true,
         diagnosticCompleted: false,
         diagnosticRequired: false,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -5518,6 +5534,7 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -5532,7 +5549,40 @@ export class ExamsService implements OnModuleInit {
       },
     });
 
-    if (!record) {
+    if (record) {
+      return {
+        subject: normalizedSubject,
+        grade: safeGrade,
+        isAuthenticated: true,
+        isPrivileged: false,
+        diagnosticCompleted: true,
+        diagnosticRequired: false,
+        inheritedFromGrade: null,
+        diagnosticResult: {
+          assignedLevel: record.assigned_level,
+          overallScore: record.overall_score,
+          trackScores: record.track_scores,
+          bloomBreakdown: record.bloom_breakdown,
+          completedAt: record.completed_at,
+        },
+      };
+    }
+
+    // Chỉ yêu cầu làm bài đánh giá mở đầu 1 lần cho mỗi môn học:
+    // Nếu đã hoàn thành ở bất kỳ khối lớp nào khác của cùng môn đó:
+    // - Khối cao hơn (VD: đã làm Lớp 12 -> chuyển xuống Lớp 11/10): tự động kế thừa cấp độ & mở khóa sẵn lộ trình
+    // - Khối thấp hơn (VD: đã làm Lớp 10 -> xem Lớp 11/12): không bật Gate chặn, cho phép tự chọn làm bài test riêng
+    const otherRecords = this.prisma.studentSubjectDiagnostic.findMany
+      ? await this.prisma.studentSubjectDiagnostic.findMany({
+          where: {
+            student_id: studentProfileId,
+            subject: normalizedSubject,
+          },
+          orderBy: [{ grade: 'desc' }, { completed_at: 'desc' }],
+        })
+      : [];
+
+    if (otherRecords.length === 0) {
       return {
         subject: normalizedSubject,
         grade: safeGrade,
@@ -5540,8 +5590,29 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
+    }
+
+    const higherRecord = otherRecords.find((r) => Number(r.grade) > safeGrade) || null;
+    const sourceRecord = higherRecord || otherRecords[0];
+
+    if (higherRecord) {
+      const inheritedTrackScores =
+        higherRecord.track_scores && typeof higherRecord.track_scores === 'object'
+          ? (higherRecord.track_scores as Record<string, number>)
+          : { DEFAULT: Number(higherRecord.overall_score ?? 0) };
+      try {
+        await this.unlockChaptersFromTrackLevels(
+          studentProfileId,
+          normalizedSubject,
+          safeGrade,
+          inheritedTrackScores,
+        );
+      } catch {
+        // Không làm gián đoạn trả trạng thái nếu upsert lộ trình gặp lỗi tạm thời
+      }
     }
 
     return {
@@ -5549,32 +5620,28 @@ export class ExamsService implements OnModuleInit {
       grade: safeGrade,
       isAuthenticated: true,
       isPrivileged: false,
-      diagnosticCompleted: true,
+      diagnosticCompleted: Boolean(higherRecord),
       diagnosticRequired: false,
+      inheritedFromGrade: Number(sourceRecord.grade),
       diagnosticResult: {
-        assignedLevel: record.assigned_level,
-        overallScore: record.overall_score,
-        trackScores: record.track_scores,
-        bloomBreakdown: record.bloom_breakdown,
-        completedAt: record.completed_at,
+        assignedLevel: sourceRecord.assigned_level,
+        overallScore: sourceRecord.overall_score,
+        trackScores: sourceRecord.track_scores,
+        bloomBreakdown: sourceRecord.bloom_breakdown,
+        completedAt: sourceRecord.completed_at,
       },
     };
   }
 
   /**
-   * Bốc ma trận chuẩn 12 câu Đánh giá năng lực theo Học kỳ thực tế & Mạch kiến thức:
-   * - HK1 (hoặc Ôn hè HK1): chỉ lấy chương thuộc Học kỳ 1
-   * - HK2: bao phủ cả Học kỳ 1 & Học kỳ 2
-   * - Toán học: 6 câu Toán Số + 6 câu Toán Hình (mỗi nhánh 2 Nhận biết + 2 Thông hiểu + 2 Vận dụng)
-   * - Tin học / môn đơn nhánh: 4 Nhận biết + 4 Thông hiểu + 4 Vận dụng
+   * Bốc ma trận chuẩn 20 câu / 25 phút Đánh giá năng lực theo Học kỳ thực tế, Mạch kiến thức,
+   * đủ 4 mức Bloom (4 Nhận biết · 6 Thông hiểu · 6 Vận dụng · 4 Vận dụng cao)
+   * và pha đủ 3 định dạng GDPT 2018 (12 Trắc nghiệm · 4 Đúng/Sai 4 ý · 4 Trả lời ngắn):
+   * - Toán học: 10 Toán Số (2 NB + 3 TH + 3 VD + 2 VDC) + 10 Toán Hình (2 NB + 3 TH + 3 VD + 2 VDC)
+   * - Tin học / môn đơn nhánh: 4 NB + 6 TH + 6 VD + 4 VDC
    */
   private async sampleDiagnosticAssessmentPool(params: {
-    subjectGradePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    subjectGradePool: CachedQuestionPoolMeta[];
     resolvedSubject: string;
     resolvedGrade: number;
     studentProfileId: string | null;
@@ -5582,13 +5649,13 @@ export class ExamsService implements OnModuleInit {
     wrongQuestionIdSet: Set<string>;
     weakTopicSet: Set<string>;
   }): Promise<{
-    eligiblePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    eligiblePool: CachedQuestionPoolMeta[];
     sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    sections: StructuredPartSpec[];
+    sectionMetaByQuestionId: Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >;
   }> {
     const {
       subjectGradePool,
@@ -5617,28 +5684,60 @@ export class ExamsService implements OnModuleInit {
     );
     const fallbackPool = eligiblePool.length > 0 ? eligiblePool : subjectGradePool;
 
+    // 20 câu = 12 SINGLE_CHOICE + 4 TRUE_FALSE + 4 SHORT_ANSWER | 4 NB + 6 TH + 6 VD + 4 VDC
     const buckets: Array<{
       track: CurriculumTrackCode;
       bloom: BloomLevel;
+      format: QuestionFormat;
       count: number;
     }> =
       resolvedSubject === 'toan-hoc'
         ? [
-            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, count: 2 },
+            // Toán Số (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            // Toán Hình (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
           ]
         : [
-            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, count: 4 },
+            // Môn đơn nhánh / Tin học (20 câu: 4 NB, 6 TH, 6 VD, 4 VDC | 12 SC, 4 TF, 4 SA)
+            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 2 },
           ];
 
+    const adjacentBlooms: Record<BloomLevel, BloomLevel[]> = {
+      [BloomLevel.NHAN_BIET]: [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.THONG_HIEU]: [BloomLevel.VAN_DUNG, BloomLevel.NHAN_BIET, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.VAN_DUNG]: [BloomLevel.VAN_DUNG_CAO, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+      [BloomLevel.VAN_DUNG_CAO]: [BloomLevel.VAN_DUNG, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+    };
+
+    const metaById = new Map<string, CachedQuestionPoolMeta>();
+    for (const item of subjectGradePool) {
+      metaById.set(item.id, item);
+    }
+
     const pickedIdSet = new Set<string>();
-    const sampledMeta: Array<{ id: string; servedEpoch: number }> = [];
+    const rawSampledMeta: Array<{ id: string; servedEpoch: number }> = [];
 
     for (const bucket of buckets) {
       const matchTrack = (chId: number | null) => {
@@ -5646,32 +5745,72 @@ export class ExamsService implements OnModuleInit {
         const ch = chId !== null ? chapterById.get(Number(chId)) : undefined;
         return ch?.track === bucket.track;
       };
+      const matchFmt = (q: CachedQuestionPoolMeta) =>
+        (q.question_format || QuestionFormat.SINGLE_CHOICE) === bucket.format;
 
-      const tierExact = fallbackPool.filter(
+      const tier1ExactSemFmtBloom = fallbackPool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier2AllChFmtBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier3TrackFmtAdjacentBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          matchFmt(q) &&
+          q.bloom_level !== null &&
+          adjacentBlooms[bucket.bloom].slice(0, 1).includes(q.bloom_level),
+      );
+      const tier4TrackAnyBloomFmt = subjectGradePool.filter(
+        (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id) && matchFmt(q),
+      );
+      // Nếu kho của khối/môn chưa đủ định dạng TF/SA thì vẫn ưu tiên giữ đúng mức độ khó Bloom trước!
+      const tier5ExactBloomAnyFmt = fallbackPool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAllChapters = subjectGradePool.filter(
+      const tier6AllChExactBloomAnyFmt = subjectGradePool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAnyBloom = fallbackPool.filter(
+      const tier7TrackAny = fallbackPool.filter(
         (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id),
       );
-      const tierRemaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+      const tier8Remaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
 
       const bucketPool =
-        tierExact.length >= bucket.count
-          ? tierExact
-          : tierTrackAllChapters.length >= bucket.count
-            ? tierTrackAllChapters
-            : tierTrackAnyBloom.length >= bucket.count
-              ? tierTrackAnyBloom
-              : [...tierExact, ...tierTrackAnyBloom, ...tierRemaining];
+        tier1ExactSemFmtBloom.length >= bucket.count
+          ? tier1ExactSemFmtBloom
+          : tier2AllChFmtBloom.length >= bucket.count
+            ? tier2AllChFmtBloom
+            : tier3TrackFmtAdjacentBloom.length >= bucket.count
+              ? [...tier2AllChFmtBloom, ...tier3TrackFmtAdjacentBloom]
+              : tier4TrackAnyBloomFmt.length >= bucket.count
+                ? [...tier2AllChFmtBloom, ...tier4TrackAnyBloomFmt]
+                : tier5ExactBloomAnyFmt.length >= bucket.count
+                  ? [...tier4TrackAnyBloomFmt, ...tier5ExactBloomAnyFmt]
+                  : tier6AllChExactBloomAnyFmt.length >= bucket.count
+                    ? [...tier4TrackAnyBloomFmt, ...tier6AllChExactBloomAnyFmt]
+                    : [
+                        ...tier1ExactSemFmtBloom,
+                        ...tier4TrackAnyBloomFmt,
+                        ...tier5ExactBloomAnyFmt,
+                        ...tier7TrackAny,
+                        ...tier8Remaining,
+                      ];
 
       const dedupedPool = Array.from(
         new Map(bucketPool.map((item) => [item.id, item])).values(),
@@ -5682,7 +5821,7 @@ export class ExamsService implements OnModuleInit {
         targetCount: bucket.count,
         studentProfileId,
         identitySeed,
-        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG:${bucket.track}:${bucket.bloom}`,
+        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG20:${bucket.track}:${bucket.bloom}:${bucket.format}`,
         wrongQuestionIdSet,
         weakTopicSet,
       });
@@ -5690,14 +5829,93 @@ export class ExamsService implements OnModuleInit {
       for (const item of sampled) {
         if (!pickedIdSet.has(item.id)) {
           pickedIdSet.add(item.id);
-          sampledMeta.push(item);
+          rawSampledMeta.push(item);
         }
+      }
+    }
+
+    // Sắp xếp lại thành 3 Phần chuẩn GDPT 2018 (Trắc nghiệm -> Đúng/Sai -> Trả lời ngắn),
+    // trong mỗi phần tăng dần độ khó Bloom (NB -> TH -> VD -> VDC)
+    const bloomRank: Record<string, number> = {
+      NHAN_BIET: 1,
+      THONG_HIEU: 2,
+      VAN_DUNG: 3,
+      VAN_DUNG_CAO: 4,
+    };
+    const sortByBloom = (a: { id: string }, b: { id: string }) =>
+      (bloomRank[String(metaById.get(a.id)?.bloom_level || 'THONG_HIEU')] || 2) -
+      (bloomRank[String(metaById.get(b.id)?.bloom_level || 'THONG_HIEU')] || 2);
+
+    const part1Items = rawSampledMeta
+      .filter((m) => {
+        const f = metaById.get(m.id)?.question_format || QuestionFormat.SINGLE_CHOICE;
+        return f !== QuestionFormat.TRUE_FALSE && f !== QuestionFormat.SHORT_ANSWER;
+      })
+      .sort(sortByBloom);
+    const part2Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.TRUE_FALSE)
+      .sort(sortByBloom);
+    const part3Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.SHORT_ANSWER)
+      .sort(sortByBloom);
+
+    const sampledMeta = [...part1Items, ...part2Items, ...part3Items];
+
+    // Chuẩn hóa điểm mỗi phần sao cho tổng đúng 10.0 điểm (12×0.25 + 4×1.0 + 4×0.75 = 10.0)
+    const rawWeight = (fmt: QuestionFormat) =>
+      fmt === QuestionFormat.TRUE_FALSE
+        ? 1.0
+        : fmt === QuestionFormat.SHORT_ANSWER
+          ? 0.75
+          : 0.25;
+    const rawTotalWeight =
+      part1Items.length * rawWeight(QuestionFormat.SINGLE_CHOICE) +
+      part2Items.length * rawWeight(QuestionFormat.TRUE_FALSE) +
+      part3Items.length * rawWeight(QuestionFormat.SHORT_ANSWER);
+    const scaleFactor = rawTotalWeight > 0 ? 10 / rawTotalWeight : 1;
+
+    const sections: StructuredPartSpec[] = [];
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    const roman = ['I', 'II', 'III'];
+    const partGroups: Array<{
+      format: QuestionFormat;
+      label: string;
+      items: Array<{ id: string; servedEpoch: number }>;
+    }> = [
+      { format: QuestionFormat.SINGLE_CHOICE, label: 'Trắc nghiệm nhiều phương án lựa chọn', items: part1Items },
+      { format: QuestionFormat.TRUE_FALSE, label: 'Trắc nghiệm Đúng / Sai (4 ý a-b-c-d)', items: part2Items },
+      { format: QuestionFormat.SHORT_ANSWER, label: 'Trả lời ngắn', items: part3Items },
+    ];
+
+    for (const grp of partGroups) {
+      if (grp.items.length === 0) continue;
+      const pIdx = sections.length + 1;
+      const pts = Number((rawWeight(grp.format) * scaleFactor).toFixed(4));
+      const partTitle = `Phần ${roman[pIdx - 1] || pIdx}. ${grp.label} (${grp.items.length} câu)`;
+      sections.push({
+        format: grp.format,
+        count: grp.items.length,
+        pointsPerQuestion: pts,
+        partTitle,
+      });
+      for (const item of grp.items) {
+        sectionMetaByQuestionId.set(item.id, {
+          partIndex: pIdx,
+          partTitle,
+          pointsPerQuestion: pts,
+        });
       }
     }
 
     return {
       eligiblePool: fallbackPool,
       sampledMeta,
+      sections,
+      sectionMetaByQuestionId,
     };
   }
 
@@ -5740,6 +5958,7 @@ export class ExamsService implements OnModuleInit {
       NHAN_BIET: { correct: 0, total: 0 },
       THONG_HIEU: { correct: 0, total: 0 },
       VAN_DUNG: { correct: 0, total: 0 },
+      VAN_DUNG_CAO: { correct: 0, total: 0 },
     };
 
     const sourceList = origQuestions.length > 0 ? origQuestions : details || [];
@@ -5765,12 +5984,19 @@ export class ExamsService implements OnModuleInit {
           matchedDetail?.bloomLevel ||
           (q?.difficulty === 'EASY'
             ? 'NHAN_BIET'
-            : q?.difficulty === 'HARD' || q?.difficulty === 'VERY_HARD'
-              ? 'VAN_DUNG'
-              : 'THONG_HIEU'),
+            : q?.difficulty === 'VERY_HARD'
+              ? 'VAN_DUNG_CAO'
+              : q?.difficulty === 'HARD'
+                ? 'VAN_DUNG'
+                : 'THONG_HIEU'),
       ).toUpperCase();
       const bloomKey =
-        rawBloom === 'NHAN_BIET' || rawBloom === 'THONG_HIEU' ? rawBloom : 'VAN_DUNG';
+        rawBloom === 'NHAN_BIET' ||
+        rawBloom === 'THONG_HIEU' ||
+        rawBloom === 'VAN_DUNG' ||
+        rawBloom === 'VAN_DUNG_CAO'
+          ? rawBloom
+          : 'VAN_DUNG';
       bloomStats[bloomKey].total += 1;
       if (isCorrect) bloomStats[bloomKey].correct += 1;
     }

@@ -70,6 +70,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       },
       studentSubjectDiagnostic: {
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
     };
 
@@ -773,6 +774,174 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       } as any);
 
       expect(settled.diamonds).toBe(52);
+    });
+  });
+
+  describe('Diagnostic Assessment Redesign (20q/25m & Cross-Grade Inheritance)', () => {
+    it('inherits Grade 12 diagnostic when switching down to Grade 11 and does not require Gate', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-12',
+        role: 'USER',
+        student_profile: { id: 'sp-12', grade_level: 'Lớp 12' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([
+        {
+          id: 'diag-12',
+          student_id: 'sp-12',
+          subject: 'toan-hoc',
+          grade: 12,
+          assigned_level: 'ADVANCED',
+          overall_score: 8.5,
+          track_scores: { TOAN_SO: 9.0, TOAN_HINH: 8.0 },
+          bloom_breakdown: {
+            NHAN_BIET: { correct: 4, total: 4 },
+            THONG_HIEU: { correct: 5, total: 6 },
+            VAN_DUNG: { correct: 5, total: 6 },
+            VAN_DUNG_CAO: { correct: 3, total: 4 },
+          },
+          completed_at: new Date('2026-12-06T10:00:00Z'),
+        },
+      ]);
+
+      const status = await service.getDiagnosticStatus('student-12', 'toan-hoc', 11, 'USER');
+
+      expect(status.diagnosticRequired).toBe(false);
+      expect(status.diagnosticCompleted).toBe(true);
+      expect(status.inheritedFromGrade).toBe(12);
+      expect(status.diagnosticResult?.assignedLevel).toBe('ADVANCED');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalled();
+    });
+
+    it('does not force Gate when Grade 10 student previews Grade 12 (keeps optional)', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-10',
+        role: 'USER',
+        student_profile: { id: 'sp-10', grade_level: 'Lớp 10' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([
+        {
+          id: 'diag-10',
+          student_id: 'sp-10',
+          subject: 'toan-hoc',
+          grade: 10,
+          assigned_level: 'MEDIUM',
+          overall_score: 6.5,
+          track_scores: { TOAN_SO: 7.0, TOAN_HINH: 6.0 },
+          bloom_breakdown: {},
+          completed_at: new Date('2026-12-06T10:00:00Z'),
+        },
+      ]);
+
+      const status = await service.getDiagnosticStatus('student-10', 'toan-hoc', 12, 'USER');
+
+      expect(status.diagnosticRequired).toBe(false);
+      expect(status.diagnosticCompleted).toBe(false);
+      expect(status.inheritedFromGrade).toBe(10);
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+
+    it('still requires diagnostic on first entry when user has zero records for the subject', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-new',
+        role: 'USER',
+        student_profile: { id: 'sp-new', grade_level: 'Lớp 12' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([]);
+
+      const status = await service.getDiagnosticStatus('student-new', 'toan-hoc', 12, 'USER');
+
+      expect(status.diagnosticRequired).toBe(true);
+      expect(status.diagnosticCompleted).toBe(false);
+      expect(status.inheritedFromGrade).toBeNull();
+    });
+
+    it('generates 20-question 25-minute diagnostic with 4 Bloom levels and 3 GDPT 2018 formats', async () => {
+      const mockPool: any[] = [];
+      let seq = 1;
+      const addBatch = (
+        chapterId: number,
+        bloom: string,
+        format: QuestionFormat,
+        count: number,
+      ) => {
+        for (let i = 0; i < count; i++) {
+          mockPool.push({
+            id: `q-${seq++}`,
+            subject: 'toan-hoc',
+            grade_level: 'Lớp 12',
+            chapter_id: chapterId,
+            bloom_level: bloom,
+            topic_tag: `topic-${chapterId}`,
+            question_format: format,
+            content: `Câu hỏi ${seq}`,
+            explanation: 'Lời giải',
+            answers: [
+              { id: `a-${seq}-1`, content: 'A', is_correct: true },
+              { id: `a-${seq}-2`, content: 'B', is_correct: false },
+              { id: `a-${seq}-3`, content: 'C', is_correct: false },
+              { id: `a-${seq}-4`, content: 'D', is_correct: false },
+            ],
+          });
+        }
+      };
+
+      // Chapter 1 (TOAN_SO, HK1) & Chapter 2 (TOAN_HINH, HK1) in Toán 12
+      for (const chId of [1, 2]) {
+        addBatch(chId, 'NHAN_BIET', QuestionFormat.SINGLE_CHOICE, 4);
+        addBatch(chId, 'THONG_HIEU', QuestionFormat.SINGLE_CHOICE, 4);
+        addBatch(chId, 'THONG_HIEU', QuestionFormat.TRUE_FALSE, 2);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.SINGLE_CHOICE, 3);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.TRUE_FALSE, 2);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.SHORT_ANSWER, 2);
+        addBatch(chId, 'VAN_DUNG_CAO', QuestionFormat.SINGLE_CHOICE, 2);
+        addBatch(chId, 'VAN_DUNG_CAO', QuestionFormat.SHORT_ANSWER, 2);
+      }
+
+      prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+        if (where?.id?.in) {
+          const set = new Set(where.id.in);
+          return mockPool.filter((q) => set.has(q.id));
+        }
+        return mockPool;
+      });
+
+      const exam = await service.generateMatrixExam(null, {
+        subject: 'toan-hoc',
+        grade: 12,
+        level: 'ASSESSMENT',
+        practiceMode: 'ASSESSMENT',
+        totalQuestions: 20,
+        durationMinutes: 25,
+      } as any);
+
+      expect(exam.totalQuestions).toBe(20);
+      expect(exam.durationMinutes).toBe(25);
+      expect(exam.sections).toHaveLength(3);
+      expect(exam.sections?.[0].format).toBe(QuestionFormat.SINGLE_CHOICE);
+      expect(exam.sections?.[0].count).toBe(12);
+      expect(exam.sections?.[1].format).toBe(QuestionFormat.TRUE_FALSE);
+      expect(exam.sections?.[1].count).toBe(4);
+      expect(exam.sections?.[2].format).toBe(QuestionFormat.SHORT_ANSWER);
+      expect(exam.sections?.[2].count).toBe(4);
+
+      const bloomCounts: Record<string, number> = {};
+      for (const q of exam.questions) {
+        const b = String((q as any).bloomLevel || '');
+        bloomCounts[b] = (bloomCounts[b] || 0) + 1;
+      }
+      expect(bloomCounts.NHAN_BIET).toBe(4);
+      expect(bloomCounts.THONG_HIEU).toBe(6);
+      expect(bloomCounts.VAN_DUNG).toBe(6);
+      expect(bloomCounts.VAN_DUNG_CAO).toBe(4);
+
+      const totalMaxPts = (exam.sections || []).reduce(
+        (sum, s) => sum + s.count * s.pointsPerQuestion,
+        0,
+      );
+      expect(totalMaxPts).toBeCloseTo(10, 2);
     });
   });
 });
