@@ -1,5 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsArray,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class CreateNotificationDto {
   @ApiPropertyOptional({
@@ -69,4 +75,68 @@ export class CreateNotificationDto {
   @IsString()
   @MaxLength(500)
   link?: string;
+}
+
+export class UpdateNotificationPreferencesDto {
+  @ApiProperty({
+    description: 'Danh sách nhóm thông báo đã tắt',
+    example: ['COMMUNITY'],
+    type: [String],
+  })
+  @IsArray()
+  @IsString({ each: true })
+  mutedCategories!: string[];
+}
+
+export class CreateNotificationReportDto {
+  @ApiProperty({
+    description: 'ID thông báo bị báo cáo',
+    example: 'notif-123',
+  })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  notificationId!: string;
+
+  @ApiProperty({
+    description: 'Tiêu đề thông báo',
+    example: 'Kết quả bài thi',
+  })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  notificationTitle!: string;
+
+  @ApiPropertyOptional({ description: 'Nội dung thông báo' })
+  @IsOptional()
+  @IsString()
+  notificationMessage?: string;
+
+  @ApiPropertyOptional({
+    description: 'Nhóm thông báo',
+    example: 'LEARNING',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  notificationCategory?: string;
+
+  @ApiProperty({
+    description: 'Loại sự cố',
+    example: 'Nhấn vào thông báo bị chuyển sai trang / mục',
+  })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(255)
+  issueType!: string;
+
+  @ApiPropertyOptional({ description: 'Mô tả chi tiết sự cố' })
+  @IsOptional()
+  @IsString()
+  details?: string;
+
+  @ApiPropertyOptional({ description: 'Thời điểm báo cáo ISO string' })
+  @IsOptional()
+  @IsString()
+  reportedAt?: string;
 }

@@ -495,7 +495,7 @@ export class ExamsController {
     const userId = authUser?.id || null;
     const data = await this.examsService.getKnowledgeProfile(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {
@@ -521,7 +521,7 @@ export class ExamsController {
     const userId = authUser?.id || null;
     const data = await this.examsService.getPersonalizedRoadmap(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {

@@ -4177,18 +4177,36 @@ export class ExamsService implements OnModuleInit {
             }
           : { lightning: 0, diamonds: 0, logs: [] };
 
-      const scoreFreeDelta =
-        score >= 10 ? 2 : score >= 8.5 ? 1 : score < 5 ? -1 : 0;
-      const rewardXinPoints = score >= 8.5 ? levelInfo.rewardPoints : 0;
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
+      const scoreFreeDelta = isAssessmentLevel
+        ? 0
+        : score < 5
+          ? dto.isRemediation
+            ? 0
+            : -1
+          : !isHardLevel && score >= 10
+            ? 2
+            : !isHardLevel && score >= 8.5
+              ? 1
+              : 0;
+      const rewardXinPoints =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
       const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
       const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
       const message =
-        score >= 10
-          ? `Xuất sắc đạt 10/10! Bạn được thưởng +2 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
-          : score >= 8.5
-            ? `Chúc mừng bạn đạt ${score}/10! Nhận +1 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
-            : score < 5
-              ? `Bài thi đạt ${score}/10. Hãy ôn lại các câu sai để cải thiện điểm nhé!`
+        rewardXinPoints > 0
+          ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+          : scoreFreeDelta > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+            : scoreFreeDelta < 0
+              ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
               : `Hoàn thành bài thi với ${score}/10 điểm!`;
 
       return {
@@ -4207,7 +4225,7 @@ export class ExamsService implements OnModuleInit {
         currentPoints,
         diamonds: currentDiamonds,
         currentXinPoints: currentDiamonds,
-        quotaByLevel: this.computeQuotaByLevel(currentPoints),
+        quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
         unlockedAchievements,
         message,
       };
@@ -4215,6 +4233,8 @@ export class ExamsService implements OnModuleInit {
 
     if ((profile as any).isVirtual) {
       const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
       if (isRealOfflineUser) {
         let unlockedAchievements: any[] = [];
         if (options?.evaluateAchievements) {
@@ -4229,18 +4249,34 @@ export class ExamsService implements OnModuleInit {
             diamonds: 0,
             logs: [],
           };
-        const scoreFreeDelta =
-          score >= 10 ? 2 : score >= 8.5 ? 1 : score < 5 ? -1 : 0;
-        const rewardXinPoints = score >= 8.5 ? levelInfo.rewardPoints : 0;
+        const scoreFreeDelta = isAssessmentLevel
+          ? 0
+          : score < 5
+            ? dto.isRemediation
+              ? 0
+              : -1
+            : !isHardLevel && score >= 10
+              ? 2
+              : !isHardLevel && score >= 8.5
+                ? 1
+                : 0;
+        const rewardXinPoints =
+          !isAssessmentLevel && isHardLevel
+            ? score >= 10
+              ? 2
+              : score >= 8.5
+                ? 1
+                : 0
+            : 0;
         const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
         const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
         const message =
-          score >= 10
-            ? `Xuất sắc đạt 10/10! Bạn được thưởng +2 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
-            : score >= 8.5
-              ? `Chúc mừng bạn đạt ${score}/10! Nhận +1 Tia Sáng và +${rewardXinPoints} Ngọc Tri Thức.`
-              : score < 5
-                ? `Bài thi đạt ${score}/10. Hãy ôn lại các câu sai để cải thiện điểm nhé!`
+          rewardXinPoints > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+            : scoreFreeDelta > 0
+              ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+              : scoreFreeDelta < 0
+                ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
                 : `Hoàn thành bài thi với ${score}/10 điểm!`;
 
         return {
@@ -4260,12 +4296,20 @@ export class ExamsService implements OnModuleInit {
           currentPoints,
           diamonds: currentDiamonds,
           currentXinPoints: currentDiamonds,
-          quotaByLevel: this.computeQuotaByLevel(currentPoints),
+          quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
           unlockedAchievements,
           message,
         };
       }
 
+      const guestPreviewDiamonds =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
       return {
         logId: null,
         submissionId: dto.submissionId || null,
@@ -4278,13 +4322,13 @@ export class ExamsService implements OnModuleInit {
         pointsBefore: 9,
         entryCostDeducted: 0,
         scorePointDelta: 0,
-        rewardXinPoints: score >= 8.5 ? levelInfo.rewardPoints : 0,
+        rewardXinPoints: guestPreviewDiamonds,
         netPointDelta: 0,
         currentPoints: 9,
         diamonds: 0,
         currentXinPoints: 0,
         quotaByLevel: this.computeQuotaByLevel(9, 0),
-        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Điểm Xịn.',
+        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Tia Sáng / Ngọc Tri Thức.',
       };
     }
 
@@ -4331,26 +4375,48 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
-    // Nếu điểm >= 8.5 -> Thưởng Điểm Xịn (💎) tích lũy vĩnh viễn theo chuẩn 5 cấp độ!
-    let rewardXinPoints = 0;
-    if (score >= 8.5) {
-      rewardXinPoints = levelInfo.rewardPoints; // +2 Cơ bản, +3 Trung bình, +5 Giỏi, +10 Tỉnh, +20 Quốc gia
-    }
+    // Quy tắc cộng/trừ điểm chuẩn đồng bộ Pricing & Phòng thi:
+    // - Cơ bản (-3) & Trung bình (-4): 8.5–9.9đ -> +1 Tia Sáng; 10đ -> +2 Tia Sáng; < 5.0đ -> -1 Tia Sáng (miễn phạt nếu là bài luyện bù isRemediation)
+    // - Cấp Khó (-9: ADVANCED / PROVINCIAL / NATIONAL): 8.5–9.9đ -> +1 Ngọc Tri Thức; 10đ -> +2 Ngọc Tri Thức; < 5.0đ -> -1 Tia Sáng
+    // - Bài đánh giá năng lực (ASSESSMENT): miễn phí, không cộng/trừ
+    const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+    const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
 
+    let rewardXinPoints = 0;
     let scoreFreeDelta = 0;
     let actionType = 'SCORE_NEUTRAL_5_TO_8_5';
-    let tierLabel = 'Từ 5.0 - 8.5 điểm (Không thay đổi)';
-    let explanation = `Bạn đạt ${score}/10 điểm. Điểm làm đề Free giữ nguyên.`;
+    let tierLabel = 'Từ 5.0 - dưới 8.5 điểm (Giữ nguyên)';
+    let explanation = `Bạn đạt ${score}/10 điểm. Số dư Tia Sáng & Ngọc Tri Thức giữ nguyên.`;
 
-    if (score < 5.0) {
-      scoreFreeDelta = -1;
-      actionType = 'SCORE_PENALTY_UNDER_5';
-      tierLabel = 'Dưới 5.0 điểm (-1đ Free)';
-      explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 điểm Free (-1đ). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+    if (isAssessmentLevel) {
+      actionType = 'ASSESSMENT_COMPLETE';
+      tierLabel = 'Đánh giá năng lực (Miễn phí)';
+      explanation = `Bạn đã hoàn thành bài đánh giá năng lực với ${score}/10 điểm!`;
+    } else if (score < 5.0) {
+      if (dto.isRemediation) {
+        scoreFreeDelta = 0;
+        actionType = 'REMEDIATION_NEUTRAL';
+        tierLabel = 'Bài luyện bù (Không trừ Tia Sáng)';
+        explanation = `Bài luyện bù đạt ${score}/10 điểm. Miễn trừ phạt Tia Sáng để bạn tiếp tục củng cố kiến thức.`;
+      } else {
+        scoreFreeDelta = -1;
+        actionType = 'SCORE_PENALTY_UNDER_5';
+        tierLabel = 'Dưới 5.0 điểm (-1 Tia Sáng)';
+        explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 Tia Sáng (-1⚡). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+      }
     } else if (score >= 8.5) {
-      actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
-      tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} 💎 Điểm Xịn)`;
-      explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Điểm Xịn (💎 tích lũy vĩnh viễn)!`;
+      const rewardAmt = score >= 10.0 ? 2 : 1;
+      if (isHardLevel) {
+        rewardXinPoints = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
+        tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} Ngọc Tri Thức)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Ngọc Tri Thức (💎 tích lũy vĩnh viễn)!`;
+      } else {
+        scoreFreeDelta = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_SPARK' : 'SCORE_REWARD_8_5_SPARK';
+        tierLabel = `Đạt ${score}/10đ (+${scoreFreeDelta} Tia Sáng)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${scoreFreeDelta} Tia Sáng (⚡)!`;
+      }
     }
 
     const finalFreePoints = Math.max(0, workingFreePoints + scoreFreeDelta);
@@ -4423,7 +4489,10 @@ export class ExamsService implements OnModuleInit {
       currentPoints: updatedProfile.exam_points,
       diamonds: updatedProfile.points,
       currentXinPoints: updatedProfile.points,
-      quotaByLevel: this.computeQuotaByLevel(updatedProfile.exam_points),
+      quotaByLevel: this.computeQuotaByLevel(
+        updatedProfile.exam_points,
+        Number(updatedProfile.points ?? 0),
+      ),
       message: explanation,
     };
   }
@@ -4561,7 +4630,7 @@ export class ExamsService implements OnModuleInit {
     return this.knowledgeRoadmapService.getKnowledgeProfile({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }
@@ -4578,7 +4647,7 @@ export class ExamsService implements OnModuleInit {
     return this.knowledgeRoadmapService.getPersonalizedRoadmap({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }

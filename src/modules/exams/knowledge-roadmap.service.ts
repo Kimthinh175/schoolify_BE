@@ -571,30 +571,40 @@ export class KnowledgeRoadmapService {
         }
 
         const bloomLevel = this.normalizeBloomLevel(
-          q.bloomLevel || q.difficulty || q.cognitiveTag,
+          q.bloomLevel || q.bloom_level || q.difficulty || q.cognitiveTag,
         );
-        const chapterId = Number(q.chapterId || defaultChapterId || 1);
+        const chapterId = Number(q.chapterId || q.chapter_id || defaultChapterId || 1);
         const seeds = this.getCurriculumSeeds(subject, grade);
+        const matchedSeed = seeds.find((s) => s.chapterId === chapterId);
         const fallbackTopic =
-          seeds.find((s) => s.chapterId === chapterId)?.topicTag ||
+          matchedSeed?.topicTag ||
           seeds[0]?.topicTag ||
           `Chuyên đề Chương ${chapterId}`;
 
-        const topicTag = String(q.topicTag || fallbackTopic).trim();
-        const trapTag = q.trapTag ? String(q.trapTag).trim() : undefined;
+        const topicTag = String(q.topicTag || q.topic_tag || fallbackTopic).trim();
+        const rawTrap = q.trapTag || q.trap_tag;
+        const trapTag = rawTrap ? String(rawTrap).trim() : undefined;
+        const resolvedChapterName =
+          q.chapterName ||
+          q.chapter_name ||
+          matchedSeed?.chapterName ||
+          (chapterId === defaultChapterId ? defaultChapterName : `Chương ${chapterId}`);
 
         outcomes.push({
           questionId: qId || undefined,
           subject,
           grade,
           chapterId,
-          chapterName: q.chapterName || defaultChapterName,
+          chapterName: resolvedChapterName,
           topicTag,
           trapTag,
           bloomLevel,
           isCorrect,
           isRemediation: false,
-          timeSpentSeconds: avgTimePerQ,
+          timeSpentSeconds: Math.max(
+            1,
+            Number(q.timeSpentSeconds || detail?.timeSpentSeconds || avgTimePerQ),
+          ),
           attemptedAt,
         });
       }
@@ -921,13 +931,33 @@ export class KnowledgeRoadmapService {
    * Tự động backfill dữ liệu từ các bản ghi `exam_submissions` đã có trong PostgreSQL
    * nếu học sinh đã từng thi nhưng bảng `student_topic_masteries` chưa có dữ liệu.
    */
+  private isAllSubjectsQuery(subjectSlug?: string): boolean {
+    if (!subjectSlug) return true;
+    const norm = subjectSlug.trim().toLowerCase();
+    return (
+      norm === '' ||
+      norm === 'all' ||
+      norm === 'tat-ca' ||
+      norm === 'tat-ca-mon' ||
+      norm === 'all-subjects'
+    );
+  }
+
   async ensureBackfilledFromSubmissions(
     studentProfileId: string,
     subjectSlug?: string,
     grade?: number,
   ): Promise<void> {
+    const isAll = this.isAllSubjectsQuery(subjectSlug);
+    const normSubj = !isAll && subjectSlug ? this.normalizeSubjectSlug(subjectSlug) : undefined;
+    const targetGrade = grade ? Number(grade) : undefined;
+
     const existingCount = await this.prisma.studentTopicMastery.count({
-      where: { student_id: studentProfileId },
+      where: {
+        student_id: studentProfileId,
+        ...(normSubj ? { subject: normSubj } : {}),
+        ...(targetGrade ? { grade: targetGrade } : {}),
+      },
     });
 
     if (existingCount > 0) {
@@ -936,8 +966,24 @@ export class KnowledgeRoadmapService {
 
     const submissions = await this.prisma.examSubmission.findMany({
       where: { student_id: studentProfileId },
+      include: {
+        answers: {
+          include: {
+            question: {
+              select: {
+                id: true,
+                subject: true,
+                grade: true,
+                chapter_id: true,
+                bloom_level: true,
+                topic_tag: true,
+              },
+            },
+          },
+        },
+      },
       orderBy: { submitted_at: 'asc' },
-      take: 50,
+      take: 100,
     });
 
     if (submissions.length === 0) {
@@ -947,15 +993,60 @@ export class KnowledgeRoadmapService {
     const allOutcomes: QuestionAttemptOutcome[] = [];
     for (const sub of submissions) {
       const snap = (sub.snapshot_data || {}) as Record<string, any>;
-      const extracted = this.extractOutcomesFromSubmission({
-        subjectSlug: snap.subjectSlug || subjectSlug || 'toan-hoc',
-        grade: Number(snap.grade || grade || 12),
+      const snapSubj = snap.subjectSlug || snap.subject || normSubj || 'toan-hoc';
+      const snapGrade = Number(snap.grade || targetGrade || 12);
+      const totalTime = Number(sub.time_spent_seconds || snap.timeSpentSeconds || 600);
+
+      let extracted = this.extractOutcomesFromSubmission({
+        subjectSlug: snapSubj,
+        grade: snapGrade,
         chapterId: Number(snap.chapterId || 1),
-        timeSpentSeconds: Number(sub.time_spent_seconds || snap.timeSpentSeconds || 600),
+        timeSpentSeconds: totalTime,
         details: snap.details || [],
         snapshotData: snap,
         submittedAt: sub.submitted_at ? sub.submitted_at.toISOString() : undefined,
       });
+
+      // Fallback sang bảng SubmissionAnswer + Question thực tế trong PostgreSQL nếu snapshot không đủ chi tiết từng câu
+      if (extracted.length === 0 && Array.isArray(sub.answers) && sub.answers.length > 0) {
+        const avgTimePerQ = Math.max(5, Math.round(totalTime / sub.answers.length));
+        const attemptedAt = sub.submitted_at
+          ? sub.submitted_at.toISOString()
+          : new Date().toISOString();
+
+        extracted = sub.answers.map((ans) => {
+          const q = ans.question;
+          const qSubj = this.normalizeSubjectSlug(q?.subject || snapSubj);
+          const qGrade = Number(q?.grade || snapGrade || 12);
+          const qChapterId = Number(q?.chapter_id || snap.chapterId || 1);
+          const seeds = this.getCurriculumSeeds(qSubj, qGrade);
+          const matchedSeed = seeds.find((s) => s.chapterId === qChapterId);
+          return {
+            questionId: ans.question_id,
+            subject: qSubj,
+            grade: qGrade,
+            chapterId: qChapterId,
+            chapterName: matchedSeed?.chapterName || `Chương ${qChapterId}`,
+            topicTag: String(
+              q?.topic_tag || matchedSeed?.topicTag || `Chuyên đề Chương ${qChapterId}`,
+            ).trim(),
+            bloomLevel: this.normalizeBloomLevel(q?.bloom_level),
+            isCorrect: Boolean(ans.is_correct),
+            isRemediation: false,
+            timeSpentSeconds: avgTimePerQ,
+            attemptedAt,
+          };
+        });
+      }
+
+      if (normSubj || targetGrade) {
+        extracted = extracted.filter(
+          (o) =>
+            (!normSubj || o.subject === normSubj) &&
+            (!targetGrade || o.grade === targetGrade),
+        );
+      }
+
       allOutcomes.push(...extracted);
     }
 
@@ -1337,33 +1428,70 @@ export class KnowledgeRoadmapService {
     subjectSlug?: string;
     grade?: number;
   }) {
-    const subject = this.normalizeSubjectSlug(params.subjectSlug || 'toan-hoc');
+    const isAllSubjects = this.isAllSubjectsQuery(params.subjectSlug);
+    const subject = isAllSubjects ? 'all' : this.normalizeSubjectSlug(params.subjectSlug!);
     const grade = Number(params.grade || 12);
 
-    await this.ensureBackfilledFromSubmissions(params.studentProfileId, subject, grade);
+    await this.ensureBackfilledFromSubmissions(
+      params.studentProfileId,
+      isAllSubjects ? undefined : subject,
+      grade,
+    );
 
-    const [masteries, totalSubmissionsCount, behaviorLogs] = await Promise.all([
+    const [masteries, rawSubmissions, behaviorLogs, diagnostics] = await Promise.all([
       this.prisma.studentTopicMastery.findMany({
         where: {
           student_id: params.studentProfileId,
-          subject,
+          ...(isAllSubjects ? {} : { subject }),
           grade,
         },
         orderBy: [{ mastery_score: 'asc' }, { updated_at: 'desc' }],
       }),
-      this.prisma.examSubmission.count({
+      this.prisma.examSubmission.findMany({
         where: { student_id: params.studentProfileId },
+        select: { id: true, snapshot_data: true },
       }),
       this.prisma.studentBehaviorHistory.findMany({
         where: {
           student_id: params.studentProfileId,
-          subject,
+          ...(isAllSubjects ? {} : { subject }),
           grade,
         },
         orderBy: { created_at: 'desc' },
         take: 25,
       }),
+      this.prisma.studentSubjectDiagnostic.findMany({
+        where: {
+          student_id: params.studentProfileId,
+          ...(isAllSubjects ? {} : { subject }),
+          grade,
+        },
+        orderBy: { completed_at: 'desc' },
+      }),
     ]);
+
+    const totalSubmissionsCount = rawSubmissions.filter((sub) => {
+      const snap = (sub.snapshot_data || {}) as Record<string, any>;
+      const snapGrade = snap.grade ? Number(snap.grade) : grade;
+      if (snapGrade !== grade) return false;
+      if (!isAllSubjects && snap.subjectSlug) {
+        return this.normalizeSubjectSlug(String(snap.subjectSlug)) === subject;
+      }
+      return true;
+    }).length;
+
+    const latestDiag = diagnostics[0] || null;
+    const diagnosticResult = latestDiag
+      ? {
+          subject: latestDiag.subject,
+          grade: latestDiag.grade,
+          assignedLevel: latestDiag.assigned_level,
+          overallScore: Number(latestDiag.overall_score || 0),
+          trackScores: latestDiag.track_scores || null,
+          bloomBreakdown: latestDiag.bloom_breakdown || null,
+          completedAt: latestDiag.completed_at,
+        }
+      : null;
 
     let totalAttempted = 0;
     let totalCorrect = 0;
@@ -1519,8 +1647,24 @@ export class KnowledgeRoadmapService {
     }));
 
     // Kết hợp với danh mục khung chương trình để biết cả các chuyên đề UNTESTED
-    const curriculumSeeds = this.getCurriculumSeeds(subject, grade);
-    const masteryByTag = new Map(masteries.map((m) => [m.topic_tag, m]));
+    const seedSubjects = isAllSubjects
+      ? Array.from(
+          new Set([
+            ...masteries.map((m) => m.subject),
+            ...(masteries.length === 0 ? ['toan-hoc'] : []),
+          ]),
+        )
+      : [subject];
+
+    const curriculumSeedsWithSubject = seedSubjects.flatMap((subjSlug) =>
+      this.getCurriculumSeeds(subjSlug, grade).map((s) => ({
+        ...s,
+        subject: subjSlug,
+      })),
+    );
+    const masteryByKey = new Map(
+      masteries.map((m) => [`${m.subject}::${m.topic_tag}`, m]),
+    );
 
     const allTopicItems = [
       ...masteries.map((m) => {
@@ -1575,11 +1719,11 @@ export class KnowledgeRoadmapService {
           lastPracticedAt: m.last_practiced_at,
         };
       }),
-      ...curriculumSeeds
-        .filter((s) => !masteryByTag.has(s.topicTag))
+      ...curriculumSeedsWithSubject
+        .filter((s) => !masteryByKey.has(`${s.subject}::${s.topicTag}`))
         .map((s) => ({
-          id: `untested-${subject}-${grade}-${s.chapterId}-${s.topicTag}`,
-          subject,
+          id: `untested-${s.subject}-${grade}-${s.chapterId}-${s.topicTag}`,
+          subject: s.subject,
           grade,
           chapterId: s.chapterId,
           chapterName: s.chapterName,
@@ -1642,6 +1786,7 @@ export class KnowledgeRoadmapService {
         },
       },
       behaviorSummary,
+      diagnosticResult,
       recentBehaviorHistory: formattedBehaviorHistory,
       bloomStats,
       frequentTraps: Object.values(globalTraps)
@@ -1666,26 +1811,54 @@ export class KnowledgeRoadmapService {
     subjectSlug?: string;
     grade?: number;
   }) {
-    const subject = this.normalizeSubjectSlug(params.subjectSlug || 'toan-hoc');
+    const isAllSubjects = this.isAllSubjectsQuery(params.subjectSlug);
+    const subject = isAllSubjects ? 'all' : this.normalizeSubjectSlug(params.subjectSlug!);
     const grade = Number(params.grade || 12);
 
-    await this.ensureBackfilledFromSubmissions(params.studentProfileId, subject, grade);
+    await this.ensureBackfilledFromSubmissions(
+      params.studentProfileId,
+      isAllSubjects ? undefined : subject,
+      grade,
+    );
 
     let steps = await this.prisma.studentRoadmapStep.findMany({
       where: {
         student_id: params.studentProfileId,
-        subject,
+        ...(isAllSubjects ? {} : { subject }),
         grade,
       },
       orderBy: [{ phase: 'asc' }, { step_order: 'asc' }],
     });
 
     if (steps.length === 0) {
-      steps = await this.rebuildPersonalizedRoadmap(
-        params.studentProfileId,
-        subject,
-        grade,
-      );
+      if (isAllSubjects) {
+        const activeSubjects = await this.prisma.studentTopicMastery.findMany({
+          where: { student_id: params.studentProfileId, grade },
+          distinct: ['subject'],
+          select: { subject: true },
+        });
+        const targets =
+          activeSubjects.length > 0
+            ? activeSubjects.map((s) => s.subject)
+            : ['toan-hoc'];
+        const rebuilt: typeof steps = [];
+        for (const s of targets) {
+          rebuilt.push(
+            ...(await this.rebuildPersonalizedRoadmap(
+              params.studentProfileId,
+              s,
+              grade,
+            )),
+          );
+        }
+        steps = rebuilt;
+      } else {
+        steps = await this.rebuildPersonalizedRoadmap(
+          params.studentProfileId,
+          subject,
+          grade,
+        );
+      }
     }
 
     const profileData = await this.getKnowledgeProfile(params);

@@ -748,6 +748,13 @@ export class ForumPostsService {
               role: authorRoleCode,
               role_label: authorRoleLabel,
               grade: authorGradeLabel,
+              grade_level:
+                post.author.student_profile?.grade_level || authorGradeLabel,
+              school_name: post.author.student_profile?.school_name || null,
+              equipped_frame:
+                post.author.student_profile?.equipped_frame || null,
+              equipped_avatar_frame:
+                post.author.student_profile?.equipped_avatar_frame || null,
               badge_title:
                 ownedBadge?.badgeTitle ||
                 post.author.student_profile?.equipped_frame ||
@@ -937,7 +944,7 @@ export class ForumPostsService {
               select: {
                 ...AUTHOR_SELECT,
                 student_profile: {
-                  select: { grade_level: true, equipped_frame: true },
+                  select: { grade_level: true, school_name: true, equipped_frame: true, equipped_avatar_frame: true },
                 },
               },
             },
@@ -1130,7 +1137,7 @@ export class ForumPostsService {
             select: {
               ...AUTHOR_SELECT,
               student_profile: {
-                select: { grade_level: true, equipped_frame: true },
+                select: { grade_level: true, school_name: true, equipped_frame: true, equipped_avatar_frame: true },
               },
             },
           },
@@ -1363,7 +1370,7 @@ export class ForumPostsService {
             select: {
               ...AUTHOR_SELECT,
               student_profile: {
-                select: { grade_level: true, equipped_frame: true },
+                select: { grade_level: true, school_name: true, equipped_frame: true, equipped_avatar_frame: true },
               },
             },
           },
@@ -1664,7 +1671,7 @@ export class ForumPostsService {
             select: {
               ...AUTHOR_SELECT,
               student_profile: {
-                select: { grade_level: true, equipped_frame: true },
+                select: { grade_level: true, school_name: true, equipped_frame: true, equipped_avatar_frame: true },
               },
             },
           },
@@ -2615,7 +2622,7 @@ export class ForumPostsService {
                 select: {
                   ...AUTHOR_SELECT,
                   student_profile: {
-                    select: { grade_level: true, equipped_frame: true },
+                    select: { grade_level: true, school_name: true, equipped_frame: true, equipped_avatar_frame: true },
                   },
                 },
               },

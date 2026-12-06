@@ -756,7 +756,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       expect(p2.points).toBe(105);
     });
 
-    it('allows exam score rewards to exceed package daily cap (50 -> 52 on 10-point BASIC exam)', async () => {
+    it('allows HARD exam score rewards to exceed package daily cap (50 -> 52 on 10-point ADVANCED exam) and rewards Tia Sang on BASIC', async () => {
       prisma.studentProfile.findUnique.mockResolvedValueOnce({
         id: 'sp-50k-exam',
         user_id: 'u-50k-exam',
@@ -772,13 +772,68 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
         ...data,
       }));
 
-      const settled = await service.settleExamSubmissionPoints('u-50k-exam', {
-        level: 'BASIC',
+      const settledHard = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'ADVANCED',
         score: 10,
-        examTitle: 'Đề luyện Toán 12',
+        examTitle: 'Đề luyện Toán 12 Nâng cao',
       } as any);
 
-      expect(settled.diamonds).toBe(52);
+      expect(settledHard.rewardXinPoints).toBe(2);
+      expect(settledHard.diamonds).toBe(52);
+      expect(settledHard.scorePointDelta).toBe(0);
+
+      // BASIC 10/10 awards +2 Tia Sang (0 diamonds)
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 15,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settledBasic = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'BASIC',
+        score: 10,
+        examTitle: 'Đề luyện Toán 12 Cơ bản',
+      } as any);
+
+      expect(settledBasic.scorePointDelta).toBe(2);
+      expect(settledBasic.rewardXinPoints).toBe(0);
+      expect(settledBasic.currentPoints).toBe(17);
+      expect(settledBasic.diamonds).toBe(52);
+
+      // Remediation < 5.0 does NOT deduct Tia Sang
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 10,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settledRemediation = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'BASIC',
+        score: 3.5,
+        isRemediation: true,
+        examTitle: 'Bài luyện bù chuyên đề',
+      } as any);
+
+      expect(settledRemediation.scorePointDelta).toBe(0);
+      expect(settledRemediation.currentPoints).toBe(10);
     });
   });
 

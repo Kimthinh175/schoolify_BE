@@ -1,4 +1,9 @@
-import { Injectable, ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  ConflictException,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -390,6 +395,13 @@ export class UsersService {
     return Number.isNaN(d.getTime()) ? undefined : d;
   }
 
+  private normalizeOptionalText(raw?: string | null): string | null | undefined {
+    if (raw === undefined) return undefined;
+    if (raw === null) return null;
+    const trimmed = String(raw).trim();
+    return trimmed === '' ? null : trimmed;
+  }
+
   async updateUser(
     id: string,
     data: {
@@ -433,8 +445,44 @@ export class UsersService {
       systemRoleUpdate = SystemRole.USER;
     }
 
-    const avatarUrl =
-      data.avatar_url !== undefined ? data.avatar_url : data.avatarUrl;
+    if (data.fullname !== undefined) {
+      const trimmedName = String(data.fullname || '').trim();
+      if (trimmedName.length < 2) {
+        throw new BadRequestException('Họ và tên phải có ít nhất 2 ký tự');
+      }
+      data.fullname = trimmedName;
+    }
+
+    let normalizedPhone: string | null | undefined = undefined;
+    if (data.phone !== undefined) {
+      const trimmedPhone = String(data.phone || '').trim();
+      if (trimmedPhone === '') {
+        normalizedPhone = null;
+      } else {
+        const digitsOnly = trimmedPhone.replace(/[\s.-]/g, '');
+        if (!/^(0|\+84)[0-9]{8,10}$/.test(digitsOnly)) {
+          throw new BadRequestException(
+            'Số điện thoại không đúng định dạng (ví dụ: 0912345678)',
+          );
+        }
+        if (typeof this.prisma.user.findFirst === 'function') {
+          const phoneOwner = await this.prisma.user.findFirst({
+            where: { phone: digitsOnly, NOT: { id } },
+            select: { id: true },
+          });
+          if (phoneOwner) {
+            throw new BadRequestException(
+              'Số điện thoại này đã được sử dụng bởi tài khoản khác',
+            );
+          }
+        }
+        normalizedPhone = digitsOnly;
+      }
+    }
+
+    const avatarUrl = this.normalizeOptionalText(
+      data.avatar_url !== undefined ? data.avatar_url : data.avatarUrl,
+    );
     const examPoints =
       data.exam_points !== undefined ? data.exam_points : data.examPoints;
     const dateOfBirth = this.parseOptionalDate(
@@ -443,12 +491,16 @@ export class UsersService {
     const gradeLevel = this.normalizeGradeLevel(
       data.grade_level !== undefined ? data.grade_level : data.gradeLevel,
     );
-    const schoolName =
-      data.school_name !== undefined ? data.school_name : data.schoolName;
-    const equippedFrame =
+    const schoolName = this.normalizeOptionalText(
+      data.school_name !== undefined ? data.school_name : data.schoolName,
+    );
+    const province = this.normalizeOptionalText(data.province);
+    const bio = this.normalizeOptionalText(data.bio);
+    const equippedFrame = this.normalizeOptionalText(
       data.equipped_frame !== undefined
         ? data.equipped_frame
-        : data.equippedFrame;
+        : data.equippedFrame,
+    );
     const activePackage =
       data.active_package !== undefined
         ? data.active_package
@@ -465,8 +517,8 @@ export class UsersService {
       ...(dateOfBirth !== undefined ? { date_of_birth: dateOfBirth } : {}),
       ...(gradeLevel !== undefined ? { grade_level: gradeLevel } : {}),
       ...(schoolName !== undefined ? { school_name: schoolName } : {}),
-      ...(data.province !== undefined ? { province: data.province } : {}),
-      ...(data.bio !== undefined ? { bio: data.bio } : {}),
+      ...(province !== undefined ? { province } : {}),
+      ...(bio !== undefined ? { bio } : {}),
       ...(equippedFrame !== undefined ? { equipped_frame: equippedFrame } : {}),
       ...(activePackage !== undefined ? { active_package: activePackage } : {}),
       ...(packageExpiresAt !== undefined
@@ -499,7 +551,7 @@ export class UsersService {
       where: { id },
       data: {
         ...(data.fullname !== undefined ? { fullname: data.fullname } : {}),
-        ...(data.phone !== undefined ? { phone: data.phone } : {}),
+        ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
         ...(avatarUrl !== undefined ? { avatar_url: avatarUrl } : {}),
         ...(data.status !== undefined ? { status: data.status } : {}),
         ...(systemRoleUpdate !== undefined ? { role: systemRoleUpdate } : {}),

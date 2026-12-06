@@ -1085,6 +1085,15 @@ export class CatalogService {
   /**
    * Bảng xếp hạng Học sinh (Leaderboard) từ PostgreSQL (hỗ trợ lọc grade, search, timeframe)
    */
+  private removeVietnameseAccents(str: string): string {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase();
+  }
+
   async getLeaderboard(params?: { timeframe?: string; grade?: string; search?: string }) {
     const students = await this.prisma.studentProfile.findMany({
       include: {
@@ -1116,7 +1125,7 @@ export class CatalogService {
             )
           : 8.5;
 
-      const schoolName = 'THPT Chuyên Schoolify';
+      const schoolName = st.school_name || 'THPT Chuyên Schoolify';
       const gradeMatch = String(st.grade_level || '12').match(/\d+/);
       const numericGrade = gradeMatch ? Number(gradeMatch[0]) : 12;
 
@@ -1128,9 +1137,13 @@ export class CatalogService {
         email: st.user.email,
         avatarUrl: st.user.avatar_url,
         schoolName,
-        gradeLevel: String(numericGrade),
+        province: st.province || null,
+        equippedFrame: st.equipped_frame || null,
+        equippedAvatarFrame: st.equipped_avatar_frame || null,
+        gradeLevel: st.grade_level || `Lớp ${numericGrade}`,
         grade: numericGrade,
         points: Number(st.points || 0),
+        gems: Number(st.points || 0),
         examPoints: Number(st.exam_points ?? 9),
         totalExams,
         avgScore,
@@ -1139,13 +1152,15 @@ export class CatalogService {
     });
 
     const gradeFilter = params?.grade ? String(params.grade).match(/\d+/)?.[0] : undefined;
-    const searchLower = params?.search?.trim().toLowerCase();
+    const searchNorm = params?.search ? this.removeVietnameseAccents(params.search.trim()) : '';
 
     const filtered = mapped.filter((entry) => {
-      if (gradeFilter && entry.gradeLevel !== gradeFilter) return false;
-      if (searchLower) {
-        const hay = `${entry.fullname} ${entry.schoolName} ${entry.email}`.toLowerCase();
-        if (!hay.includes(searchLower)) return false;
+      if (gradeFilter && String(entry.grade) !== gradeFilter) return false;
+      if (searchNorm) {
+        const hay = this.removeVietnameseAccents(
+          `${entry.fullname} ${entry.schoolName} ${entry.province || ''} ${entry.email}`,
+        );
+        if (!hay.includes(searchNorm)) return false;
       }
       return true;
     });
@@ -2393,44 +2408,53 @@ export class CatalogService {
       clientLanguage,
     );
 
-    const visit = await this.prisma.webVisitLog.create({
-      data: {
-        path: cleanPath,
-        page_title: payload?.pageTitle ? String(payload.pageTitle).slice(0, 255) : null,
-        user_id: validUuid,
-        user_role: String(payload?.userRole || (validUuid ? 'STUDENT' : 'GUEST')).slice(0, 32),
-        session_id: payload?.sessionId ? String(payload.sessionId).slice(0, 128) : `ses-${Date.now()}`,
-        device_type: parsedDevice.deviceType,
-        os_name: parsedDevice.osName.slice(0, 64),
-        browser_name: parsedDevice.browserName.slice(0, 64),
-        device_model: parsedDevice.deviceModel.slice(0, 128),
-        screen_resolution: payload?.screenResolution
-          ? String(payload.screenResolution).slice(0, 32)
-          : null,
-        ip_address: ipAddress ? ipAddress.slice(0, 64) : null,
-        country_code: geo.countryCode ? geo.countryCode.slice(0, 8) : null,
-        country_name: geo.countryName ? geo.countryName.slice(0, 64) : null,
-        region_name: geo.regionName ? geo.regionName.slice(0, 128) : null,
-        city_name: geo.cityName ? geo.cityName.slice(0, 128) : null,
-        isp_name: geo.ispName ? geo.ispName.slice(0, 128) : null,
-        timezone: geo.timezone ? geo.timezone.slice(0, 64) : null,
-        language: clientLanguage ? String(clientLanguage).slice(0, 32) : null,
-        referrer: payload?.referrer ? String(payload.referrer).slice(0, 512) : null,
-        user_agent: rawUa ? String(rawUa) : null,
-      },
-    });
+    try {
+      const visit = await this.prisma.webVisitLog.create({
+        data: {
+          path: cleanPath,
+          page_title: payload?.pageTitle ? String(payload.pageTitle).slice(0, 255) : null,
+          user_id: validUuid,
+          user_role: String(payload?.userRole || (validUuid ? 'STUDENT' : 'GUEST')).slice(0, 32),
+          session_id: payload?.sessionId ? String(payload.sessionId).slice(0, 128) : `ses-${Date.now()}`,
+          device_type: parsedDevice.deviceType,
+          os_name: parsedDevice.osName.slice(0, 64),
+          browser_name: parsedDevice.browserName.slice(0, 64),
+          device_model: parsedDevice.deviceModel.slice(0, 128),
+          screen_resolution: payload?.screenResolution
+            ? String(payload.screenResolution).slice(0, 32)
+            : null,
+          ip_address: ipAddress ? ipAddress.slice(0, 64) : null,
+          country_code: geo.countryCode ? geo.countryCode.slice(0, 8) : null,
+          country_name: geo.countryName ? geo.countryName.slice(0, 64) : null,
+          region_name: geo.regionName ? geo.regionName.slice(0, 128) : null,
+          city_name: geo.cityName ? geo.cityName.slice(0, 128) : null,
+          isp_name: geo.ispName ? geo.ispName.slice(0, 128) : null,
+          timezone: geo.timezone ? geo.timezone.slice(0, 64) : null,
+          language: clientLanguage ? String(clientLanguage).slice(0, 32) : null,
+          referrer: payload?.referrer ? String(payload.referrer).slice(0, 512) : null,
+          user_agent: rawUa ? String(rawUa) : null,
+        },
+      });
 
-    return {
-      recorded: true,
-      visitId: visit.id,
-      path: visit.path,
-      deviceType: visit.device_type,
-      osName: visit.os_name,
-      browserName: visit.browser_name,
-      cityName: visit.city_name,
-      countryName: visit.country_name,
-      createdAt: visit.created_at,
-    };
+      return {
+        recorded: true,
+        visitId: visit.id,
+        path: visit.path,
+        deviceType: visit.device_type,
+        osName: visit.os_name,
+        browserName: visit.browser_name,
+        cityName: visit.city_name,
+        countryName: visit.country_name,
+        createdAt: visit.created_at,
+      };
+    } catch (err: any) {
+      return {
+        recorded: false,
+        fallback: true,
+        ignoredReason: err?.message || 'ANALYTICS_TABLE_UNAVAILABLE',
+        path: cleanPath,
+      };
+    }
   }
 
   /**
@@ -3795,6 +3819,7 @@ export class CatalogService {
           ?.createForUser({
             userId: entry.userId,
             type: 'success',
+            category: 'REWARD',
             title: `Chúc mừng Top ${entry.rank} ${season.name}!`,
             message: `Bạn nhận được +${award} Ngọc Tri Thức và danh hiệu "${tier.badgeName || 'Xuất Sắc'}".`,
             link: '/leaderboard',

@@ -365,6 +365,13 @@ export class SettleExamPointsDto {
   @IsOptional()
   deductEntryCost?: boolean;
 
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Nếu true thì miễn trừ hình phạt -1 Tia Sáng khi điểm < 5.0 (dành cho bài luyện bù Remediation)',
+  })
+  @IsOptional()
+  isRemediation?: boolean;
+
   @ApiPropertyOptional({ description: 'ID người dùng (tùy chọn nếu đã có JWT)' })
   @IsOptional()
   @IsString()
