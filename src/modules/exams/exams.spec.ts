@@ -5,10 +5,15 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHmac } from 'crypto';
-import { QuestionFormat } from '@prisma/client';
+import { BloomLevel, QuestionFormat } from '@prisma/client';
 import { ExamsService } from './exams.service';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  ensureGrade1011BloomBankSeeded,
+  GRADE10_11_BLOOM_SEED_ITEMS,
+} from './grade10-11-bloom-seed.constant';
+import { getCurriculumChapters } from './curriculum-chapters.constant';
 
 function signTestJwt(payload: Record<string, any>): string {
   const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
@@ -942,6 +947,207 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
         0,
       );
       expect(totalMaxPts).toBeCloseTo(10, 2);
+    });
+  });
+
+  describe('Grade 10 & 11 Bloom Question Bank Seed (256 Questions)', () => {
+    it('contains exactly 256 unique questions evenly split across subjects, grades, 4 Bloom levels, and 3 GDPT formats', () => {
+      expect(GRADE10_11_BLOOM_SEED_ITEMS).toHaveLength(256);
+
+      const idSet = new Set(GRADE10_11_BLOOM_SEED_ITEMS.map((q) => q.id));
+      expect(idSet.size).toBe(256);
+
+      const combos: Array<{ subject: 'toan-hoc' | 'tin-hoc'; grade: 10 | 11 }> = [
+        { subject: 'toan-hoc', grade: 10 },
+        { subject: 'toan-hoc', grade: 11 },
+        { subject: 'tin-hoc', grade: 10 },
+        { subject: 'tin-hoc', grade: 11 },
+      ];
+
+      for (const { subject, grade } of combos) {
+        const items = GRADE10_11_BLOOM_SEED_ITEMS.filter(
+          (q) => q.subject === subject && q.grade === grade,
+        );
+        expect(items).toHaveLength(64);
+
+        const chapters = getCurriculumChapters(subject, grade);
+        const chapterById = new Map(chapters.map((c) => [c.id, c]));
+
+        const bloomCounts: Record<string, number> = {};
+        const formatCounts: Record<string, number> = {};
+        const chapterCounts: Record<number, number> = {};
+        const trackBloomCounts: Record<string, Record<string, number>> = {};
+
+        for (const q of items) {
+          const ch = chapterById.get(q.chapterId);
+          expect(ch).toBeDefined();
+
+          bloomCounts[q.bloomLevel] = (bloomCounts[q.bloomLevel] || 0) + 1;
+          formatCounts[q.questionFormat] = (formatCounts[q.questionFormat] || 0) + 1;
+          chapterCounts[q.chapterId] = (chapterCounts[q.chapterId] || 0) + 1;
+
+          const trackKey = ch!.track;
+          trackBloomCounts[trackKey] = trackBloomCounts[trackKey] || {};
+          trackBloomCounts[trackKey][q.bloomLevel] =
+            (trackBloomCounts[trackKey][q.bloomLevel] || 0) + 1;
+
+          expect(q.title.trim().length).toBeGreaterThan(0);
+          expect(q.question.trim().length).toBeGreaterThan(0);
+          expect(q.explanation.trim().length).toBeGreaterThan(0);
+
+          if (q.questionFormat === QuestionFormat.SINGLE_CHOICE) {
+            expect(q.defaultPoints).toBe(0.25);
+            expect(q.choices).toHaveLength(4);
+            expect(q.choices?.map((c) => c.key)).toEqual(['A', 'B', 'C', 'D']);
+            expect(['A', 'B', 'C', 'D']).toContain(q.correctChoice);
+          } else if (q.questionFormat === QuestionFormat.TRUE_FALSE) {
+            expect(q.defaultPoints).toBe(1.0);
+            expect(q.statements).toHaveLength(4);
+            expect(q.statements?.map((s) => s.subId)).toEqual(['a', 'b', 'c', 'd']);
+            for (const st of q.statements || []) {
+              expect(st.statement.trim().length).toBeGreaterThan(0);
+              expect(st.explain.trim().length).toBeGreaterThan(0);
+            }
+          } else if (q.questionFormat === QuestionFormat.SHORT_ANSWER) {
+            expect(q.defaultPoints).toBe(0.5);
+            expect((q.shortAnswerCorrect || '').trim().length).toBeGreaterThan(0);
+          }
+        }
+
+        // Exact 16 per Bloom level
+        expect(bloomCounts[BloomLevel.NHAN_BIET]).toBe(16);
+        expect(bloomCounts[BloomLevel.THONG_HIEU]).toBe(16);
+        expect(bloomCounts[BloomLevel.VAN_DUNG]).toBe(16);
+        expect(bloomCounts[BloomLevel.VAN_DUNG_CAO]).toBe(16);
+
+        // Exact 36 SC / 14 TF / 14 SA
+        expect(formatCounts[QuestionFormat.SINGLE_CHOICE]).toBe(36);
+        expect(formatCounts[QuestionFormat.TRUE_FALSE]).toBe(14);
+        expect(formatCounts[QuestionFormat.SHORT_ANSWER]).toBe(14);
+
+        // Every curriculum chapter covered
+        for (const ch of chapters) {
+          expect(chapterCounts[ch.id]).toBeGreaterThanOrEqual(1);
+        }
+
+        // For Toán, exact 32 TOAN_SO (8/8/8/8) + 32 TOAN_HINH (8/8/8/8)
+        if (subject === 'toan-hoc') {
+          for (const track of ['TOAN_SO', 'TOAN_HINH']) {
+            expect(trackBloomCounts[track][BloomLevel.NHAN_BIET]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.THONG_HIEU]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.VAN_DUNG]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.VAN_DUNG_CAO]).toBe(8);
+          }
+        }
+      }
+    });
+
+    it('ensureGrade1011BloomBankSeeded skips fast when all 256 IDs exist and only upserts missing ones', async () => {
+      const mockPrisma: any = {
+        question: {
+          findMany: jest.fn(),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        answer: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+          createMany: jest.fn().mockResolvedValue({ count: 4 }),
+        },
+      };
+
+      // Case 1: all 256 already exist -> 0 upserts
+      mockPrisma.question.findMany.mockResolvedValueOnce(
+        GRADE10_11_BLOOM_SEED_ITEMS.map((q) => ({ id: q.id })),
+      );
+      const skippedCount = await ensureGrade1011BloomBankSeeded(mockPrisma);
+      expect(skippedCount).toBe(0);
+      expect(mockPrisma.question.upsert).not.toHaveBeenCalled();
+
+      // Case 2: 253 exist, 3 missing -> only upserts the 3 missing items
+      mockPrisma.question.findMany.mockResolvedValueOnce(
+        GRADE10_11_BLOOM_SEED_ITEMS.slice(3).map((q) => ({ id: q.id })),
+      );
+      const resumedCount = await ensureGrade1011BloomBankSeeded(mockPrisma);
+      expect(resumedCount).toBe(3);
+      expect(mockPrisma.question.upsert).toHaveBeenCalledTimes(3);
+    });
+
+    it('generates exact 20q/25m 4-Bloom 3-format diagnostic exams from seeded Grade 10 & 11 pools', async () => {
+      const combos: Array<{ subject: 'toan-hoc' | 'tin-hoc'; grade: 10 | 11 }> = [
+        { subject: 'toan-hoc', grade: 10 },
+        { subject: 'toan-hoc', grade: 11 },
+        { subject: 'tin-hoc', grade: 10 },
+        { subject: 'tin-hoc', grade: 11 },
+      ];
+
+      for (const { subject, grade } of combos) {
+        const pool = GRADE10_11_BLOOM_SEED_ITEMS.filter(
+          (q) => q.subject === subject && q.grade === grade,
+        ).map((q) => ({
+          id: q.id,
+          subject: q.subject,
+          grade: q.grade,
+          chapter_id: q.chapterId,
+          bloom_level: q.bloomLevel,
+          topic_tag: q.topicTag,
+          question_format: q.questionFormat,
+          default_points: q.defaultPoints,
+          title: q.title,
+          question: q.question,
+          answer: q.shortAnswerCorrect ?? q.correctChoice ?? null,
+          explanation: q.explanation,
+          answers:
+            q.questionFormat === QuestionFormat.SINGLE_CHOICE
+              ? (q.choices || []).map((c, idx) => ({
+                  id: `${q.id}-c-${idx}`,
+                  sub_label: c.key,
+                  content: c.content,
+                  is_answer: c.key === q.correctChoice,
+                }))
+              : q.questionFormat === QuestionFormat.TRUE_FALSE
+                ? (q.statements || []).map((st, idx) => ({
+                    id: `${q.id}-s-${idx}`,
+                    sub_label: st.subId,
+                    content: st.statement,
+                    is_answer: st.isCorrect,
+                    explain: st.explain,
+                  }))
+                : [],
+        }));
+
+        prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+          if (where?.id?.in) {
+            const set = new Set(where.id.in);
+            return pool.filter((q) => set.has(q.id));
+          }
+          return pool;
+        });
+
+        const exam = await service.generateMatrixExam(null, {
+          subject,
+          grade,
+          level: 'ASSESSMENT',
+          practiceMode: 'ASSESSMENT',
+          totalQuestions: 20,
+          durationMinutes: 25,
+        } as any);
+
+        expect(exam.totalQuestions).toBe(20);
+        expect(exam.durationMinutes).toBe(25);
+        expect(exam.sections).toHaveLength(3);
+        expect(exam.sections?.[0].count).toBe(12);
+        expect(exam.sections?.[1].count).toBe(4);
+        expect(exam.sections?.[2].count).toBe(4);
+
+        const bloomCounts: Record<string, number> = {};
+        for (const q of exam.questions) {
+          const b = String((q as any).bloomLevel || '');
+          bloomCounts[b] = (bloomCounts[b] || 0) + 1;
+        }
+        expect(bloomCounts.NHAN_BIET).toBe(4);
+        expect(bloomCounts.THONG_HIEU).toBe(6);
+        expect(bloomCounts.VAN_DUNG).toBe(6);
+        expect(bloomCounts.VAN_DUNG_CAO).toBe(4);
+      }
     });
   });
 });

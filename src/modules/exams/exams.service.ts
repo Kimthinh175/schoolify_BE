@@ -32,6 +32,7 @@ import {
 } from '@prisma/client';
 import { OnModuleInit } from '@nestjs/common';
 import { ensureGrade12DgnlThptBankSeeded } from './grade12-dgnl-thpt-seed.constant';
+import { ensureGrade1011BloomBankSeeded } from './grade10-11-bloom-seed.constant';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import {
   CurriculumChapterDef,
@@ -96,7 +97,7 @@ interface CachedQuestionPoolMeta {
 
 @Injectable()
 export class ExamsService implements OnModuleInit {
-  private static seededGrade12Bank = false;
+  private static seededCurriculumBanks = false;
 
   private readonly questionPoolCache = new Map<
     string,
@@ -125,15 +126,27 @@ export class ExamsService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
-    if (ExamsService.seededGrade12Bank) return;
-    ExamsService.seededGrade12Bank = true;
+    if (ExamsService.seededCurriculumBanks) return;
+    ExamsService.seededCurriculumBanks = true;
+    let totalInserted = 0;
     try {
-      const inserted = await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
-      if (inserted > 0) {
-        this.invalidateQuestionPoolCache();
-      }
+      totalInserted += await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
     } catch {
       // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    try {
+      const inserted1011 = await ensureGrade1011BloomBankSeeded(this.prisma as any);
+      if (inserted1011 > 0) {
+        console.log(
+          `[ExamsService] Auto-seeded ${inserted1011} Grade 10 & 11 Bloom questions (Toán & Tin).`,
+        );
+      }
+      totalInserted += inserted1011;
+    } catch {
+      // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    if (totalInserted > 0) {
+      this.invalidateQuestionPoolCache();
     }
   }
 
