@@ -939,6 +939,13 @@ export class CatalogService {
       typeof snap === 'object' && snap?.vietQrCode
         ? snap.vietQrCode
         : `ORD-${String(order.id).slice(0, 8).toUpperCase()}`;
+    const billingCycle =
+      (typeof snap === 'object' && snap?.billingCycle) ||
+      order.subscription?.billing_cycle ||
+      'MONTHLY';
+    const durationDays =
+      order.subscription?.duration_days ??
+      (billingCycle === 'YEARLY' ? 365 : billingCycle === 'LIFETIME' ? null : 30);
 
     return {
       id: order.id,
@@ -946,15 +953,27 @@ export class CatalogService {
       user_id: order.user_id,
       buyer_name: order.user?.fullname || 'Học sinh Schoolify',
       buyer_email: order.user?.email || '',
+      buyer_phone: order.user?.phone || null,
       reference_type: order.reference_type || 'SUBSCRIPTION',
       subscription_id: order.subscription_id,
+      billing_cycle: billingCycle,
+      duration_days: durationDays,
       item_name_snapshot: itemName,
       item_price_snapshot: Number(order.item_price_snapshot || 0),
+      original_price:
+        typeof snap === 'object' && snap?.originalPrice != null ? Number(snap.originalPrice) : null,
+      voucher_code:
+        typeof snap === 'object' && snap?.voucherCode ? String(snap.voucherCode) : null,
+      discount_pct:
+        typeof snap === 'object' && snap?.discountPct != null ? Number(snap.discountPct) : null,
+      payos_order_code:
+        typeof snap === 'object' && snap?.payosOrderCode ? String(snap.payosOrderCode) : null,
       status: order.status || 'PAID',
       payment_method: order.payment_method || 'BANK',
       cancel_reason:
         typeof snap === 'object' && snap?.cancelReason ? String(snap.cancelReason) : null,
       created_at: order.created_at,
+      updated_at: order.updated_at || null,
     };
   }
 
@@ -1006,7 +1025,7 @@ export class CatalogService {
 
     let orders = await this.prisma.order.findMany({
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
       orderBy: { created_at: 'desc' },
@@ -1072,7 +1091,7 @@ export class CatalogService {
 
         orders = await this.prisma.order.findMany({
           include: {
-            user: { select: { id: true, fullname: true, email: true } },
+            user: { select: { id: true, fullname: true, email: true, phone: true } },
             subscription: true,
           },
           orderBy: { created_at: 'desc' },
