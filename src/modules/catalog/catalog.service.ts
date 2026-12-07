@@ -959,9 +959,51 @@ export class CatalogService {
   }
 
   /**
-   * Danh sách đơn hàng (Tự động khởi tạo dữ liệu mẫu trên PostgreSQL nếu bảng Order đang trống)
+   * Tự động chuyển các đơn PENDING quá 15 phút sang CANCELLED (hết hạn mã QR PayOS)
+   * để tránh tồn đọng đơn treo vĩnh viễn khi khách mở QR rồi bỏ dở.
+   */
+  async expireStalePendingOrders(): Promise<number> {
+    const cutoff = new Date(Date.now() - 15 * 60 * 1000);
+    const staleOrders = await this.prisma.order.findMany({
+      where: {
+        status: 'PENDING',
+        created_at: { lt: cutoff },
+      },
+      select: { id: true, item_name_snapshot: true },
+    });
+
+    if (staleOrders.length === 0) return 0;
+
+    await Promise.all(
+      staleOrders.map((order) => {
+        const prevSnap =
+          order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+            ? (order.item_name_snapshot as Record<string, any>)
+            : { packageName: String(order.item_name_snapshot || 'Gói SaaS') };
+
+        return this.prisma.order.update({
+          where: { id: order.id },
+          data: {
+            status: 'CANCELLED',
+            item_name_snapshot: {
+              ...prevSnap,
+              cancelReason: 'Quá hạn thanh toán QR (15 phút)',
+              expiredAuto: true,
+            },
+          },
+        });
+      }),
+    );
+
+    return staleOrders.length;
+  }
+
+  /**
+   * Danh sách đơn hàng (Tự động hết hạn đơn PENDING quá 15 phút trước khi trả về)
    */
   async listOrders() {
+    await this.expireStalePendingOrders();
+
     let orders = await this.prisma.order.findMany({
       include: {
         user: { select: { id: true, fullname: true, email: true } },
