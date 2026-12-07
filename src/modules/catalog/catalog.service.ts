@@ -398,18 +398,33 @@ export class CatalogService {
   /** Kiểm tra voucher cho ô nhập mã ở trang gói đăng ký (không tiêu thụ voucher). */
   async validateVoucher(userId: string | undefined, code: string, packagePrice?: number) {
     const v = await this.resolveVoucher(userId, code);
-    if (packagePrice !== undefined && Number(packagePrice) !== v.packagePrice) {
-      throw new BadRequestException(
-        `Voucher này chỉ áp dụng cho gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`,
-      );
+    const packages = await this.listPackages();
+    const voucherIsVip = v.packagePrice >= 100000;
+    const targetPkg = packages.find((p) => {
+      const priceNum = Number(p.price || 0);
+      if (priceNum <= 0) return false;
+      const nameLower = String(p.name || '').toLowerCase();
+      const pkgIsVip = nameLower.includes('vip') || nameLower.includes('thủ khoa');
+      return voucherIsVip ? pkgIsVip : !pkgIsVip;
+    });
+
+    const effectiveOriginalPrice = targetPkg ? Number(targetPkg.price) : v.packagePrice;
+
+    if (packagePrice !== undefined && Number(packagePrice) !== effectiveOriginalPrice && Number(packagePrice) !== v.packagePrice) {
+      const targetLabel = targetPkg
+        ? `${targetPkg.name} (${effectiveOriginalPrice.toLocaleString('vi-VN')}đ/tháng)`
+        : `gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`;
+      throw new BadRequestException(`Voucher này chỉ áp dụng cho ${targetLabel}`);
     }
-    const finalPrice = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+
+    const basePrice = packagePrice !== undefined ? Number(packagePrice) : effectiveOriginalPrice;
+    const finalPrice = Math.max(0, Math.round((basePrice * (100 - v.discountPct)) / 100));
     return {
       valid: true,
       code: v.code,
       name: v.name,
       discountPct: v.discountPct,
-      originalPrice: v.packagePrice,
+      originalPrice: basePrice,
       finalPrice,
     };
   }
@@ -793,17 +808,26 @@ export class CatalogService {
         throw new BadRequestException('Voucher chỉ áp dụng cho gói đăng ký theo tháng');
       }
       const v = await this.resolveVoucher(user.id, payload.voucherCode);
-      const voucherPkg = packages.find((p) => Number(p.price) === v.packagePrice);
+      const voucherIsVip = v.packagePrice >= 100000;
+      const voucherPkg =
+        packages.find((p) => {
+          const priceNum = Number(p.price || 0);
+          if (priceNum <= 0) return false;
+          const nameLower = String(p.name || '').toLowerCase();
+          const pkgIsVip = nameLower.includes('vip') || nameLower.includes('thủ khoa');
+          return voucherIsVip ? pkgIsVip : !pkgIsVip;
+        }) || packages.find((p) => Number(p.price) === v.packagePrice);
       if (!voucherPkg) throw new BadRequestException('Không tìm thấy gói áp dụng voucher');
+      const basePrice = Number(voucherPkg.price || v.packagePrice);
       pkg = voucherPkg;
       displayPackageName = voucherPkg.name;
-      price = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+      price = Math.max(0, Math.round((basePrice * (100 - v.discountPct)) / 100));
       voucherSnapshot = {
         inventoryId: v.inventoryId,
         code: v.code,
         discountPct: v.discountPct,
       };
-      originalPrice = v.packagePrice;
+      originalPrice = basePrice;
     }
     const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
       this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
