@@ -132,6 +132,26 @@ export class AuthController {
     };
   }
 
+  @Post('firebase-phone/can-send')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Kiểm tra giới hạn tần suất gửi SMS OTP Firebase (30s/lần, quá 2 lần khóa 10 phút)',
+    description:
+      'Chốt chặn phía server chống spam SMS Firebase: lần 1 đợi 30 giây, sau lần 2 khóa gửi lại 10 phút (600 giây), chống F5/ẩn danh.',
+  })
+  @ApiResponse({ status: 200, description: 'Được phép gửi SMS OTP' })
+  @ApiResponse({ status: 429, description: 'Đang trong thời gian chờ 30s hoặc đã bị khóa 10 phút' })
+  checkFirebaseOtpCanSend(@Body() dto: SendOtpDto, @Req() req?: any) {
+    const cfIp = req?.headers?.['cf-connecting-ip'];
+    const xff = req?.headers?.['x-forwarded-for'];
+    const rawIp =
+      (typeof cfIp === 'string' && cfIp.trim()) ||
+      (typeof xff === 'string' && xff.split(',')[0]?.trim()) ||
+      req?.ip ||
+      '';
+    return this.authService.checkFirebaseOtpRateLimit(dto.phone, rawIp);
+  }
+
   @Post('firebase-phone')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({

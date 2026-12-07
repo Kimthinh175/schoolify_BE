@@ -8,6 +8,7 @@ import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
+import { OtpRateLimiter } from './otp-rate-limiter';
 
 describe('AuthModule (Unit Tests)', () => {
   let controller: AuthController;
@@ -275,6 +276,53 @@ describe('AuthModule (Unit Tests)', () => {
       await expect(
         verifyFirebasePhoneIdToken(tampered, 'schoolify-firebase-proj', { getCerts }),
       ).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('OTP Rate Limiter (30s cooldown, >2 sends -> 10m lockout)', () => {
+    it('enforces 30s after 1st send, 10-minute lockout after 2nd send, and resets after 10 minutes', () => {
+      const limiter = new OtpRateLimiter();
+      const t0 = 1_700_000_000_000;
+
+      // Attempt 1 -> allowed, must wait 30s
+      const r1 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0);
+      expect(r1.allowed).toBe(true);
+      expect(r1.attempt).toBe(1);
+      expect(r1.nextCooldownSeconds).toBe(30);
+      expect(r1.lockedForTenMinutes).toBe(false);
+
+      // Retry after 15s -> blocked (429, 15s remaining)
+      try {
+        limiter.checkAndConsume('+84987654321', '1.2.3.4', t0 + 15_000);
+        fail('Expected 429 Too Many Requests');
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse().retryAfterSeconds).toBe(15);
+        expect(err.getResponse().locked).toBe(false);
+      }
+
+      // Attempt 2 after 31s -> allowed, now triggers 10-minute (600s) lockout
+      const r2 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 31_000);
+      expect(r2.allowed).toBe(true);
+      expect(r2.attempt).toBe(2);
+      expect(r2.nextCooldownSeconds).toBe(600);
+      expect(r2.lockedForTenMinutes).toBe(true);
+
+      // Attempt 3 after 2 minutes (t0 + 151s) -> blocked for remaining 8 minutes (480s)
+      try {
+        limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 151_000);
+        fail('Expected 429 lockout');
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse().locked).toBe(true);
+        expect(err.getResponse().retryAfterSeconds).toBe(480);
+      }
+
+      // After 10 minutes from attempt 2 (t0 + 632s) -> fresh cycle allowed
+      const r3 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 632_000);
+      expect(r3.allowed).toBe(true);
+      expect(r3.attempt).toBe(1);
+      expect(r3.nextCooldownSeconds).toBe(30);
     });
   });
 });

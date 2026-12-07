@@ -13,6 +13,7 @@ import {
   FirebasePhoneLoginDto,
 } from './dto/google-login.dto';
 import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
+import { OtpRateLimiter } from './otp-rate-limiter';
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
@@ -27,6 +28,7 @@ export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly googleClient = new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET);
   private readonly otpStore = new Map<string, OtpRecord>();
+  private readonly otpRateLimiter = new OtpRateLimiter();
 
   constructor(
     private readonly usersService: UsersService,
@@ -367,6 +369,10 @@ export class AuthService {
       accessToken,
       unlockedAchievements,
     };
+  }
+
+  checkFirebaseOtpRateLimit(phone: string, clientIp?: string) {
+    return this.otpRateLimiter.checkAndConsume(phone, clientIp);
   }
 
   /**
