@@ -9,6 +9,7 @@ import {
 import { randomBytes, createHmac } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 import {
   AdminAdjustPointsDto,
   CreateQuestionBugReportDto,
@@ -614,7 +615,7 @@ export class ExamsService implements OnModuleInit {
       if (parts.length !== 3) return null;
 
       const [headerB64, payloadB64, signatureB64] = parts;
-      const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+      const secret = getJwtSecret();
 
       const expectedSig = createHmac('sha256', secret)
         .update(`${headerB64}.${payloadB64}`)
@@ -1224,7 +1225,7 @@ export class ExamsService implements OnModuleInit {
         servedEpochs: sampledMeta.map((m) => m.servedEpoch),
       },
       questions: selectedQuestions.map((q, idx) => {
-        const cognitiveTag = q.cognitive_tag || this.mapBloomToCognitive(q.bloom_level);
+        const cognitiveTag = this.mapBloomToCognitive(q.bloom_level);
         const topic = q.topic_tag || this.mapChapterToTopic(q.chapter_id, q.subject);
         const trapTag = q.trap_tag || this.getTrapTagByContext(q.bloom_level, q.subject);
         const qFormat = q.question_format || QuestionFormat.SINGLE_CHOICE;
@@ -2552,14 +2553,6 @@ export class ExamsService implements OnModuleInit {
             user: true,
           },
         },
-        answers: {
-          include: {
-            question: {
-              include: { answers: true },
-            },
-            selected_answer: true,
-          },
-        },
       },
     });
 
@@ -2571,14 +2564,6 @@ export class ExamsService implements OnModuleInit {
           student: {
             include: {
               user: true,
-            },
-          },
-          answers: {
-            include: {
-              question: {
-                include: { answers: true },
-              },
-              selected_answer: true,
             },
           },
         },
@@ -2648,7 +2633,7 @@ export class ExamsService implements OnModuleInit {
       userId: submissionOwnerUserId,
       studentId: submission.student_id,
       studentName: submission.student?.user?.fullname || snap.userFullName || 'Học sinh',
-      examId: snap.examId || submission.bank_id || 'exam-practice',
+      examId: snap.examId || 'exam-practice',
       examTitle: submission.exam_title,
       subjectSlug: snap.subjectSlug || 'toan-hoc',
       grade: snap.grade || 12,
@@ -2845,7 +2830,6 @@ export class ExamsService implements OnModuleInit {
         where,
         include: {
           answers: true,
-          bank: true,
         },
         orderBy: { created_at: 'desc' },
         skip,
@@ -2882,21 +2866,8 @@ export class ExamsService implements OnModuleInit {
     const grade = Number(payload.grade || payload.gradeLevel || 12);
     const questionText = payload.question || payload.content || 'Câu hỏi luyện tập mới';
 
-    let bank = await this.prisma.questionBank.findFirst({
-      where: { title: { contains: subject, mode: 'insensitive' } },
-    });
-    if (!bank) {
-      bank = await this.prisma.questionBank.create({
-        data: {
-          title: `Ngân hàng đề ${subject} - Khối ${grade}`,
-          is_premium: false,
-        },
-      });
-    }
-
     const created = await this.prisma.question.create({
       data: {
-        bank_id: bank.id,
         subject,
         grade,
         chapter_id: 1,
@@ -2905,7 +2876,6 @@ export class ExamsService implements OnModuleInit {
         explanation: payload.explanation || 'Lời giải chi tiết theo chuẩn GDPT 2018.',
         bloom_level: (payload.bloomLevel as any) || 'THONG_HIEU',
         question_format: this.normalizeQuestionFormat(payload.questionFormat),
-        type: 'SINGLE_CHOICE',
         answers: {
           create: (
             payload.answers && payload.answers.length > 0
@@ -2923,7 +2893,7 @@ export class ExamsService implements OnModuleInit {
           })),
         },
       },
-      include: { answers: true, bank: true },
+      include: { answers: true },
     });
 
     this.invalidateQuestionPoolCache();
@@ -3053,27 +3023,10 @@ export class ExamsService implements OnModuleInit {
     const subjectSlug = payload.subject || existing?.subject || 'toan-hoc';
     const gradeNum = Number(payload.grade || existing?.grade || 12);
 
-    let bankId = existing?.bank_id || null;
-    if (!bankId) {
-      let bank = await this.prisma.questionBank.findFirst({
-        where: { title: { contains: subjectSlug, mode: 'insensitive' } },
-      });
-      if (!bank) {
-        bank = await this.prisma.questionBank.create({
-          data: {
-            title: `Ngân hàng đề ${subjectSlug} - Khối ${gradeNum}`,
-            is_premium: false,
-          },
-        });
-      }
-      bankId = bank.id;
-    }
-
     await this.prisma.question.upsert({
       where: { id },
       create: {
         id,
-        bank_id: bankId,
         subject: subjectSlug,
         grade: gradeNum,
         chapter_id: Number(payload.chapterId || 1),
@@ -3085,10 +3038,6 @@ export class ExamsService implements OnModuleInit {
         trap_tag: payload.trapTag || null,
         bloom_level: ((payload.bloomLevel as any) || 'THONG_HIEU') as BloomLevel,
         question_format: resolvedFormat,
-        type:
-          resolvedFormat === QuestionFormat.TRUE_FALSE
-            ? 'TRUE_FALSE'
-            : 'MULTIPLE_CHOICE',
       },
       update: {
         ...(qText ? { question: qText } : {}),
@@ -3167,7 +3116,6 @@ export class ExamsService implements OnModuleInit {
     }
 
     await this.prisma.answer.deleteMany({ where: { question_id: id } });
-    await this.prisma.submissionAnswer.deleteMany({ where: { question_id: id } });
     await this.prisma.question.delete({ where: { id } });
 
     this.invalidateQuestionPoolCache();
@@ -3175,41 +3123,21 @@ export class ExamsService implements OnModuleInit {
   }
 
   /**
-   * Danh sách mẫu bộ đề thi (Question Banks)
+   * Danh sách tổng hợp kho câu hỏi theo môn học (sinh động từ bảng questions)
    */
   async listTemplates() {
-    const banks = await this.prisma.questionBank.findMany({
-      include: {
-        _count: { select: { questions: true, exam_submissions: true } },
-      },
-      orderBy: { created_at: 'desc' },
+    const grouped = await this.prisma.question.groupBy({
+      by: ['subject'],
+      _count: { id: true },
     });
-    if (banks.length === 0) {
-      const grouped = await this.prisma.question.groupBy({
-        by: ['subject'],
-        _count: { id: true },
-      });
-      for (const g of grouped) {
-        if (!g.subject) continue;
-        const createdBank = await this.prisma.questionBank.create({
-          data: {
-            title: `Kho đề chuẩn GDPT 2018 - Môn ${g.subject.toUpperCase()}`,
-            is_premium: false,
-          },
-        });
-        await this.prisma.question.updateMany({
-          where: { subject: g.subject, bank_id: null },
-          data: { bank_id: createdBank.id },
-        });
-      }
-      return this.prisma.questionBank.findMany({
-        include: {
-          _count: { select: { questions: true, exam_submissions: true } },
-        },
-        orderBy: { created_at: 'desc' },
-      });
-    }
-    return banks;
+    return grouped
+      .filter((g) => Boolean(g.subject))
+      .map((g) => ({
+        id: `subject-${g.subject}`,
+        title: `Kho đề chuẩn GDPT 2018 - Môn ${String(g.subject).toUpperCase()}`,
+        subject: g.subject,
+        _count: { questions: g._count.id, exam_submissions: 0 },
+      }));
   }
 
   // ==========================================================================
@@ -5110,9 +5038,7 @@ export class ExamsService implements OnModuleInit {
         const mediumCompleted = Boolean(row?.medium_completed);
         const advancedCompleted = Boolean(row?.advanced_completed);
 
-        const basicManual = Boolean(
-          row?.basic_unlocked_manually || row?.unlocked_manually,
-        );
+        const basicManual = Boolean(row?.basic_unlocked_manually);
         const mediumManual = Boolean(row?.medium_unlocked_manually);
         const advancedManual = Boolean(row?.advanced_unlocked_manually);
 
@@ -5388,7 +5314,7 @@ export class ExamsService implements OnModuleInit {
     const levelManualPatch =
       targetLevel === 'MEDIUM'
         ? { medium_unlocked_manually: true }
-        : { unlocked_manually: true, basic_unlocked_manually: true };
+        : { basic_unlocked_manually: true };
 
     const record = await this.prisma.studentChapterProgress.upsert({
       where: {

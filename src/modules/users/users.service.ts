@@ -194,14 +194,41 @@ export class UsersService {
   }
 
   async loginWithOtp(phoneOrEmail: string) {
-    const clean = phoneOrEmail.trim().toLowerCase();
-    const isEmail = clean.includes('@');
+    const rawTrimmed = phoneOrEmail.trim();
+    const stripped = rawTrimmed.replace(/[\s.-]/g, '');
+    const isEmail = stripped.includes('@');
+
+    let localPhone = stripped;
+    let e164Phone = stripped;
+    if (!isEmail) {
+      if (/^\+84[0-9]{8,10}$/.test(stripped)) {
+        localPhone = `0${stripped.slice(3)}`;
+        e164Phone = stripped;
+      } else if (/^84[0-9]{8,10}$/.test(stripped)) {
+        localPhone = `0${stripped.slice(2)}`;
+        e164Phone = `+${stripped}`;
+      } else if (/^0[0-9]{8,10}$/.test(stripped)) {
+        localPhone = stripped;
+        e164Phone = `+84${stripped.slice(1)}`;
+      }
+    }
+
+    const clean = (isEmail ? stripped : localPhone).toLowerCase();
     const lookupEmail = isEmail ? clean : `${clean}@otp.schoolify.local`;
+    const e164LookupEmail = isEmail ? clean : `${e164Phone.toLowerCase()}@otp.schoolify.local`;
 
     try {
       let user = await this.prisma.user.findFirst({
         where: {
-          OR: [{ email: lookupEmail }, { phone: phoneOrEmail.trim() }],
+          OR: isEmail
+            ? [{ email: lookupEmail }]
+            : [
+                { email: lookupEmail },
+                { email: e164LookupEmail },
+                { phone: localPhone },
+                { phone: e164Phone },
+                { phone: rawTrimmed },
+              ],
         },
         include: {
           student_profile: true,
@@ -212,9 +239,9 @@ export class UsersService {
         const randomPass = Math.random().toString(36).slice(-8);
         const hashedPassword = await bcrypt.hash(randomPass, 10);
         user = await this.create({
-          fullname: isEmail ? clean.split('@')[0] : `Học sinh ${clean.slice(-4)}`,
+          fullname: isEmail ? clean.split('@')[0] : `Học sinh ${localPhone.slice(-4)}`,
           email: lookupEmail,
-          phone: isEmail ? undefined : phoneOrEmail.trim(),
+          phone: isEmail ? undefined : localPhone,
           password_hash: hashedPassword,
           profile_type: 'STUDENT',
         });

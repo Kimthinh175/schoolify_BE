@@ -43,7 +43,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Tin Tức Thi Tốt Nghiệp THPT 2026 | Schoolify',
     meta_description:
       'Cập nhật cấu trúc đề thi, lịch thi và phân tích ma trận đề Tốt nghiệp THPT mới nhất từ Bộ GD&ĐT.',
-    meta_keywords: ['thi tốt nghiệp thpt 2026', 'đề minh họa 2026', 'chương trình gdpt 2018'],
     is_indexable: true,
   },
   {
@@ -60,7 +59,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Công Nghệ Giáo Dục & AI Học Tập | Schoolify',
     meta_description:
       'Khám phá công nghệ AI tạo đề thích ứng, chấm bài tự luận tự động và cá nhân hóa lộ trình học tập.',
-    meta_keywords: ['công nghệ giáo dục', 'edtech', 'ai giáo dục', 'adaptive learning'],
     is_indexable: true,
   },
   {
@@ -77,7 +75,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Bí Quyết Ôn Thi & Phương Pháp Giải Nhanh | Schoolify',
     meta_description:
       'Tổng hợp mẹo giải nhanh Toán, Tin và chiến thuật phân bổ thời gian làm bài thi THPT.',
-    meta_keywords: ['bí quyết ôn thi', 'giải nhanh toán 12', 'công thức oxyz'],
     is_indexable: true,
   },
   {
@@ -94,7 +91,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Sự Kiện & Giải Đấu Học Thuật | Schoolify',
     meta_description:
       'Tham gia đua top Bảng Vàng, thi thử toàn quốc và nhận học bổng Ngọc Tri Thức cùng Schoolify.',
-    meta_keywords: ['sự kiện schoolify', 'đua top bảng vàng', 'thi thử thpt online'],
     is_indexable: true,
   },
   {
@@ -111,7 +107,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Hướng Dẫn Sử Dụng Nền Tảng Schoolify',
     meta_description:
       'Hướng dẫn chi tiết cho học sinh và giáo viên khai thác tối đa hệ sinh thái Schoolify.',
-    meta_keywords: ['hướng dẫn schoolify', 'gõ công thức latex', 'phòng thi ảo'],
     is_indexable: true,
   },
   {
@@ -128,7 +123,6 @@ const DEFAULT_NEWS_CATEGORIES = [
     meta_title: 'Nhà Trường Số & Quản Trị Giáo Dục | Schoolify',
     meta_description:
       'Chia sẻ kinh nghiệm chuyển đổi số trường THPT, quản lý ma trận đề và đánh giá năng lực học sinh.',
-    meta_keywords: ['nhà trường số', 'chuyển đổi số giáo dục', 'quản lý trường học'],
     is_indexable: true,
   },
 ];
@@ -153,7 +147,6 @@ export class NewsService {
     for (const preset of DEFAULT_NEWS_CATEGORIES) {
       this.offlineCategories.set(preset.id, {
         ...preset,
-        parent_id: null,
         cover_image_url: null,
         canonical_url: null,
         og_image_url: null,
@@ -209,14 +202,14 @@ export class NewsService {
   }
 
   private async ensureDefaultCategoriesIfEmpty() {
-    const countFn = (this.prisma.newsCategory as any).count;
+    const countFn = (this.prisma.category as any).count;
     if (typeof countFn !== 'function') return;
-    const total = await countFn.call(this.prisma.newsCategory);
+    const total = await countFn.call(this.prisma.category);
     if (total > 0) return;
 
     for (const preset of DEFAULT_NEWS_CATEGORIES) {
       try {
-        await this.prisma.newsCategory.create({ data: preset });
+        await this.prisma.category.create({ data: preset });
       } catch {
         // Bỏ qua nếu đã tồn tại do race condition khi nhiều request cùng gọi
       }
@@ -225,7 +218,7 @@ export class NewsService {
 
   async listCategories(onlyActive = false) {
     try {
-      let categories = await this.prisma.newsCategory.findMany({
+      let categories = await this.prisma.category.findMany({
         where: onlyActive ? { is_active: true } : undefined,
         orderBy: [{ order_index: 'asc' }, { created_at: 'desc' }],
         include: {
@@ -237,7 +230,7 @@ export class NewsService {
 
       if (categories.length === 0) {
         await this.ensureDefaultCategoriesIfEmpty();
-        categories = await this.prisma.newsCategory.findMany({
+        categories = await this.prisma.category.findMany({
           where: onlyActive ? { is_active: true } : undefined,
           orderBy: [{ order_index: 'asc' }, { created_at: 'desc' }],
           include: {
@@ -276,7 +269,6 @@ export class NewsService {
     const data: any = {
       ...(name ? { name } : {}),
       ...(baseSlug ? { slug: baseSlug } : {}),
-      ...(body?.parent_id !== undefined ? { parent_id: body.parent_id || null } : {}),
       ...(body?.description !== undefined ? { description: body.description } : {}),
       ...(body?.icon !== undefined ? { icon: body.icon } : {}),
       ...(body?.color !== undefined ? { color: body.color } : {}),
@@ -286,7 +278,6 @@ export class NewsService {
       ...(body?.is_featured !== undefined ? { is_featured: Boolean(body.is_featured) } : {}),
       ...(body?.meta_title !== undefined ? { meta_title: body.meta_title } : {}),
       ...(body?.meta_description !== undefined ? { meta_description: body.meta_description } : {}),
-      ...(Array.isArray(body?.meta_keywords) ? { meta_keywords: body.meta_keywords } : {}),
       ...(body?.canonical_url !== undefined ? { canonical_url: body.canonical_url } : {}),
       ...(body?.og_image_url !== undefined ? { og_image_url: body.og_image_url } : {}),
       ...(body?.is_indexable !== undefined ? { is_indexable: Boolean(body.is_indexable) } : {}),
@@ -295,9 +286,9 @@ export class NewsService {
     const targetId = id || body?.id;
     try {
       if (targetId) {
-        const existing = await this.prisma.newsCategory.findUnique({ where: { id: targetId } });
+        const existing = await this.prisma.category.findUnique({ where: { id: targetId } });
         if (existing) {
-          return await this.prisma.newsCategory.update({
+          return await this.prisma.category.update({
             where: { id: targetId },
             data,
           });
@@ -306,10 +297,10 @@ export class NewsService {
 
       const uniqueSlug = `${baseSlug || 'danh-muc'}-${Date.now().toString(36)}`;
       const existingBySlug = baseSlug
-        ? await this.prisma.newsCategory.findUnique({ where: { slug: baseSlug } })
+        ? await this.prisma.category.findUnique({ where: { slug: baseSlug } })
         : null;
 
-      return await this.prisma.newsCategory.create({
+      return await this.prisma.category.create({
         data: {
           ...(targetId ? { id: targetId } : {}),
           ...data,
@@ -335,14 +326,12 @@ export class NewsService {
       );
       const created = {
         id: newId,
-        parent_id: null,
         description: '',
         icon: 'Newspaper',
         color: '#00B8DD',
         order_index: this.offlineCategories.size + 1,
         is_active: true,
         is_featured: true,
-        meta_keywords: [],
         is_indexable: true,
         ...data,
         name: name || 'Danh mục mới',
@@ -358,7 +347,7 @@ export class NewsService {
 
   async deleteCategory(id: string) {
     try {
-      const existing = await this.prisma.newsCategory.findUnique({ where: { id } });
+      const existing = await this.prisma.category.findUnique({ where: { id } });
       if (!existing) {
         throw new NotFoundException('Không tìm thấy danh mục tin tức');
       }
@@ -368,7 +357,7 @@ export class NewsService {
       if (articlesCount > 0) {
         throw new BadRequestException('Không thể xóa danh mục đang có bài viết');
       }
-      await this.prisma.newsCategory.delete({ where: { id } });
+      await this.prisma.category.delete({ where: { id } });
       return { deletedId: id };
     } catch (err) {
       if (err instanceof BadRequestException || err instanceof NotFoundException) {
@@ -518,19 +507,19 @@ export class NewsService {
 
       let categoryId: string | undefined = body?.category_id || existing?.category_id;
       if (categoryId) {
-        const matchedCat = await this.prisma.newsCategory.findUnique({
+        const matchedCat = await this.prisma.category.findUnique({
           where: { id: categoryId },
         });
         if (!matchedCat) {
           const preset = DEFAULT_NEWS_CATEGORIES.find((c) => c.id === categoryId);
           if (preset) {
-            const bySlug = await this.prisma.newsCategory.findUnique({
+            const bySlug = await this.prisma.category.findUnique({
               where: { slug: preset.slug },
             });
             if (bySlug) {
               categoryId = bySlug.id;
             } else {
-              const createdPreset = await this.prisma.newsCategory.create({ data: preset });
+              const createdPreset = await this.prisma.category.create({ data: preset });
               categoryId = createdPreset.id;
             }
           } else {
@@ -541,7 +530,7 @@ export class NewsService {
 
       if (!categoryId) {
         await this.ensureDefaultCategoriesIfEmpty();
-        const firstCat = await this.prisma.newsCategory.findFirst({
+        const firstCat = await this.prisma.category.findFirst({
           orderBy: { order_index: 'asc' },
         });
         if (!firstCat) {
@@ -588,42 +577,24 @@ export class NewsService {
         grade_levels: Array.isArray(body?.grade_levels)
           ? body.grade_levels.map(Number)
           : existing?.grade_levels ?? [],
-        subject_slugs: Array.isArray(body?.subject_slugs)
-          ? body.subject_slugs
-          : existing?.subject_slugs ?? [],
-        target_roles: Array.isArray(body?.target_roles)
-          ? body.target_roles
-          : existing?.target_roles ?? [],
         search_text: removeVietnameseTones(`${title || existing?.title || ''} ${plain}`),
-        related_article_ids: Array.isArray(body?.related_article_ids)
-          ? body.related_article_ids
-          : existing?.related_article_ids ?? [],
         meta_title: body?.meta_title ?? existing?.meta_title ?? null,
         meta_description: body?.meta_description ?? existing?.meta_description ?? null,
-        meta_keywords: Array.isArray(body?.meta_keywords)
-          ? body.meta_keywords
-          : existing?.meta_keywords ?? [],
         focus_keyword: body?.focus_keyword ?? existing?.focus_keyword ?? null,
         canonical_url: body?.canonical_url ?? existing?.canonical_url ?? null,
-        og_title: body?.og_title ?? existing?.og_title ?? null,
-        og_description: body?.og_description ?? existing?.og_description ?? null,
         og_image_url: body?.og_image_url ?? existing?.og_image_url ?? null,
         is_indexable: body?.is_indexable !== undefined ? Boolean(body.is_indexable) : existing?.is_indexable ?? true,
         author_id: body?.author_id ?? authorUser?.id ?? existing?.author_id ?? null,
         author_name:
           body?.author_name || authorUser?.fullname || existing?.author_name || 'Ban Biên Tập Schoolify',
-        author_avatar: body?.author_avatar ?? authorUser?.avatar_url ?? existing?.author_avatar ?? null,
         author_role: body?.author_role ?? existing?.author_role ?? 'Biên tập viên',
         author_bio: body?.author_bio ?? existing?.author_bio ?? null,
         source_name: body?.source_name ?? existing?.source_name ?? null,
         source_url: body?.source_url ?? existing?.source_url ?? null,
-        structured_data: body?.structured_data ?? existing?.structured_data ?? undefined,
         status,
         is_featured: body?.is_featured !== undefined ? Boolean(body.is_featured) : existing?.is_featured ?? false,
         is_pinned: body?.is_pinned !== undefined ? Boolean(body.is_pinned) : existing?.is_pinned ?? false,
         is_breaking: body?.is_breaking !== undefined ? Boolean(body.is_breaking) : existing?.is_breaking ?? false,
-        allow_comments:
-          body?.allow_comments !== undefined ? Boolean(body.allow_comments) : existing?.allow_comments ?? true,
         published_at:
           status === NewsStatus.PUBLISHED
             ? body?.published_at
@@ -631,7 +602,6 @@ export class NewsService {
               : existing?.published_at || new Date()
             : existing?.published_at || null,
         scheduled_at: body?.scheduled_at ? new Date(body.scheduled_at) : existing?.scheduled_at || null,
-        last_edited_by: authorUser?.id || body?.last_edited_by || null,
       };
 
       if (existing) {
@@ -667,8 +637,6 @@ export class NewsService {
       const saved = {
         view_count: 0,
         like_count: 0,
-        share_count: 0,
-        bookmark_count: 0,
         deleted_at: null,
         ...existing,
         ...body,

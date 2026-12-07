@@ -2,7 +2,6 @@ import {
   BloomLevel,
   PrismaClient,
   QuestionFormat,
-  QuestionType,
 } from '@prisma/client';
 import { ExamBankSeedItem } from './seeds/grade-seed.types';
 import { GRADE10_TOAN_SEED_ITEMS } from './seeds/grade10-toan.seed';
@@ -24,38 +23,10 @@ export const GRADE10_11_BLOOM_SEED_ITEMS: ExamBankSeedItem[] = [
   ...GRADE11_TIN_SEED_ITEMS,
 ];
 
-function mapQuestionType(format: QuestionFormat): QuestionType {
-  if (format === QuestionFormat.TRUE_FALSE) {
-    return QuestionType.TRUE_FALSE;
-  }
-  if (format === QuestionFormat.SHORT_ANSWER) {
-    return QuestionType.SINGLE_CHOICE;
-  }
-  return QuestionType.MULTIPLE_CHOICE;
-}
-
-function mapCognitiveTag(bloom: BloomLevel): string {
-  switch (bloom) {
-    case BloomLevel.NHAN_BIET:
-      return 'Nhận biết';
-    case BloomLevel.THONG_HIEU:
-      return 'Thông hiểu';
-    case BloomLevel.VAN_DUNG:
-      return 'Vận dụng';
-    case BloomLevel.VAN_DUNG_CAO:
-      return 'Vận dụng cao';
-    default:
-      return 'Thông hiểu';
-  }
-}
-
 async function upsertSingleSeedQuestion(
   prisma: PrismaClient,
   item: ExamBankSeedItem,
 ): Promise<void> {
-  const qType = mapQuestionType(item.questionFormat);
-  const cognitiveTag = mapCognitiveTag(item.bloomLevel);
-
   await prisma.question.upsert({
     where: { id: item.id },
     update: {
@@ -64,9 +35,7 @@ async function upsertSingleSeedQuestion(
       chapter_id: item.chapterId,
       bloom_level: item.bloomLevel,
       question_format: item.questionFormat,
-      type: qType,
       topic_tag: item.topicTag,
-      cognitive_tag: cognitiveTag,
       trap_tag: item.trapTag,
       title: item.title,
       question: item.question,
@@ -81,9 +50,7 @@ async function upsertSingleSeedQuestion(
       chapter_id: item.chapterId,
       bloom_level: item.bloomLevel,
       question_format: item.questionFormat,
-      type: qType,
       topic_tag: item.topicTag,
-      cognitive_tag: cognitiveTag,
       trap_tag: item.trapTag,
       title: item.title,
       question: item.question,

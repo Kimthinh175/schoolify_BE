@@ -156,12 +156,6 @@ export class CatalogService {
             price: 50000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 1,
-            max_students_total: 100,
-            max_classes: 5,
-            max_students_per_class: 40,
-            storage_limit_gb: 10,
-            can_sell_courses: false,
             is_active: true,
             features: [
               '+5 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 50 Ngọc)',
@@ -183,12 +177,6 @@ export class CatalogService {
             price: 100000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 5,
-            max_students_total: 500,
-            max_classes: 20,
-            max_students_per_class: 50,
-            storage_limit_gb: 50,
-            can_sell_courses: true,
             is_active: true,
             features: [
               '+10 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 100 Ngọc)',
@@ -211,12 +199,6 @@ export class CatalogService {
             price: 0,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 1,
-            max_students_total: 50,
-            max_classes: 2,
-            max_students_per_class: 30,
-            storage_limit_gb: 2,
-            can_sell_courses: false,
             is_active: true,
             features: [
               '9 Điểm Free mỗi ngày (làm 3 đề Cơ bản hoặc 2 đề Trung bình)',
@@ -249,12 +231,6 @@ export class CatalogService {
     price?: number;
     billing_cycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
     duration_days?: number;
-    max_teachers?: number;
-    max_students_total?: number;
-    max_classes?: number;
-    max_students_per_class?: number;
-    storage_limit_gb?: number;
-    can_sell_courses?: boolean;
     is_active?: boolean;
     features?: string[];
   }) {
@@ -274,12 +250,6 @@ export class CatalogService {
         price: Number(payload.price ?? 199000),
         billing_cycle: billingCycle,
         duration_days: durationDays,
-        max_teachers: Number(payload.max_teachers || 10),
-        max_students_total: Number(payload.max_students_total || 500),
-        max_classes: Number(payload.max_classes || 20),
-        max_students_per_class: Number(payload.max_students_per_class || 40),
-        storage_limit_gb: Number(payload.storage_limit_gb || 50),
-        can_sell_courses: payload.can_sell_courses ?? true,
         is_active: payload.is_active ?? true,
         features:
           Array.isArray(payload.features) && payload.features.length > 0
@@ -306,9 +276,6 @@ export class CatalogService {
       price?: number;
       billing_cycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
       duration_days?: number | null;
-      max_teachers?: number;
-      max_students_total?: number;
-      storage_limit_gb?: number;
       is_active?: boolean;
       features?: string[];
     },
@@ -349,13 +316,6 @@ export class CatalogService {
         ...(payload.price !== undefined ? { price: Number(payload.price) } : {}),
         ...(payload.billing_cycle !== undefined ? { billing_cycle: payload.billing_cycle } : {}),
         ...(nextDurationDays !== undefined ? { duration_days: nextDurationDays } : {}),
-        ...(payload.max_teachers !== undefined ? { max_teachers: Number(payload.max_teachers) } : {}),
-        ...(payload.max_students_total !== undefined
-          ? { max_students_total: Number(payload.max_students_total) }
-          : {}),
-        ...(payload.storage_limit_gb !== undefined
-          ? { storage_limit_gb: Number(payload.storage_limit_gb) }
-          : {}),
         ...(payload.is_active !== undefined ? { is_active: Boolean(payload.is_active) } : {}),
         ...(payload.features !== undefined ? { features: payload.features } : {}),
       },
@@ -1179,12 +1139,10 @@ export class CatalogService {
       totalUsers,
       totalStudents,
       totalQuestions,
-      totalQuestionBanks,
       totalSubmissions,
       totalPackages,
       orders,
       semanticCacheCount,
-      semanticCheckpointCount,
       recentSubmissions,
       allScores,
       subjectGroups,
@@ -1198,12 +1156,10 @@ export class CatalogService {
       this.prisma.user.count(),
       this.prisma.studentProfile.count(),
       this.prisma.question.count(),
-      this.prisma.questionBank.count(),
       this.prisma.examSubmission.count(),
       this.prisma.subscriptionPackage.count(),
       this.listOrders(),
       this.prisma.semanticCache.count(),
-      this.prisma.semanticCheckpointLog.count(),
       this.prisma.examSubmission.findMany({
         take: 6,
         orderBy: { started_at: 'desc' },
@@ -1413,7 +1369,7 @@ export class CatalogService {
       totalUsers,
       totalStudents,
       totalQuestions,
-      totalQuestionBanks,
+      totalQuestionBanks: subjectGroups.filter((g) => Boolean(g.subject)).length,
       totalSubmissions,
       totalPackages,
       totalOrders: orders.length,
@@ -1426,7 +1382,6 @@ export class CatalogService {
       recentOrders: orders.slice(0, 6),
       aiMetrics: {
         semanticCacheEntries: semanticCacheCount,
-        semanticCheckpointsGraded: semanticCheckpointCount,
       },
       bloomDistribution,
       subjectDistribution,
@@ -2488,7 +2443,6 @@ export class CatalogService {
       questionsBySubjectBloom,
       questionsBySubjectFormat,
       questionsByGrade,
-      totalQuestionBanks,
       allOrders,
       allPackages,
       allUsers,
@@ -2515,14 +2469,6 @@ export class CatalogService {
         where: { started_at: { gte: trackingSince } },
         orderBy: { started_at: 'desc' },
         include: {
-          answers: {
-            select: {
-              id: true,
-              selected_answer_id: true,
-              student_text_answer: true,
-              sub_answers_json: true,
-            },
-          },
           student: {
             include: {
               user: {
@@ -2571,7 +2517,6 @@ export class CatalogService {
         by: ['grade'],
         _count: { id: true },
       }),
-      this.prisma.questionBank.count(),
       this.prisma.order.findMany({
         where: { created_at: { gte: trackingSince } },
         include: {
@@ -3032,11 +2977,7 @@ export class CatalogService {
         Object.values(ans1.essayAnswers || {}).filter((v) => String(v || '').trim().length > 0).length,
         Object.values(ans2.essayAnswers || {}).filter((v) => String(v || '').trim().length > 0).length,
       );
-      const relAnswersCount = (sub.answers || []).filter(
-        (a) => a.selected_answer_id || a.student_text_answer || a.sub_answers_json,
-      ).length;
-
-      const answeredCount = Math.max(mcCount + tfCount + saCount, relAnswersCount);
+      const answeredCount = mcCount + tfCount + saCount;
       const numScore = Number(Number(sub.score ?? 0).toFixed(2));
       const totalQ = Math.max(
         1,
@@ -3398,7 +3339,7 @@ export class CatalogService {
       // 3. Ngân hàng câu hỏi & chi tiết từng môn (Hover)
       questionBank: {
         totalQuestions,
-        totalQuestionBanks,
+        totalQuestionBanks: subjectsBreakdown.length,
         totalSubjects: subjectsBreakdown.length,
         bySubject: subjectsBreakdown,
         byGrade: questionsByGrade.map((g) => ({
@@ -3493,7 +3434,7 @@ export class CatalogService {
           };
         })(),
         contentAndCourses: {
-          totalQuestionBanks,
+          totalQuestionBanks: subjectsBreakdown.length,
           totalQuestions,
         },
         pointsAndEconomy: {

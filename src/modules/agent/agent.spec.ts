@@ -4,7 +4,6 @@ import { Reflector } from '@nestjs/core';
 import { SystemRole } from '@prisma/client';
 import { SemanticCacheService } from './services/semantic-cache.service';
 import { AgentController } from './agent.controller';
-import { SemanticCheckpointService } from './services/semantic-checkpoint.service';
 import { AntigravityIpcBridgeService } from './services/antigravity-ipc-bridge.service';
 import { DocxExamGeneratorService } from './services/docx-exam-generator.service';
 import { ChatMemoryService } from './services/chat-memory.service';
@@ -138,7 +137,6 @@ describe('AgentModule & SemanticCache (Unit Tests)', () => {
       const module: TestingModule = await Test.createTestingModule({
         controllers: [AgentController],
         providers: [
-          { provide: SemanticCheckpointService, useValue: { evaluate: jest.fn() } },
           { provide: SemanticCacheService, useValue: cacheService },
           { provide: AntigravityIpcBridgeService, useValue: ipcBridgeService },
           {

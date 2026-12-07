@@ -4,7 +4,7 @@ import { PrismaService } from '../../../database/prisma.service';
 import { SemanticCacheService } from './semantic-cache.service';
 import { AntigravityIpcBridgeService } from './antigravity-ipc-bridge.service';
 import { DocxScanGenerateDto, SaveGeneratedQuestionsDto } from '../dto/agent.dto';
-import { BloomLevel, QuestionFormat, QuestionType } from '@prisma/client';
+import { BloomLevel, QuestionFormat } from '@prisma/client';
 import {
   extractDocxWithMtefAndOmml,
   parseExamTextWithMathAndKeys,
@@ -411,7 +411,7 @@ export class DocxExamGeneratorService {
 
       const isUpdateExisting = Boolean(targetDbId);
       const bloomLevel = this.mapToPrismaBloom(q.bloomLevel || q.difficulty);
-      const { qFormat, qType } = this.mapToPrismaFormat(q.questionFormat || q.type);
+      const qFormat = this.mapToPrismaFormat(q.questionFormat || q.type);
 
       const rawAnswers: any[] = Array.isArray(q.answers)
         ? q.answers
@@ -433,7 +433,6 @@ export class DocxExamGeneratorService {
           grade: Number(q.grade) || grade,
           bloom_level: bloomLevel,
           question_format: qFormat,
-          type: qType,
           title: q.title || `Câu ${i + 1}`,
           question: q.content || q.question || '',
           default_points: Number(q.points || q.score || 0.25),
@@ -447,7 +446,6 @@ export class DocxExamGeneratorService {
           grade: Number(q.grade) || grade,
           bloom_level: bloomLevel,
           question_format: qFormat,
-          type: qType,
           title: q.title || `Câu ${i + 1}`,
           question: q.content || q.question || '',
           default_points: Number(q.points || q.score || 0.25),
@@ -1615,16 +1613,16 @@ export class DocxExamGeneratorService {
     return map[val || ''] || BloomLevel.THONG_HIEU;
   }
 
-  private mapToPrismaFormat(val?: string): { qFormat: QuestionFormat; qType: QuestionType } {
+  private mapToPrismaFormat(val?: string): QuestionFormat {
     if (val === 'TRUE_FALSE') {
-      return { qFormat: QuestionFormat.TRUE_FALSE, qType: QuestionType.TRUE_FALSE };
+      return QuestionFormat.TRUE_FALSE;
     }
     if (val === 'SHORT_ANSWER' || val === 'FILL_BLANK') {
-      return { qFormat: QuestionFormat.SHORT_ANSWER, qType: QuestionType.SINGLE_CHOICE };
+      return QuestionFormat.SHORT_ANSWER;
     }
     if (val === 'MULTI_CHOICE') {
-      return { qFormat: QuestionFormat.MULTI_CHOICE, qType: QuestionType.MULTIPLE_CHOICE };
+      return QuestionFormat.MULTI_CHOICE;
     }
-    return { qFormat: QuestionFormat.SINGLE_CHOICE, qType: QuestionType.MULTIPLE_CHOICE };
+    return QuestionFormat.SINGLE_CHOICE;
   }
 }

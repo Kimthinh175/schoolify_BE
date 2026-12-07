@@ -9,6 +9,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from './guards/optional-jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
+import { getJwtSecret } from './jwt-secret.util';
 
 @Module({
   imports: [
@@ -17,10 +18,7 @@ import { RolesGuard } from './guards/roles.guard';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => ({
-        secret:
-          configService.get<string>('JWT_SECRET') ||
-          process.env.JWT_SECRET ||
-          'schoolify_super_secret_key_2026_local',
+        secret: getJwtSecret(configService.get<string>('JWT_SECRET')),
         signOptions: {
           expiresIn: (configService.get<string>('JWT_EXPIRATION') || '7d') as any,
         },

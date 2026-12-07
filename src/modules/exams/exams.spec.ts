@@ -14,9 +14,10 @@ import {
   GRADE10_11_BLOOM_SEED_ITEMS,
 } from './grade10-11-bloom-seed.constant';
 import { getCurriculumChapters } from './curriculum-chapters.constant';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 
 function signTestJwt(payload: Record<string, any>): string {
-  const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+  const secret = getJwtSecret();
   const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = createHmac('sha256', secret)

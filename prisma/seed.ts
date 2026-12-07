@@ -3,7 +3,6 @@ import {
   PrismaClient,
   BloomLevel,
   QuestionFormat,
-  QuestionType,
   SystemRole,
   ForumPostStatus,
   ForumCommentStatus,
@@ -1136,7 +1135,6 @@ async function seedForumData(
       author_id: authorId,
       title: topic.title,
       content: topic.content,
-      content_format: 'MARKDOWN_LATEX' as const,
       content_plain: topic.content_plain,
       has_math: topic.has_math,
       subject: topic.subject,
@@ -1438,14 +1436,11 @@ async function main() {
     const bloom = DIFFICULTY_MAP[q.difficulty] || BloomLevel.THONG_HIEU;
 
     let qFormat: QuestionFormat = QuestionFormat.SINGLE_CHOICE;
-    let qType: QuestionType = QuestionType.MULTIPLE_CHOICE;
 
     if (q.type === 'TRUE_FALSE') {
       qFormat = QuestionFormat.TRUE_FALSE;
-      qType = QuestionType.TRUE_FALSE;
     } else if (q.type === 'SHORT_ANSWER' || q.type === 'FILL_BLANK') {
       qFormat = QuestionFormat.SHORT_ANSWER;
-      qType = QuestionType.SINGLE_CHOICE;
     }
 
     const shortAns =
@@ -1462,7 +1457,6 @@ async function main() {
         grade: q.grade || 12,
         bloom_level: bloom,
         question_format: qFormat,
-        type: qType,
         title: q.title || '',
         question: q.content || '',
         default_points: q.score || 0.25,
@@ -1476,7 +1470,6 @@ async function main() {
         grade: q.grade || 12,
         bloom_level: bloom,
         question_format: qFormat,
-        type: qType,
         title: q.title || '',
         question: q.content || '',
         default_points: q.score || 0.25,

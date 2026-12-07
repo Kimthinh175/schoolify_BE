@@ -16,6 +16,7 @@ import {
   Prisma,
   SystemRole,
 } from '@prisma/client';
+import { getJwtSecret } from '../../auth/jwt-secret.util';
 // Tải động Cloudinary & Streamifier nếu có trong node_modules
 
 let cloudinary: any = null;
@@ -622,8 +623,7 @@ export class ForumPostsService {
       const parts = token.split('.');
       if (parts.length !== 3) return null;
       const [headerB64, payloadB64, signatureB64] = parts;
-      const secret =
-        process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+      const secret = getJwtSecret();
       const expectedSig = createHmac('sha256', secret)
         .update(`${headerB64}.${payloadB64}`)
         .digest('base64url');
@@ -705,7 +705,6 @@ export class ForumPostsService {
       slug: post.slug,
       title: post.title,
       content: post.content,
-      content_format: post.content_format || 'MARKDOWN_LATEX',
       content_plain: post.content_plain || null,
       has_math: Boolean(post.has_math),
       subject: subjectDisplay,
@@ -1346,7 +1345,6 @@ export class ForumPostsService {
           title,
           slug,
           content,
-          content_format: 'MARKDOWN_LATEX',
           content_plain: contentPlain,
           has_math: hasMath,
           subject: subjectDisplay,
@@ -1493,7 +1491,6 @@ export class ForumPostsService {
       title,
       slug,
       content,
-      content_format: 'MARKDOWN_LATEX',
       content_plain: contentPlain,
       has_math: hasMath,
       subject: subjectDisplay,

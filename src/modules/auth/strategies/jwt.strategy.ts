@@ -4,6 +4,7 @@ import { Strategy, ExtractJwt } from 'passport-jwt';
 import { Request } from 'express';
 import { UsersService } from '../../users/users.service';
 import { extractTokenFromRequest, isTokenRevoked } from '../token-blacklist';
+import { getJwtSecret } from '../jwt-secret.util';
 
 export interface JwtPayload {
   sub: string;
@@ -33,7 +34,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       ]),
       ignoreExpiration: false,
       passReqToCallback: true,
-      secretOrKey: process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local',
+      secretOrKey: getJwtSecret(),
     });
   }
 

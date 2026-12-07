@@ -966,22 +966,6 @@ export class KnowledgeRoadmapService {
 
     const submissions = await this.prisma.examSubmission.findMany({
       where: { student_id: studentProfileId },
-      include: {
-        answers: {
-          include: {
-            question: {
-              select: {
-                id: true,
-                subject: true,
-                grade: true,
-                chapter_id: true,
-                bloom_level: true,
-                topic_tag: true,
-              },
-            },
-          },
-        },
-      },
       orderBy: { submitted_at: 'asc' },
       take: 100,
     });
@@ -1006,38 +990,6 @@ export class KnowledgeRoadmapService {
         snapshotData: snap,
         submittedAt: sub.submitted_at ? sub.submitted_at.toISOString() : undefined,
       });
-
-      // Fallback sang bảng SubmissionAnswer + Question thực tế trong PostgreSQL nếu snapshot không đủ chi tiết từng câu
-      if (extracted.length === 0 && Array.isArray(sub.answers) && sub.answers.length > 0) {
-        const avgTimePerQ = Math.max(5, Math.round(totalTime / sub.answers.length));
-        const attemptedAt = sub.submitted_at
-          ? sub.submitted_at.toISOString()
-          : new Date().toISOString();
-
-        extracted = sub.answers.map((ans) => {
-          const q = ans.question;
-          const qSubj = this.normalizeSubjectSlug(q?.subject || snapSubj);
-          const qGrade = Number(q?.grade || snapGrade || 12);
-          const qChapterId = Number(q?.chapter_id || snap.chapterId || 1);
-          const seeds = this.getCurriculumSeeds(qSubj, qGrade);
-          const matchedSeed = seeds.find((s) => s.chapterId === qChapterId);
-          return {
-            questionId: ans.question_id,
-            subject: qSubj,
-            grade: qGrade,
-            chapterId: qChapterId,
-            chapterName: matchedSeed?.chapterName || `Chương ${qChapterId}`,
-            topicTag: String(
-              q?.topic_tag || matchedSeed?.topicTag || `Chuyên đề Chương ${qChapterId}`,
-            ).trim(),
-            bloomLevel: this.normalizeBloomLevel(q?.bloom_level),
-            isCorrect: Boolean(ans.is_correct),
-            isRemediation: false,
-            timeSpentSeconds: avgTimePerQ,
-            attemptedAt,
-          };
-        });
-      }
 
       if (normSubj || targetGrade) {
         extracted = extracted.filter(

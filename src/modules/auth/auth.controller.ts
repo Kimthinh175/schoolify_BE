@@ -19,7 +19,12 @@ import {
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
-import { GoogleLoginDto, SendOtpDto, VerifyOtpDto } from './dto/google-login.dto';
+import {
+  GoogleLoginDto,
+  SendOtpDto,
+  VerifyOtpDto,
+  FirebasePhoneLoginDto,
+} from './dto/google-login.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { extractTokenFromRequest, revokeToken } from './token-blacklist';
@@ -124,6 +129,31 @@ export class AuthController {
       message: 'Xác thực OTP và đăng nhập thành công',
       user,
       accessToken,
+    };
+  }
+
+  @Post('firebase-phone')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Đăng nhập / Đăng ký bằng SMS OTP thật qua Google Firebase Phone Auth',
+    description:
+      'Xác thực Firebase ID Token (RS256) cấp sau khi người dùng nhập mã SMS OTP thật từ Google Firebase, tự động tìm hoặc tạo tài khoản học sinh và cấp JWT HttpOnly Cookie.',
+  })
+  @ApiResponse({ status: 200, description: 'Xác thực Firebase SMS OTP và đăng nhập thành công' })
+  async firebasePhoneLogin(
+    @Body() dto: FirebasePhoneLoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { user, accessToken, unlockedAchievements } =
+      await this.authService.firebasePhoneLogin(dto);
+
+    this.setTokenCookie(res, accessToken);
+
+    return {
+      message: 'Xác thực SMS OTP Firebase và đăng nhập thành công',
+      user,
+      accessToken,
+      unlockedAchievements,
     };
   }
 

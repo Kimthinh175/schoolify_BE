@@ -6,7 +6,13 @@ import { UsersService } from '../users/users.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
-import { GoogleLoginDto, SendOtpDto, VerifyOtpDto } from './dto/google-login.dto';
+import {
+  GoogleLoginDto,
+  SendOtpDto,
+  VerifyOtpDto,
+  FirebasePhoneLoginDto,
+} from './dto/google-login.dto';
+import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
@@ -183,50 +189,55 @@ export class AuthService {
    * and verified OAuth profile payload fallback.
    */
   async googleLogin(dto: GoogleLoginDto) {
-    let email = dto.email;
-    let name = dto.name;
-    let picture = dto.avatarUrl;
-    let googleId = dto.googleId;
+    const googleClientId = (process.env.GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID || '').trim();
+    const googleClientSecret = (process.env.GOOGLE_CLIENT_SECRET || GOOGLE_CLIENT_SECRET || '').trim();
+    if (!googleClientId) {
+      throw new UnauthorizedException(
+        'Máy chủ chưa cấu hình GOOGLE_CLIENT_ID để xác thực đăng nhập Google.',
+      );
+    }
+
+    const oauthClient = new OAuth2Client(googleClientId, googleClientSecret);
+
+    let email: string | undefined;
+    let name: string | undefined;
+    let picture: string | undefined;
+    let googleId: string | undefined;
 
     if (dto.idToken) {
       try {
-        const ticket = await this.googleClient.verifyIdToken({
+        const ticket = await oauthClient.verifyIdToken({
           idToken: dto.idToken,
-          audience: GOOGLE_CLIENT_ID,
+          audience: googleClientId,
         });
         const payload = ticket.getPayload();
-        if (!payload || !payload.email) {
-          throw new BadRequestException('Invalid Google ID Token payload');
+        if (!payload || !payload.email || !payload.sub) {
+          throw new UnauthorizedException('Google ID Token không chứa thông tin tài khoản hợp lệ');
         }
         email = payload.email;
         name = payload.name || email.split('@')[0];
         picture = payload.picture;
         googleId = payload.sub;
       } catch (err: any) {
-        // Fallback: if idToken is a base64url JWT from Google button or local test token, decode payload if email is not provided
-        if (!email) {
-          try {
-            const parts = dto.idToken.split('.');
-            if (parts.length === 3) {
-              const decoded = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-              if (decoded.email) {
-                email = decoded.email;
-                name = decoded.name || String(decoded.email).split('@')[0];
-                picture = decoded.picture;
-                googleId = decoded.sub;
-              }
-            }
-          } catch {
-            // ignore decode error
-          }
-        }
-        if (!email) {
-          this.logger.warn(`Google ID Token verification failed: ${err?.message}`);
-          throw new UnauthorizedException('Xác thực Google ID Token không hợp lệ hoặc đã hết hạn');
-        }
+        this.logger.warn(`Google ID Token verification failed: ${err?.message}`);
+        throw new UnauthorizedException('Xác thực Google ID Token không hợp lệ hoặc đã hết hạn');
       }
-    } else if (dto.accessToken && !email) {
+    } else if (dto.accessToken) {
       try {
+        // 1. Xác minh access_token thuộc đúng GOOGLE_CLIENT_ID của Schoolify (chống token từ app khác)
+        const tokenInfoRes = await fetch(
+          `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(dto.accessToken)}`,
+        );
+        if (!tokenInfoRes.ok) {
+          throw new UnauthorizedException('Google Access Token không hợp lệ hoặc đã hết hạn');
+        }
+        const tokenInfo = (await tokenInfoRes.json()) as any;
+        const tokenAud = String(tokenInfo?.aud || tokenInfo?.azp || '').trim();
+        if (tokenAud !== googleClientId) {
+          throw new UnauthorizedException('Google Access Token không khớp với ứng dụng Schoolify');
+        }
+
+        // 2. Lấy thông tin hồ sơ người dùng từ Google UserInfo
         const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${dto.accessToken}` },
         });
@@ -239,6 +250,7 @@ export class AuthService {
         picture = profile.picture;
         googleId = profile.sub;
       } catch (err: any) {
+        if (err instanceof UnauthorizedException) throw err;
         throw new UnauthorizedException(
           err?.message || 'Không thể lấy thông tin tài khoản từ Google',
         );
@@ -247,7 +259,7 @@ export class AuthService {
 
     if (!email || !googleId) {
       throw new BadRequestException(
-        'Vui lòng cung cấp Google idToken hoặc thông tin xác thực Google hợp lệ (email, googleId)',
+        'Vui lòng cung cấp Google idToken hoặc accessToken hợp lệ',
       );
     }
 
@@ -275,7 +287,7 @@ export class AuthService {
     return {
       user: this.sanitizeUser(user),
       accessToken,
-      googleClientId: GOOGLE_CLIENT_ID,
+      googleClientId,
       unlockedAchievements,
     };
   }
@@ -284,6 +296,12 @@ export class AuthService {
    * Ported from /home/thinh/ca-nhan/src/modules/auth/services/otp.service.js
    */
   async sendOtp(dto: SendOtpDto) {
+    if (process.env.NODE_ENV === 'production' && process.env.FIREBASE_PROJECT_ID) {
+      throw new BadRequestException(
+        'Hệ thống đang sử dụng xác thực SMS OTP trực tiếp qua Google Firebase. Vui lòng tải lại trang đăng nhập.',
+      );
+    }
+
     const cleanPhone = dto.phone.replace(/[\s.-]/g, '').trim();
     if (!/^(\+84|0)[0-9]{8,10}$/.test(cleanPhone)) {
       throw new BadRequestException('Số điện thoại không hợp lệ (VD: 0987654321)');
@@ -308,6 +326,12 @@ export class AuthService {
   }
 
   async verifyOtp(dto: VerifyOtpDto) {
+    if (process.env.NODE_ENV === 'production' && process.env.FIREBASE_PROJECT_ID) {
+      throw new BadRequestException(
+        'Hệ thống đang sử dụng xác thực SMS OTP qua Google Firebase. Vui lòng đăng nhập lại trên giao diện mới.',
+      );
+    }
+
     const cleanPhone = dto.phone.replace(/[\s.-]/g, '').trim();
     const record = this.otpStore.get(cleanPhone);
 
@@ -342,6 +366,45 @@ export class AuthService {
       user: this.sanitizeUser(user),
       accessToken,
       unlockedAchievements,
+    };
+  }
+
+  /**
+   * Đăng nhập / Đăng ký tự động bằng SMS OTP thật của Google Firebase Phone Auth.
+   * Xác thực chữ ký RS256 của Firebase ID Token trực tiếp bằng chứng chỉ X.509 công khai của Google.
+   */
+  async firebasePhoneLogin(
+    dto: FirebasePhoneLoginDto,
+    verifierOptions?: {
+      getCerts?: (forceRefresh?: boolean) => Promise<Record<string, string>>;
+      nowSeconds?: number;
+    },
+  ) {
+    const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+    const verified = await verifyFirebasePhoneIdToken(dto.idToken, projectId, verifierOptions);
+
+    const user = await this.usersService.loginWithOtp(verified.localPhone);
+    if (!user) {
+      throw new BadRequestException('Không thể khởi tạo tài khoản từ số điện thoại đã xác thực');
+    }
+    if (user.status === false) {
+      throw new UnauthorizedException('Tài khoản của bạn đã bị khóa bởi quản trị viên');
+    }
+
+    const payload = {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload);
+    const unlockedAchievements = await this.evaluateLoginAchievements(user);
+
+    return {
+      user: this.sanitizeUser(user),
+      accessToken,
+      unlockedAchievements,
+      phone: verified.localPhone,
     };
   }
 

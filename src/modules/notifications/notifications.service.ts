@@ -16,6 +16,7 @@ import {
   CreateNotificationReportDto,
 } from './dto/notification.dto';
 import { extractTokenFromRequest, isTokenRevoked } from '../auth/token-blacklist';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 
 const BROADCAST_CHUNK_SIZE = 500;
 const VALID_NOTIFICATION_CATEGORIES = new Set([
@@ -153,8 +154,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     if (token && !isTokenRevoked(token)) {
       try {
         const payload = this.jwtService.verify<NotificationJwtPayload>(token, {
-          secret:
-            process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local',
+          secret: getJwtSecret(),
         });
         const uid = String(payload?.sub || payload?.id || '');
         if (uid) {
