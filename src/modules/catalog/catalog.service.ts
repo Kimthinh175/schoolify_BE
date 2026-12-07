@@ -558,13 +558,56 @@ export class CatalogService {
     if (order.user?.student_profile) {
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
+      const dayMs = 24 * 60 * 60 * 1000;
+      const nowMs = Date.now();
+      const prevPkg = String(profile.active_package || 'FREE').toUpperCase();
+      const prevExpiresMs = profile.package_expires_at
+        ? new Date(profile.package_expires_at).getTime()
+        : 0;
+      const isPrevLifetime = prevPkg !== 'FREE' && profile.package_expires_at === null;
+      const remainingMs =
+        !isPrevLifetime && prevExpiresMs > nowMs ? prevExpiresMs - nowMs : 0;
+
+      let finalPackage = activePackage;
+      let finalExpiresAt: Date | null = expiresAt;
+      let extraNote = '';
+
+      if (durationDays === null) {
+        finalExpiresAt = null;
+      } else if (prevPkg === activePackage) {
+        // TH1: Gia hạn cùng gói -> cộng dồn 100% thời gian còn lại
+        if (isPrevLifetime) {
+          finalExpiresAt = null;
+        } else if (remainingMs > 0) {
+          finalExpiresAt = new Date(prevExpiresMs + durationDays * dayMs);
+          const bonusDays = Math.ceil(remainingMs / dayMs);
+          extraNote = ` • Cộng dồn ${bonusDays} ngày còn lại`;
+        }
+      } else if (prevPkg === 'STUDENT_50K' && activePackage === 'STUDENT_100K') {
+        // TH2: Nâng cấp Bứt Phá (50k) -> Thủ Khoa VIP (100k): quy đổi 50% số ngày còn lại theo tỷ lệ giá
+        if (remainingMs > 0) {
+          const convertedMs = Math.round(remainingMs * 0.5);
+          finalExpiresAt = new Date(nowMs + durationDays * dayMs + convertedMs);
+          const convertedDays = Math.max(1, Math.round(convertedMs / dayMs));
+          extraNote = ` • Quy đổi +${convertedDays} ngày từ gói Bứt Phá còn dư`;
+        }
+      } else if (
+        prevPkg === 'STUDENT_100K' &&
+        activePackage === 'STUDENT_50K' &&
+        (isPrevLifetime || remainingMs > 0)
+      ) {
+        // TH3: Bảo vệ không hạ cấp ngược khi VIP còn hạn
+        finalPackage = 'STUDENT_100K';
+        finalExpiresAt = isPrevLifetime ? null : new Date(prevExpiresMs);
+        extraNote = ' • Giữ nguyên gói Thủ Khoa VIP đang còn hạn';
+      }
 
       await this.prisma.studentProfile.update({
         where: { id: profile.id },
         data: {
-          active_package: activePackage,
-          package_expires_at: expiresAt,
-          exam_points: dailyFreeAllowance,
+          active_package: finalPackage,
+          package_expires_at: finalExpiresAt,
+          exam_points: Math.max(Number(profile.exam_points ?? 0), dailyFreeAllowance),
         },
       });
 
@@ -575,7 +618,7 @@ export class CatalogService {
           points_before: currentXin,
           points_delta: initialBonusXin,
           points_after: currentXin,
-          note: `Kích hoạt gói ${activePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
+          note: `Kích hoạt gói ${finalPackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
     }
@@ -689,12 +732,21 @@ export class CatalogService {
     cancelUrl?: string;
     returnUrl?: string;
   }) {
-    // 1. Tìm hoặc lấy user
+    // 1. Tìm hoặc lấy user (kèm student_profile để kiểm tra gói đang dùng)
     let user = payload.userId
-      ? await this.prisma.user.findUnique({ where: { id: payload.userId } })
+      ? await this.prisma.user.findUnique({
+          where: { id: payload.userId },
+          include: { student_profile: true },
+        })
       : payload.email
-        ? await this.prisma.user.findUnique({ where: { email: payload.email } })
-        : await this.prisma.user.findFirst({ orderBy: { created_at: 'desc' } });
+        ? await this.prisma.user.findUnique({
+            where: { email: payload.email },
+            include: { student_profile: true },
+          })
+        : await this.prisma.user.findFirst({
+            orderBy: { created_at: 'desc' },
+            include: { student_profile: true },
+          });
 
     if (!user) {
       throw new BadRequestException('Không tìm thấy người dùng để khởi tạo đơn hàng PayOS');
@@ -739,6 +791,25 @@ export class CatalogService {
     }
     const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
       this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
+
+    // Chặn hạ cấp khi học sinh đang dùng gói Thủ Khoa VIP còn hiệu lực
+    const targetNameLower = String(displayPackageName || pkg.name || '').toLowerCase();
+    const targetIsVip =
+      targetNameLower.includes('vip') ||
+      targetNameLower.includes('thủ khoa') ||
+      Number(pkg.price || 0) >= 100000;
+    const targetIsPro = !targetIsVip && Number(pkg.price || 0) > 0;
+    const currentProfile = (user as any).student_profile;
+    if (targetIsPro && currentProfile?.active_package === 'STUDENT_100K') {
+      const exp = currentProfile.package_expires_at
+        ? new Date(currentProfile.package_expires_at).getTime()
+        : null;
+      if (exp === null || exp > Date.now()) {
+        throw new BadRequestException(
+          'Bạn đang sử dụng gói Thủ Khoa VIP (đã bao gồm toàn bộ quyền lợi gói Bứt Phá), không thể mua gói thấp hơn khi VIP còn hiệu lực.',
+        );
+      }
+    }
 
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
