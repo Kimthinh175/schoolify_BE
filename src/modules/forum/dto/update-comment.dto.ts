@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsOptional, IsString } from 'class-validator';
 
 export class UpdateForumCommentDto {
   @ApiPropertyOptional({
@@ -7,11 +7,9 @@ export class UpdateForumCommentDto {
       'Nội dung mới của lời giải hoặc bình luận cần chỉnh sửa (hỗ trợ KaTeX $...$)',
     example:
       "Cập nhật lời giải: Ta có đạo hàm $y' = 3(x - 1)^2 \\ge 0, \\forall x \\in \\mathbb{R}$. Do đó $m = 1$.",
-    minLength: 2,
   })
   @IsOptional()
   @IsString({ message: 'Nội dung phải là chuỗi ký tự' })
-  @MinLength(2, { message: 'Nội dung bình luận tối thiểu 2 ký tự' })
   content?: string;
 
   @ApiPropertyOptional({

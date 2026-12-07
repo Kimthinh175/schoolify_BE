@@ -118,6 +118,34 @@ export class GenerateMatrixExamDto {
   @IsOptional()
   @IsString()
   clientSeed?: string;
+
+  @ApiPropertyOptional({
+    example: 'GRADUATION_EXAM',
+    description: 'Mục thi độc lập Lớp 12: STANDARD | DGNL_PRACTICE | DGNL_TEST | GRADUATION_REVIEW | GRADUATION_EXAM',
+  })
+  @IsOptional()
+  @IsString()
+  examTrack?: string;
+
+  @ApiPropertyOptional({
+    example: 'ALL',
+    description: 'Lọc dạng câu hỏi: ALL | SINGLE_CHOICE | TRUE_FALSE | SHORT_ANSWER',
+  })
+  @IsOptional()
+  @IsString()
+  questionFormatFilter?: string;
+
+  @ApiPropertyOptional({
+    description: 'Cấu trúc nhiều phần tùy chỉnh theo định dạng câu hỏi (Phần I, II, III)',
+  })
+  @IsOptional()
+  @IsArray()
+  partMix?: Array<{
+    format: string;
+    count: number;
+    pointsPerQuestion?: number;
+    partTitle?: string;
+  }>;
 }
 
 export class SubmitExamDto {
@@ -207,6 +235,14 @@ export class SubmitExamDto {
   @IsOptional()
   @IsString()
   practiceMode?: string;
+
+  @ApiPropertyOptional({
+    example: 'GRADUATION_EXAM',
+    description: 'Mục thi độc lập Lớp 12: STANDARD | DGNL_PRACTICE | DGNL_TEST | GRADUATION_REVIEW | GRADUATION_EXAM',
+  })
+  @IsOptional()
+  @IsString()
+  examTrack?: string;
 
   @ApiPropertyOptional({ example: 8.8, description: 'Điểm số đã chấm từ đề thi (thang điểm 10)' })
   @IsOptional()
@@ -328,6 +364,13 @@ export class SettleExamPointsDto {
   })
   @IsOptional()
   deductEntryCost?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Nếu true thì miễn trừ hình phạt -1 Tia Sáng khi điểm < 5.0 (dành cho bài luyện bù Remediation)',
+  })
+  @IsOptional()
+  isRemediation?: boolean;
 
   @ApiPropertyOptional({ description: 'ID người dùng (tùy chọn nếu đã có JWT)' })
   @IsOptional()

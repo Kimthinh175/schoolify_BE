@@ -12,6 +12,7 @@ import { ForumModule } from './modules/forum/forum.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { NewsModule } from './modules/news/news.module';
 import { AchievementsModule } from './modules/achievements/achievements.module';
+import { ReviewsModule } from './modules/reviews/reviews.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { AchievementsModule } from './modules/achievements/achievements.module';
     NotificationsModule,
     NewsModule,
     AchievementsModule,
+    ReviewsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

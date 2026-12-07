@@ -3,10 +3,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { randomBytes, createHmac } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { AchievementsService } from '../achievements/achievements.service';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 import {
   AdminAdjustPointsDto,
   CreateQuestionBugReportDto,
@@ -28,6 +31,9 @@ import {
   QuestionFormat,
   QuestionIssueType,
 } from '@prisma/client';
+import { OnModuleInit } from '@nestjs/common';
+import { ensureGrade12DgnlThptBankSeeded } from './grade12-dgnl-thpt-seed.constant';
+import { ensureGrade1011BloomBankSeeded } from './grade10-11-bloom-seed.constant';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import {
   CurriculumChapterDef,
@@ -39,11 +45,30 @@ import {
 } from './curriculum-chapters.constant';
 
 export const DAILY_EXAM_POINT_ALLOWANCE = 9;
+export const PACKAGE_DAILY_XIN_CAP = {
+  FREE: 0,
+  STUDENT_50K: 50,
+  STUDENT_100K: 100,
+} as const;
 export const EXAM_LEVEL_COSTS = {
   BASIC: 3,    // Cơ bản: 3đ/bài -> 9đ làm được 3 bài
   MEDIUM: 4,   // Trung bình: 4đ/bài -> 9đ làm được 2 bài
   ADVANCED: 9, // Giỏi: 9đ/bài -> 9đ làm được 1 bài
 } as const;
+
+export type ExamTrackType =
+  | 'STANDARD'
+  | 'DGNL_PRACTICE'
+  | 'DGNL_TEST'
+  | 'GRADUATION_REVIEW'
+  | 'GRADUATION_EXAM';
+
+interface StructuredPartSpec {
+  format: QuestionFormat;
+  count: number;
+  pointsPerQuestion: number;
+  partTitle: string;
+}
 
 export interface AuthenticatedExamUser {
   id: string;
@@ -63,18 +88,23 @@ export function generateSecureAttemptToken(): string {
   return `att_${randomBytes(16).toString('hex')}`;
 }
 
+interface CachedQuestionPoolMeta {
+  id: string;
+  chapter_id: number | null;
+  bloom_level: BloomLevel | null;
+  topic_tag: string | null;
+  question_format?: QuestionFormat | null;
+}
+
 @Injectable()
-export class ExamsService {
+export class ExamsService implements OnModuleInit {
+  private static seededCurriculumBanks = false;
+
   private readonly questionPoolCache = new Map<
     string,
     {
       expiresAt: number;
-      items: Array<{
-        id: string;
-        chapter_id: number | null;
-        bloom_level: BloomLevel | null;
-        topic_tag: string | null;
-      }>;
+      items: CachedQuestionPoolMeta[];
     }
   >();
 
@@ -88,10 +118,38 @@ export class ExamsService {
     }
   >();
 
+  private readonly offlineDailyClaimDates = new Map<string, Set<string>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly knowledgeRoadmapService: KnowledgeRoadmapService,
+    @Optional() private readonly achievementsService?: AchievementsService,
   ) {}
+
+  async onModuleInit() {
+    if (ExamsService.seededCurriculumBanks) return;
+    ExamsService.seededCurriculumBanks = true;
+    let totalInserted = 0;
+    try {
+      totalInserted += await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
+    } catch {
+      // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    try {
+      const inserted1011 = await ensureGrade1011BloomBankSeeded(this.prisma as any);
+      if (inserted1011 > 0) {
+        console.log(
+          `[ExamsService] Auto-seeded ${inserted1011} Grade 10 & 11 Bloom questions (Toán & Tin).`,
+        );
+      }
+      totalInserted += inserted1011;
+    } catch {
+      // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    if (totalInserted > 0) {
+      this.invalidateQuestionPoolCache();
+    }
+  }
 
   /**
    * Băm chuỗi thành số nguyên 32-bit không dấu (FNV-1a + Murmur3 avalanche)
@@ -149,7 +207,10 @@ export class ExamsService {
    * Lấy danh sách metadata (id, chapter_id, bloom_level, topic_tag) của toàn bộ bể câu hỏi theo môn + khối lớp.
    * Đọc từ Covering Index (Index-Only Scan) và cache trên RAM 5 phút để chịu tải >100,000 users với ~0ms latency.
    */
-  private async getCachedSubjectGradePoolMeta(subject: string, grade: number) {
+  private async getCachedSubjectGradePoolMeta(
+    subject: string,
+    grade: number,
+  ): Promise<CachedQuestionPoolMeta[]> {
     const cacheKey = `${subject}:g${grade}`;
     const now = Date.now();
     const cached = this.questionPoolCache.get(cacheKey);
@@ -170,17 +231,26 @@ export class ExamsService {
         chapter_id: true,
         bloom_level: true,
         topic_tag: true,
+        question_format: true,
       },
       orderBy: {
         id: 'asc',
       },
     });
 
+    const normalized: CachedQuestionPoolMeta[] = rows.map((r) => ({
+      id: r.id,
+      chapter_id: r.chapter_id,
+      bloom_level: r.bloom_level,
+      topic_tag: r.topic_tag,
+      question_format: r.question_format ?? QuestionFormat.SINGLE_CHOICE,
+    }));
+
     this.questionPoolCache.set(cacheKey, {
       expiresAt: now + 5 * 60 * 1000,
-      items: rows,
+      items: normalized,
     });
-    return rows;
+    return normalized;
   }
 
   /**
@@ -545,7 +615,7 @@ export class ExamsService {
       if (parts.length !== 3) return null;
 
       const [headerB64, payloadB64, signatureB64] = parts;
-      const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+      const secret = getJwtSecret();
 
       const expectedSig = createHmac('sha256', secret)
         .update(`${headerB64}.${payloadB64}`)
@@ -576,12 +646,17 @@ export class ExamsService {
     fallbackRole = 'STUDENT',
     jwtLinkedStudentIds?: string[],
   ): Promise<AuthenticatedExamUser> {
-    const dbUser = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        student_profile: true,
-      },
-    });
+    let dbUser: any = null;
+    try {
+      dbUser = await this.prisma.user.findUnique({
+        where: { id: userId },
+        include: {
+          student_profile: true,
+        },
+      });
+    } catch {
+      dbUser = null;
+    }
 
     if (!dbUser) {
       const normalizedRole = fallbackRole.toUpperCase();
@@ -616,26 +691,33 @@ export class ExamsService {
     const isValidFormat =
       typeof preferredToken === 'string' && /^att_[a-f0-9]{32}$/i.test(preferredToken.trim());
 
-    if (isValidFormat) {
-      const candidate = preferredToken!.trim().toLowerCase();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: candidate },
-        select: { id: true },
-      });
-      if (!exists) {
-        return candidate;
+    try {
+      if (isValidFormat) {
+        const candidate = preferredToken!.trim().toLowerCase();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: candidate },
+          select: { id: true },
+        });
+        if (!exists) {
+          return candidate;
+        }
       }
-    }
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const token = generateSecureAttemptToken();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: token },
-        select: { id: true },
-      });
-      if (!exists) {
-        return token;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const token = generateSecureAttemptToken();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: token },
+          select: { id: true },
+        });
+        if (!exists) {
+          return token;
+        }
       }
+    } catch {
+      if (isValidFormat) {
+        return preferredToken!.trim().toLowerCase();
+      }
+      return generateSecureAttemptToken();
     }
 
     return generateSecureAttemptToken();
@@ -716,18 +798,33 @@ export class ExamsService {
       level,
     } = dto;
 
+    const rawExamTrack = String(dto.examTrack || '')
+      .trim()
+      .toUpperCase();
+    const normalizedExamTrack: ExamTrackType =
+      rawExamTrack === 'DGNL_PRACTICE' ||
+      rawExamTrack === 'DGNL_TEST' ||
+      rawExamTrack === 'GRADUATION_REVIEW' ||
+      rawExamTrack === 'GRADUATION_EXAM'
+        ? (rawExamTrack as ExamTrackType)
+        : 'STANDARD';
+    const isIndependentGrade12Track = normalizedExamTrack !== 'STANDARD';
+
     // 0. BẢO MẬT & KIỂM TRA ĐIỂM NĂNG LƯỢNG TẠI BACKEND (SERVER-SIDE POINT ENFORCEMENT)
     // Chỉ SUPER_ADMIN / ADMIN từ JWT đã xác thực mới được miễn kiểm tra điểm; không tin dto.skipPointCheck từ client.
     const normRole = String(userRole || '').trim().toUpperCase();
     const isPrivileged = normRole === 'ADMIN' || normRole === 'SUPER_ADMIN';
+    const effectiveLevelRaw = isIndependentGrade12Track
+      ? normalizedExamTrack
+      : level || 'BASIC';
 
     if (!isPrivileged) {
       const effectiveUserId = userId || null;
       const profile = await this.getOrInitStudentProfile(
         effectiveUserId,
-        grade ? Number(grade) : 12,
+        isIndependentGrade12Track ? 12 : grade ? Number(grade) : 12,
       );
-      const levelInfo = this.normalizeExamLevel(level || 'BASIC');
+      const levelInfo = this.normalizeExamLevel(effectiveLevelRaw);
       const currentPoints = Number(profile.exam_points ?? 0);
       const currentDiamonds = Number(profile.points ?? 0);
 
@@ -766,11 +863,11 @@ export class ExamsService {
               student_id: profile.id,
               action_type: 'START_EXAM',
               exam_level: levelInfo.code,
-              exam_title: `Đề thi ${dto.subject || 'Toán học'} - Cấp độ ${levelInfo.label}`,
+              exam_title: `Đề thi ${dto.subject || 'Toán học'} - ${levelInfo.label}`,
               points_before: currentPoints,
               points_delta: -levelInfo.costPoints,
               points_after: pointsAfter,
-              note: `Trừ ${levelInfo.costPoints} Tia Sáng (⚡) khi tạo đề thi cấp độ ${levelInfo.label}`,
+              note: `Trừ ${levelInfo.costPoints} Tia Sáng (⚡) khi tạo đề thi ${levelInfo.label}`,
             },
           });
         } else if (canPayWithDiamonds) {
@@ -785,11 +882,11 @@ export class ExamsService {
               student_id: profile.id,
               action_type: 'START_EXAM_DIAMONDS',
               exam_level: levelInfo.code,
-              exam_title: `Đề thi ${dto.subject || 'Toán học'} - Cấp độ ${levelInfo.label}`,
+              exam_title: `Đề thi ${dto.subject || 'Toán học'} - ${levelInfo.label}`,
               points_before: Math.round(currentDiamonds),
               points_delta: -levelInfo.costPoints,
               points_after: Math.round(diamondsAfter),
-              note: `Trừ ${levelInfo.costPoints} Ngọc Tri Thức (💎) khi tạo đề thi cấp độ ${levelInfo.label}`,
+              note: `Trừ ${levelInfo.costPoints} Ngọc Tri Thức (💎) khi tạo đề thi ${levelInfo.label}`,
             },
           });
         }
@@ -797,15 +894,26 @@ export class ExamsService {
     }
 
     const resolvedSubject = subject || 'toan-hoc';
-    const resolvedGrade = grade ? Number(grade) : 12;
-    const targetCount = Math.max(1, Number(totalQuestions || 10));
-    const normalizedLevelCode = this.normalizeExamLevel(level || 'BASIC').code;
+    const resolvedGrade = isIndependentGrade12Track ? 12 : grade ? Number(grade) : 12;
+    const structuredPartSpecs = this.resolveStructuredPartSpecs(
+      normalizedExamTrack,
+      resolvedSubject,
+      dto.partMix,
+    );
+    const targetCount = structuredPartSpecs
+      ? structuredPartSpecs.reduce((sum, p) => sum + p.count, 0)
+      : Math.max(1, Number(totalQuestions || 10));
+    const normalizedLevelCode = this.normalizeExamLevel(effectiveLevelRaw).code;
     const preferredBloomSet = new Set<BloomLevel>(
-      normalizedLevelCode === 'ADVANCED'
-        ? [BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
-        : normalizedLevelCode === 'MEDIUM'
-          ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG]
-          : [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU],
+      normalizedLevelCode === 'DGNL_TEST'
+        ? [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+        : normalizedLevelCode === 'DGNL_PRACTICE' || normalizedLevelCode === 'GRADUATION_EXAM'
+          ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+          : normalizedLevelCode === 'ADVANCED'
+            ? [BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO]
+            : normalizedLevelCode === 'MEDIUM'
+              ? [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG]
+              : [BloomLevel.NHAN_BIET, BloomLevel.THONG_HIEU],
     );
 
     const diffToBloomMap: Record<string, BloomLevel> = {
@@ -829,19 +937,45 @@ export class ExamsService {
 
     const normalizedTopicFilter =
       topicTag && topicTag !== 'ALL' ? topicTag.trim().toLowerCase() : null;
-    const targetChapterNum = chapterId ? Number(chapterId) : null;
+    const isFullSyllabusTrack =
+      normalizedExamTrack === 'DGNL_TEST' || normalizedExamTrack === 'GRADUATION_EXAM';
+    const targetChapterNum = isFullSyllabusTrack
+      ? null
+      : chapterId && Number(chapterId) > 0
+        ? Number(chapterId)
+        : null;
+    const rawFormatFilter = String(dto.questionFormatFilter || 'ALL')
+      .trim()
+      .toUpperCase();
+    const explicitFormatFilter: QuestionFormat | null =
+      rawFormatFilter === 'SINGLE_CHOICE' || rawFormatFilter === 'MULTIPLE_CHOICE'
+        ? QuestionFormat.SINGLE_CHOICE
+        : rawFormatFilter === 'TRUE_FALSE'
+          ? QuestionFormat.TRUE_FALSE
+          : rawFormatFilter === 'SHORT_ANSWER'
+            ? QuestionFormat.SHORT_ANSWER
+            : null;
+
+    const formatFilteredSubjectPool = explicitFormatFilter
+      ? (() => {
+          const matched = subjectGradePool.filter(
+            (q) => (q.question_format || QuestionFormat.SINGLE_CHOICE) === explicitFormatFilter,
+          );
+          return matched.length > 0 ? matched : subjectGradePool;
+        })()
+      : subjectGradePool;
 
     // Phân tầng bể câu hỏi:
     // Tier 1: Đúng chương + đúng topicTag (nếu có) + đúng Bloom mục tiêu
     // Tier 2: Đúng chương + đúng topicTag (nếu có) + mọi Bloom trong chương
     // Tier 3: Đúng chương + mọi topicTag trong chương
     // Tier 4: Cùng môn + cùng khối lớp (fallback cuối cùng nếu chương chưa đủ câu)
-    const tier1Pool: typeof subjectGradePool = [];
-    const tier2Pool: typeof subjectGradePool = [];
-    const tier3Pool: typeof subjectGradePool = [];
-    const tier4Pool: typeof subjectGradePool = [];
+    const tier1Pool: CachedQuestionPoolMeta[] = [];
+    const tier2Pool: CachedQuestionPoolMeta[] = [];
+    const tier3Pool: CachedQuestionPoolMeta[] = [];
+    const tier4Pool: CachedQuestionPoolMeta[] = [];
 
-    for (const item of subjectGradePool) {
+    for (const item of formatFilteredSubjectPool) {
       const matchChapter =
         targetChapterNum === null || Number(item.chapter_id) === targetChapterNum;
       const matchTopic =
@@ -912,24 +1046,34 @@ export class ExamsService {
     const poolKey = [
       resolvedSubject,
       `g${resolvedGrade}`,
+      normalizedExamTrack !== 'STANDARD' ? normalizedExamTrack : null,
       `ch${targetChapterNum ?? 'all'}`,
       normalizedLevelCode,
       explicitBloom || 'ALL',
+      explicitFormatFilter || 'ALL',
       normalizedTopicFilter || 'ALL',
     ]
+      .filter(Boolean)
       .join(':')
       .slice(0, 180);
 
     const identitySeed = studentProfileId || effectiveUid || dto.clientSeed || 'guest-default';
     const isAssessmentMode =
-      normalizedLevelCode === 'ASSESSMENT' ||
-      String(dto.practiceMode || '').toUpperCase() === 'ASSESSMENT';
+      !isIndependentGrade12Track &&
+      (normalizedLevelCode === 'ASSESSMENT' ||
+        String(dto.practiceMode || '').toUpperCase() === 'ASSESSMENT');
 
     // =========================================================================
     // PHA 2: BỐC MẪU ĐA CHU KỲ (MULTI-EPOCH COPRIME LCG STRIDE + BOUNDARY COOLDOWN)
     // =========================================================================
-    let primaryCandidatePool: typeof subjectGradePool;
+    let primaryCandidatePool: CachedQuestionPoolMeta[];
     let sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    let diagnosticSections: StructuredPartSpec[] | null = null;
 
     if (isAssessmentMode) {
       const diagSample = await this.sampleDiagnosticAssessmentPool({
@@ -943,6 +1087,27 @@ export class ExamsService {
       });
       primaryCandidatePool = diagSample.eligiblePool;
       sampledMeta = diagSample.sampledMeta;
+      diagnosticSections = diagSample.sections;
+      for (const [qid, secMeta] of diagSample.sectionMetaByQuestionId.entries()) {
+        sectionMetaByQuestionId.set(qid, secMeta);
+      }
+    } else if (structuredPartSpecs && structuredPartSpecs.length > 0) {
+      const structured = await this.sampleStructuredExamParts({
+        subjectGradePool: formatFilteredSubjectPool,
+        parts: structuredPartSpecs,
+        targetChapterNum,
+        normalizedTopicFilter,
+        studentProfileId,
+        identitySeed,
+        basePoolKey: poolKey,
+        wrongQuestionIdSet,
+        weakTopicSet,
+      });
+      primaryCandidatePool = formatFilteredSubjectPool;
+      sampledMeta = structured.sampledMeta;
+      for (const [qid, secMeta] of structured.sectionMetaByQuestionId.entries()) {
+        sectionMetaByQuestionId.set(qid, secMeta);
+      }
     } else {
       primaryCandidatePool =
         tier1Pool.length >= targetCount
@@ -1001,32 +1166,71 @@ export class ExamsService {
     const subjectTitle = subjectLabelMap[resolvedSubject] || resolvedSubject.toUpperCase();
 
     const sessionId = `SES-${Date.now()}`;
+    const resolvedDuration = isAssessmentMode
+      ? 25
+      : durationMinutes !== undefined
+        ? Number(durationMinutes)
+        : normalizedExamTrack === 'GRADUATION_EXAM'
+          ? resolvedSubject === 'tin-hoc'
+            ? 50
+            : 90
+          : normalizedExamTrack === 'DGNL_TEST'
+            ? resolvedSubject === 'tin-hoc'
+              ? 45
+              : 60
+            : 45;
+
     const examTitle = isAssessmentMode
       ? `Đánh giá năng lực ${subjectTitle} Lớp ${resolvedGrade} (${semesterInfo.shortLabel})`
-      : chapterDef
-        ? `Luyện Chuyên Đề: ${chapterDef.name} (Lớp ${resolvedGrade})`
-        : topicTag && topicTag !== 'ALL'
-          ? `Đề Luyện Chuyên Đề: ${topicTag} - Khối ${resolvedGrade}`
-          : `Đề Luyện Thi Ma Trận ${resolvedSubject.toUpperCase()} - Khối ${resolvedGrade}`;
+      : normalizedExamTrack === 'DGNL_PRACTICE'
+        ? `Ôn luyện Đánh giá năng lực 12 — ${subjectTitle}${chapterDef ? ` · ${chapterDef.shortName}` : ''}`
+        : normalizedExamTrack === 'DGNL_TEST'
+          ? `Bài test Đánh giá năng lực 12 — ${subjectTitle}`
+          : normalizedExamTrack === 'GRADUATION_REVIEW'
+            ? `Bài ôn tập Thi tốt nghiệp 12 — ${subjectTitle}${chapterDef ? ` · ${chapterDef.shortName}` : ''}`
+            : normalizedExamTrack === 'GRADUATION_EXAM'
+              ? `Đề luyện thi Tốt nghiệp THPT 12 (Chuẩn 2025) — ${subjectTitle}`
+              : chapterDef
+                ? `Luyện Chuyên Đề: ${chapterDef.name} (Lớp ${resolvedGrade})`
+                : topicTag && topicTag !== 'ALL'
+                  ? `Đề Luyện Chuyên Đề: ${topicTag} - Khối ${resolvedGrade}`
+                  : `Đề Luyện Thi Ma Trận ${resolvedSubject.toUpperCase()} - Khối ${resolvedGrade}`;
 
     return {
       sessionId,
       examTitle,
+      examTrack: normalizedExamTrack,
       subjectSlug: subject,
-      grade: grade ? Number(grade) : 12,
-      durationMinutes: isAssessmentMode ? 15 : durationMinutes || 45,
+      grade: resolvedGrade,
+      durationMinutes: resolvedDuration,
       totalQuestions: selectedQuestions.length,
+      sections: (diagnosticSections && diagnosticSections.length > 0
+        ? diagnosticSections
+        : structuredPartSpecs
+      )
+        ? (diagnosticSections && diagnosticSections.length > 0
+            ? diagnosticSections
+            : structuredPartSpecs!
+          ).map((part, pIdx) => ({
+            partIndex: pIdx + 1,
+            partTitle: part.partTitle,
+            format: part.format,
+            count: part.count,
+            pointsPerQuestion: part.pointsPerQuestion,
+          }))
+        : undefined,
       poolStats: {
         poolKey: isAssessmentMode ? `${resolvedSubject}:g${resolvedGrade}:DIAGNOSTIC` : poolKey,
         poolSize: primaryCandidatePool.length,
         servedEpochs: sampledMeta.map((m) => m.servedEpoch),
       },
       questions: selectedQuestions.map((q, idx) => {
-        const cognitiveTag = q.cognitive_tag || this.mapBloomToCognitive(q.bloom_level);
+        const cognitiveTag = this.mapBloomToCognitive(q.bloom_level);
         const topic = q.topic_tag || this.mapChapterToTopic(q.chapter_id, q.subject);
         const trapTag = q.trap_tag || this.getTrapTagByContext(q.bloom_level, q.subject);
         const qFormat = q.question_format || QuestionFormat.SINGLE_CHOICE;
         const servedEpoch = epochByQuestionId.get(q.id) ?? 0;
+        const secMeta = sectionMetaByQuestionId.get(q.id);
 
         // =====================================================================
         // PHA 4: TỰ ĐỘNG ĐẢO VỊ TRÍ ĐÁP ÁN A/B/C/D KHI SANG VÒNG LẶP MỚI (EPOCH >= 1)
@@ -1087,7 +1291,18 @@ export class ExamsService {
           title: q.title || `Câu ${idx + 1} (${cognitiveTag}): ${topic}`,
           content: q.question,
           explanation: q.explanation || '',
-          points: Number(q.default_points || 0.25),
+          points:
+            secMeta?.pointsPerQuestion ??
+            Number(
+              q.default_points ||
+                (qFormat === QuestionFormat.TRUE_FALSE
+                  ? 1.0
+                  : qFormat === QuestionFormat.SHORT_ANSWER
+                    ? 0.5
+                    : 0.25),
+            ),
+          partIndex: secMeta?.partIndex,
+          partTitle: secMeta?.partTitle,
           correctChoice,
           shortAnswerCorrect,
           statements,
@@ -1102,6 +1317,246 @@ export class ExamsService {
         };
       }),
     };
+  }
+
+  private resolveStructuredPartSpecs(
+    examTrack: ExamTrackType,
+    subjectSlug: string,
+    customPartMix?: Array<{
+      format: string;
+      count: number;
+      pointsPerQuestion?: number;
+      partTitle?: string;
+    }>,
+  ): StructuredPartSpec[] | null {
+    if (Array.isArray(customPartMix) && customPartMix.length > 0) {
+      const normalized = customPartMix
+        .map((p, idx) => {
+          const fmtRaw = String(p.format || 'SINGLE_CHOICE').toUpperCase();
+          const format =
+            fmtRaw === 'TRUE_FALSE'
+              ? QuestionFormat.TRUE_FALSE
+              : fmtRaw === 'SHORT_ANSWER'
+                ? QuestionFormat.SHORT_ANSWER
+                : QuestionFormat.SINGLE_CHOICE;
+          const count = Math.max(0, Number(p.count || 0));
+          const pointsPerQuestion =
+            p.pointsPerQuestion !== undefined
+              ? Number(p.pointsPerQuestion)
+              : format === QuestionFormat.TRUE_FALSE
+                ? 1.0
+                : format === QuestionFormat.SHORT_ANSWER
+                  ? 0.5
+                  : 0.25;
+          return {
+            format,
+            count,
+            pointsPerQuestion,
+            partTitle: p.partTitle || `Phần ${idx + 1}`,
+          };
+        })
+        .filter((p) => p.count > 0);
+      return normalized.length > 0 ? normalized : null;
+    }
+
+    if (examTrack === 'GRADUATION_EXAM') {
+      if (subjectSlug === 'tin-hoc') {
+        return [
+          {
+            format: QuestionFormat.SINGLE_CHOICE,
+            count: 24,
+            pointsPerQuestion: 0.25,
+            partTitle: 'Phần I. Trắc nghiệm nhiều phương án lựa chọn (24 câu)',
+          },
+          {
+            format: QuestionFormat.TRUE_FALSE,
+            count: 4,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần II. Trắc nghiệm Đúng / Sai (Phần chung & CS/ICT)',
+          },
+        ];
+      }
+      return [
+        {
+          format: QuestionFormat.SINGLE_CHOICE,
+          count: 12,
+          pointsPerQuestion: 0.25,
+          partTitle: 'Phần I. Trắc nghiệm nhiều phương án lựa chọn (12 câu)',
+        },
+        {
+          format: QuestionFormat.TRUE_FALSE,
+          count: 4,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần II. Trắc nghiệm Đúng / Sai (4 câu · 16 ý)',
+        },
+        {
+          format: QuestionFormat.SHORT_ANSWER,
+          count: 6,
+          pointsPerQuestion: 0.5,
+          partTitle: 'Phần III. Trắc nghiệm trả lời ngắn (6 câu)',
+        },
+      ];
+    }
+
+    if (examTrack === 'DGNL_TEST') {
+      if (subjectSlug === 'tin-hoc') {
+        return [
+          {
+            format: QuestionFormat.SINGLE_CHOICE,
+            count: 24,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần I. Tư duy logic & Kiến thức cốt lõi Tin học 12',
+          },
+          {
+            format: QuestionFormat.TRUE_FALSE,
+            count: 6,
+            pointsPerQuestion: 1.0,
+            partTitle: 'Phần II. Đánh giá tình huống hệ thống & thuật toán (Đúng / Sai)',
+          },
+        ];
+      }
+      return [
+        {
+          format: QuestionFormat.SINGLE_CHOICE,
+          count: 25,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần I. Tư duy định lượng & Xử lý số liệu Toán 12',
+        },
+        {
+          format: QuestionFormat.SHORT_ANSWER,
+          count: 8,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần II. Giải quyết vấn đề — Điền đáp án',
+        },
+        {
+          format: QuestionFormat.TRUE_FALSE,
+          count: 2,
+          pointsPerQuestion: 1.0,
+          partTitle: 'Phần III. Kiểm chứng mệnh đề tư duy phản biện',
+        },
+      ];
+    }
+
+    return null;
+  }
+
+  private async sampleStructuredExamParts<
+    T extends {
+      id: string;
+      chapter_id: number | null;
+      topic_tag: string | null;
+      question_format?: QuestionFormat | null;
+    },
+  >(params: {
+    subjectGradePool: T[];
+    parts: StructuredPartSpec[];
+    targetChapterNum: number | null;
+    normalizedTopicFilter: string | null;
+    studentProfileId: string | null;
+    identitySeed: string;
+    basePoolKey: string;
+    wrongQuestionIdSet: Set<string>;
+    weakTopicSet: Set<string>;
+  }): Promise<{
+    sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    sectionMetaByQuestionId: Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >;
+  }> {
+    const {
+      subjectGradePool,
+      parts,
+      targetChapterNum,
+      normalizedTopicFilter,
+      studentProfileId,
+      identitySeed,
+      basePoolKey,
+      wrongQuestionIdSet,
+      weakTopicSet,
+    } = params;
+
+    const pickedIdSet = new Set<string>();
+    const sampledMeta: Array<{ id: string; servedEpoch: number }> = [];
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    for (let idx = 0; idx < parts.length; idx++) {
+      const part = parts[idx];
+      const partIndex = idx + 1;
+      const formatPoolAll = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          (q.question_format || QuestionFormat.SINGLE_CHOICE) === part.format,
+      );
+
+      const prioritizedFormatPool = formatPoolAll.filter((q) => {
+        const matchChapter =
+          targetChapterNum === null || Number(q.chapter_id) === targetChapterNum;
+        const matchTopic =
+          !normalizedTopicFilter ||
+          Boolean(q.topic_tag && q.topic_tag.toLowerCase().includes(normalizedTopicFilter));
+        return matchChapter && matchTopic;
+      });
+
+      const candidateForFormat =
+        prioritizedFormatPool.length >= part.count
+          ? prioritizedFormatPool
+          : formatPoolAll.length > 0
+            ? formatPoolAll
+            : subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+
+      const chosenPrimary = await this.sampleAdaptivePoolWithCursor({
+        pool: candidateForFormat,
+        targetCount: part.count,
+        studentProfileId,
+        identitySeed,
+        poolKey: `${basePoolKey}:p${partIndex}:${part.format}`,
+        wrongQuestionIdSet,
+        weakTopicSet,
+      });
+
+      for (const picked of chosenPrimary) {
+        if (!pickedIdSet.has(picked.id)) {
+          pickedIdSet.add(picked.id);
+          sampledMeta.push({ id: picked.id, servedEpoch: picked.servedEpoch });
+          sectionMetaByQuestionId.set(picked.id, {
+            partIndex,
+            partTitle: part.partTitle,
+            pointsPerQuestion: part.pointsPerQuestion,
+          });
+        }
+      }
+
+      if (chosenPrimary.length < part.count) {
+        const deficit = part.count - chosenPrimary.length;
+        const remainingUnused = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+        const chosenFallback = await this.sampleAdaptivePoolWithCursor({
+          pool: remainingUnused,
+          targetCount: deficit,
+          studentProfileId,
+          identitySeed,
+          poolKey: `${basePoolKey}:p${partIndex}:fb`,
+          wrongQuestionIdSet,
+          weakTopicSet,
+        });
+        for (const picked of chosenFallback) {
+          if (!pickedIdSet.has(picked.id)) {
+            pickedIdSet.add(picked.id);
+            sampledMeta.push({ id: picked.id, servedEpoch: picked.servedEpoch });
+            sectionMetaByQuestionId.set(picked.id, {
+              partIndex,
+              partTitle: part.partTitle,
+              pointsPerQuestion: part.pointsPerQuestion,
+            });
+          }
+        }
+      }
+    }
+
+    return { sampledMeta, sectionMetaByQuestionId };
   }
 
   private normalizeMatrixSubjectSlug(raw?: string): string {
@@ -1514,7 +1969,56 @@ export class ExamsService {
     const resolvedSessionId = sessionId || `SES-${Date.now()}`;
     const safeTimeSpent = Math.max(0, Number(timeSpentSeconds ?? 0));
     const effectiveUserId = userId || null;
-    const studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+
+    let studentProfile: any;
+    try {
+      studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+    } catch {
+      const fallbackScore = Number(
+        Math.max(
+          0,
+          Math.min(10, Number(scoreOverride ?? snapshotData?.score ?? 0)),
+        ).toFixed(2),
+      );
+      const fallbackToken =
+        typeof clientAttemptToken === 'string' && clientAttemptToken.trim()
+          ? clientAttemptToken.trim()
+          : `att_${randomBytes(16).toString('hex')}`;
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, {
+            event: 'EXAM_SUBMIT',
+            score: fallbackScore,
+          })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      const totalQ = Number(snapshotData?.totalQuestions ?? 0);
+      const correctQ = Number(snapshotData?.correctCount ?? 0);
+      return {
+        attemptToken: fallbackToken,
+        submissionId: `offline-sub-${Date.now()}`,
+        isGuestTrial: !effectiveUserId || effectiveUserId === 'guest',
+        examId: examId || `offline-exam-${Date.now()}`,
+        examTitle: examTitle || snapshotData?.examTitle || 'Bài luyện thi Schoolify',
+        userId: effectiveUserId,
+        score: fallbackScore,
+        maxScore: 10.0,
+        correctCount: correctQ,
+        wrongCount: Math.max(0, totalQ - correctQ),
+        totalQuestions: totalQ,
+        timeSpentSeconds: safeTimeSpent,
+        submittedAt: new Date(),
+        details: [],
+        pointSettlement: null,
+        knowledgeUpdate: null,
+        chapterProgressUpdate: null,
+        diagnosticUpdate: null,
+        unlockedAchievements,
+      };
+    }
+
     const studentProfileId = studentProfile.id;
     const ownerUserId = studentProfile.user_id;
 
@@ -1729,12 +2233,37 @@ export class ExamsService {
 
     if (gradedFromDb) {
       const hasTrueFalse = details.some((d) => d.questionFormat === 'TRUE_FALSE');
-      if (hasTrueFalse) {
+      const hasMixedWeights =
+        hasTrueFalse ||
+        details.some(
+          (d) =>
+            Math.abs(Number(d.maxPoints || 0) - Number(details[0]?.maxPoints || 0)) > 0.001,
+        );
+      if (hasMixedWeights) {
         const totalEarned = details.reduce((s, d) => s + Number(d.pointsEarned || 0), 0);
+        const snapQuestions = Array.isArray(snapshotData?.originalExam?.questions)
+          ? snapshotData.originalExam.questions
+          : null;
+        const snapshotSumMax =
+          snapQuestions && snapQuestions.length === totalQuestions
+            ? snapQuestions.reduce(
+                (s: number, sq: any) =>
+                  s +
+                  Number(
+                    sq?.score ??
+                      sq?.points ??
+                      (sq?.type === 'TRUE_FALSE' ? 1.0 : sq?.type === 'SHORT_ANSWER' ? 0.5 : 0.25),
+                  ),
+                0,
+              )
+            : 0;
         const avgMax =
           details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) / Math.max(1, details.length);
-        const totalMax = details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
-          Math.max(0, totalQuestions - details.length) * avgMax;
+        const totalMax =
+          snapshotSumMax > 0
+            ? snapshotSumMax
+            : details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
+              Math.max(0, totalQuestions - details.length) * avgMax;
         score = totalMax > 0 ? Number(Math.min(10, (totalEarned / totalMax) * 10).toFixed(2)) : 0;
       } else {
         score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
@@ -1781,8 +2310,27 @@ export class ExamsService {
     )
       .trim()
       .toUpperCase();
+    const rawTrackSubmit = String(
+      dto.examTrack ||
+        snapshotData?.examTrack ||
+        snapshotData?.originalExam?.examTrack ||
+        '',
+    )
+      .trim()
+      .toUpperCase();
+    const resolvedExamTrack: ExamTrackType =
+      rawTrackSubmit === 'DGNL_PRACTICE' ||
+      rawTrackSubmit === 'DGNL_TEST' ||
+      rawTrackSubmit === 'GRADUATION_REVIEW' ||
+      rawTrackSubmit === 'GRADUATION_EXAM'
+        ? (rawTrackSubmit as ExamTrackType)
+        : 'STANDARD';
+    const isIndependentGrade12Track = resolvedExamTrack !== 'STANDARD';
+
     const resolvedLevelCode = this.normalizeExamLevel(
-      level || snapshotData?.level || snapshotData?.originalExam?.level || 'BASIC',
+      isIndependentGrade12Track
+        ? resolvedExamTrack
+        : level || snapshotData?.level || snapshotData?.originalExam?.level || 'BASIC',
     ).code;
 
     const resolvedTitle =
@@ -1819,9 +2367,9 @@ export class ExamsService {
       }
     }
 
-    // Cập nhật tiến độ Lộ trình Chương kiểu Duolingo (StudentChapterProgress)
+    // Cập nhật tiến độ Lộ trình Chương kiểu Duolingo (StudentChapterProgress) — chỉ cho luyện theo chương SGK
     let chapterProgressUpdate: any = null;
-    if (resolvedPracticeMode === 'TOPIC' && resolvedChapterIdNum > 0) {
+    if (resolvedPracticeMode === 'TOPIC' && resolvedChapterIdNum > 0 && !isIndependentGrade12Track) {
       chapterProgressUpdate = await this.upsertChapterProgressAfterExam({
         studentProfileId: isVirtualGuest ? null : studentProfileId,
         subjectSlug: resolvedSubjectSlug,
@@ -1832,9 +2380,10 @@ export class ExamsService {
       });
     }
 
-    // Chẩn đoán năng lực đầu vào (ASSESSMENT): lưu bảng StudentSubjectDiagnostic & tự động mở khóa cấp độ phù hợp
+    // Chẩn đoán năng lực đầu vào (ASSESSMENT): chỉ áp dụng cho bài test đầu vào, KHÔNG ghi đè bởi DGNL_TEST / GRADUATION
     const isDiagnosticExam =
-      resolvedLevelCode === 'ASSESSMENT' || resolvedPracticeMode === 'ASSESSMENT';
+      !isIndependentGrade12Track &&
+      (resolvedLevelCode === 'ASSESSMENT' || resolvedPracticeMode === 'ASSESSMENT');
     let diagnosticUpdate: any = null;
     if (isDiagnosticExam) {
       diagnosticUpdate = await this.applyDiagnosticResult({
@@ -1854,6 +2403,7 @@ export class ExamsService {
       sessionId: resolvedSessionId,
       examId: resolvedExamId,
       examTitle: resolvedTitle,
+      examTrack: resolvedExamTrack,
       subjectSlug: resolvedSubjectSlug,
       grade: resolvedGradeNum,
       chapterId: resolvedChapterIdNum || undefined,
@@ -1872,15 +2422,25 @@ export class ExamsService {
       diagnosticUpdate,
     };
 
-    // Khách chưa đăng nhập (Guest Trial): Trả kết quả chấm điểm từ PostgreSQL mà TUYỆT ĐỐI KHÔNG tạo user/submission rác trong DB
+    // Khách chưa đăng nhập (Guest Trial) HOẶC user thật khi PostgreSQL đang offline
     if (isVirtualGuest) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      let unlockedAchievements: any[] = [];
+      if (isRealOfflineUser) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
       return {
         attemptToken,
-        submissionId: `guest-trial-${Date.now()}`,
-        isGuestTrial: true,
+        submissionId: isRealOfflineUser
+          ? `offline-sub-${Date.now()}`
+          : `guest-trial-${Date.now()}`,
+        isGuestTrial: !isRealOfflineUser,
         examId: resolvedExamId,
         examTitle: resolvedTitle,
-        userId: null,
+        userId: isRealOfflineUser ? effectiveUserId : null,
         score,
         maxScore: 10.0,
         correctCount,
@@ -1893,6 +2453,7 @@ export class ExamsService {
         knowledgeUpdate,
         chapterProgressUpdate,
         diagnosticUpdate,
+        unlockedAchievements,
       };
     }
 
@@ -1902,6 +2463,7 @@ export class ExamsService {
         attempt_token: attemptToken,
         student_id: studentProfileId,
         exam_title: resolvedTitle,
+        exam_type: isDiagnosticExam ? 'DIAGNOSTIC' : resolvedExamTrack,
         score: score,
         total_points: 10.0,
         time_spent_seconds: safeTimeSpent,
@@ -1932,6 +2494,15 @@ export class ExamsService {
         })
       : null;
 
+    // Đánh giá & tự động mở khóa thành tựu SAU KHI đã lưu bài luyện thi (Toán / Tin) vào DB
+    let unlockedAchievements: any[] = [];
+    if (ownerUserId && ownerUserId !== 'guest') {
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
+    }
+
     return {
       attemptToken,
       submissionId: submission.id,
@@ -1951,6 +2522,7 @@ export class ExamsService {
       knowledgeUpdate,
       chapterProgressUpdate,
       diagnosticUpdate,
+      unlockedAchievements,
     };
   }
 
@@ -1981,14 +2553,6 @@ export class ExamsService {
             user: true,
           },
         },
-        answers: {
-          include: {
-            question: {
-              include: { answers: true },
-            },
-            selected_answer: true,
-          },
-        },
       },
     });
 
@@ -2000,14 +2564,6 @@ export class ExamsService {
           student: {
             include: {
               user: true,
-            },
-          },
-          answers: {
-            include: {
-              question: {
-                include: { answers: true },
-              },
-              selected_answer: true,
             },
           },
         },
@@ -2077,7 +2633,7 @@ export class ExamsService {
       userId: submissionOwnerUserId,
       studentId: submission.student_id,
       studentName: submission.student?.user?.fullname || snap.userFullName || 'Học sinh',
-      examId: snap.examId || submission.bank_id || 'exam-practice',
+      examId: snap.examId || 'exam-practice',
       examTitle: submission.exam_title,
       subjectSlug: snap.subjectSlug || 'toan-hoc',
       grade: snap.grade || 12,
@@ -2274,7 +2830,6 @@ export class ExamsService {
         where,
         include: {
           answers: true,
-          bank: true,
         },
         orderBy: { created_at: 'desc' },
         skip,
@@ -2311,21 +2866,8 @@ export class ExamsService {
     const grade = Number(payload.grade || payload.gradeLevel || 12);
     const questionText = payload.question || payload.content || 'Câu hỏi luyện tập mới';
 
-    let bank = await this.prisma.questionBank.findFirst({
-      where: { title: { contains: subject, mode: 'insensitive' } },
-    });
-    if (!bank) {
-      bank = await this.prisma.questionBank.create({
-        data: {
-          title: `Ngân hàng đề ${subject} - Khối ${grade}`,
-          is_premium: false,
-        },
-      });
-    }
-
     const created = await this.prisma.question.create({
       data: {
-        bank_id: bank.id,
         subject,
         grade,
         chapter_id: 1,
@@ -2334,7 +2876,6 @@ export class ExamsService {
         explanation: payload.explanation || 'Lời giải chi tiết theo chuẩn GDPT 2018.',
         bloom_level: (payload.bloomLevel as any) || 'THONG_HIEU',
         question_format: this.normalizeQuestionFormat(payload.questionFormat),
-        type: 'SINGLE_CHOICE',
         answers: {
           create: (
             payload.answers && payload.answers.length > 0
@@ -2352,7 +2893,7 @@ export class ExamsService {
           })),
         },
       },
-      include: { answers: true, bank: true },
+      include: { answers: true },
     });
 
     this.invalidateQuestionPoolCache();
@@ -2482,27 +3023,10 @@ export class ExamsService {
     const subjectSlug = payload.subject || existing?.subject || 'toan-hoc';
     const gradeNum = Number(payload.grade || existing?.grade || 12);
 
-    let bankId = existing?.bank_id || null;
-    if (!bankId) {
-      let bank = await this.prisma.questionBank.findFirst({
-        where: { title: { contains: subjectSlug, mode: 'insensitive' } },
-      });
-      if (!bank) {
-        bank = await this.prisma.questionBank.create({
-          data: {
-            title: `Ngân hàng đề ${subjectSlug} - Khối ${gradeNum}`,
-            is_premium: false,
-          },
-        });
-      }
-      bankId = bank.id;
-    }
-
     await this.prisma.question.upsert({
       where: { id },
       create: {
         id,
-        bank_id: bankId,
         subject: subjectSlug,
         grade: gradeNum,
         chapter_id: Number(payload.chapterId || 1),
@@ -2514,10 +3038,6 @@ export class ExamsService {
         trap_tag: payload.trapTag || null,
         bloom_level: ((payload.bloomLevel as any) || 'THONG_HIEU') as BloomLevel,
         question_format: resolvedFormat,
-        type:
-          resolvedFormat === QuestionFormat.TRUE_FALSE
-            ? 'TRUE_FALSE'
-            : 'MULTIPLE_CHOICE',
       },
       update: {
         ...(qText ? { question: qText } : {}),
@@ -2596,7 +3116,6 @@ export class ExamsService {
     }
 
     await this.prisma.answer.deleteMany({ where: { question_id: id } });
-    await this.prisma.submissionAnswer.deleteMany({ where: { question_id: id } });
     await this.prisma.question.delete({ where: { id } });
 
     this.invalidateQuestionPoolCache();
@@ -2604,41 +3123,21 @@ export class ExamsService {
   }
 
   /**
-   * Danh sách mẫu bộ đề thi (Question Banks)
+   * Danh sách tổng hợp kho câu hỏi theo môn học (sinh động từ bảng questions)
    */
   async listTemplates() {
-    const banks = await this.prisma.questionBank.findMany({
-      include: {
-        _count: { select: { questions: true, exam_submissions: true } },
-      },
-      orderBy: { created_at: 'desc' },
+    const grouped = await this.prisma.question.groupBy({
+      by: ['subject'],
+      _count: { id: true },
     });
-    if (banks.length === 0) {
-      const grouped = await this.prisma.question.groupBy({
-        by: ['subject'],
-        _count: { id: true },
-      });
-      for (const g of grouped) {
-        if (!g.subject) continue;
-        const createdBank = await this.prisma.questionBank.create({
-          data: {
-            title: `Kho đề chuẩn GDPT 2018 - Môn ${g.subject.toUpperCase()}`,
-            is_premium: false,
-          },
-        });
-        await this.prisma.question.updateMany({
-          where: { subject: g.subject, bank_id: null },
-          data: { bank_id: createdBank.id },
-        });
-      }
-      return this.prisma.questionBank.findMany({
-        include: {
-          _count: { select: { questions: true, exam_submissions: true } },
-        },
-        orderBy: { created_at: 'desc' },
-      });
-    }
-    return banks;
+    return grouped
+      .filter((g) => Boolean(g.subject))
+      .map((g) => ({
+        id: `subject-${g.subject}`,
+        title: `Kho đề chuẩn GDPT 2018 - Môn ${String(g.subject).toUpperCase()}`,
+        subject: g.subject,
+        _count: { questions: g._count.id, exam_submissions: 0 },
+      }));
   }
 
   // ==========================================================================
@@ -2658,7 +3157,17 @@ export class ExamsService {
   }
 
   normalizeExamLevel(rawLevel?: string): {
-    code: 'ASSESSMENT' | 'BASIC' | 'MEDIUM' | 'ADVANCED' | 'PROVINCIAL' | 'NATIONAL';
+    code:
+      | 'ASSESSMENT'
+      | 'BASIC'
+      | 'MEDIUM'
+      | 'ADVANCED'
+      | 'PROVINCIAL'
+      | 'NATIONAL'
+      | 'DGNL_PRACTICE'
+      | 'DGNL_TEST'
+      | 'GRADUATION_REVIEW'
+      | 'GRADUATION_EXAM';
     label: string;
     costPoints: number;
     rewardPoints: number;
@@ -2667,6 +3176,50 @@ export class ExamsService {
     const norm = String(rawLevel || 'BASIC')
       .trim()
       .toUpperCase();
+
+    if (norm === 'DGNL_PRACTICE') {
+      return {
+        code: 'DGNL_PRACTICE',
+        label: 'Ôn luyện ĐGNL 12',
+        costPoints: EXAM_LEVEL_COSTS.BASIC,
+        rewardPoints: 2,
+        maxDailyExams: 3,
+      };
+    }
+
+    if (norm === 'DGNL_TEST') {
+      return {
+        code: 'DGNL_TEST',
+        label: 'Bài test ĐGNL 12',
+        costPoints: EXAM_LEVEL_COSTS.MEDIUM,
+        rewardPoints: 5,
+        maxDailyExams: 2,
+      };
+    }
+
+    if (norm === 'GRADUATION_REVIEW' || norm === 'ON_TAP_TOT_NGHIEP') {
+      return {
+        code: 'GRADUATION_REVIEW',
+        label: 'Ôn tập Tốt nghiệp 12',
+        costPoints: EXAM_LEVEL_COSTS.BASIC,
+        rewardPoints: 2,
+        maxDailyExams: 3,
+      };
+    }
+
+    if (
+      norm === 'GRADUATION_EXAM' ||
+      norm === 'THPT_2025' ||
+      norm === 'LUYEN_THI_TOT_NGHIEP'
+    ) {
+      return {
+        code: 'GRADUATION_EXAM',
+        label: 'Luyện thi Tốt nghiệp THPT',
+        costPoints: EXAM_LEVEL_COSTS.MEDIUM,
+        rewardPoints: 5,
+        maxDailyExams: 2,
+      };
+    }
 
     if (
       norm.includes('ASSESSMENT') ||
@@ -2883,14 +3436,16 @@ export class ExamsService {
   }
 
   /**
-   * Xác định hạn mức Điểm Free và Điểm Xịn hàng ngày dựa trên Gói học sinh
-   * - FREE: 9đ Free / ngày, 0đ Xịn / ngày
-   * - STUDENT_50K: 18đ Free / ngày (9 free + 9 gói), +5đ Xịn / ngày (tích lũy)
-   * - STUDENT_100K: 29đ Free / ngày (9 free + 20 gói), +10đ Xịn / ngày (tích lũy), giảm 50% Điểm AI
+   * Xác định hạn mức Tia Sáng (Điểm Free) và Ngọc Tri Thức (Điểm Xịn) hàng ngày dựa trên Gói học sinh
+   * - FREE: 9 Tia Sáng / ngày, 0 Ngọc / ngày (không có trần tích lũy gói)
+   * - STUDENT_50K: 18 Tia Sáng / ngày (9 free + 9 gói), +5 Ngọc / ngày (tích lũy có giới hạn trên 50 Ngọc)
+   * - STUDENT_100K: 29 Tia Sáng / ngày (9 free + 20 gói), +10 Ngọc / ngày (tích lũy có giới hạn trên 100 Ngọc), giảm 50% Điểm AI
+   * Lưu ý: Giới hạn trên (maxXinCap) CHỈ áp dụng cho nguồn +Ngọc hàng ngày của gói, KHÔNG ảnh hưởng các nguồn thưởng khác (đề Khó >= 8.5đ, điểm danh, thành tựu, BXH...).
    */
   getPackageQuota(profile: any): {
     dailyFreeAllowance: number;
     dailyXinPoints: number;
+    maxXinCap: number;
     activePackage: string;
     hasAi50PercentDiscount: boolean;
   } {
@@ -2899,12 +3454,30 @@ export class ExamsService {
       pkg = 'FREE';
     }
     if (pkg === 'STUDENT_100K') {
-      return { dailyFreeAllowance: 29, dailyXinPoints: 10, activePackage: 'STUDENT_100K', hasAi50PercentDiscount: true };
+      return {
+        dailyFreeAllowance: 29,
+        dailyXinPoints: 10,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_100K,
+        activePackage: 'STUDENT_100K',
+        hasAi50PercentDiscount: true,
+      };
     }
     if (pkg === 'STUDENT_50K') {
-      return { dailyFreeAllowance: 18, dailyXinPoints: 5, activePackage: 'STUDENT_50K', hasAi50PercentDiscount: false };
+      return {
+        dailyFreeAllowance: 18,
+        dailyXinPoints: 5,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_50K,
+        activePackage: 'STUDENT_50K',
+        hasAi50PercentDiscount: false,
+      };
     }
-    return { dailyFreeAllowance: 9, dailyXinPoints: 0, activePackage: 'FREE', hasAi50PercentDiscount: false };
+    return {
+      dailyFreeAllowance: 9,
+      dailyXinPoints: 0,
+      maxXinCap: PACKAGE_DAILY_XIN_CAP.FREE,
+      activePackage: 'FREE',
+      hasAi50PercentDiscount: false,
+    };
   }
 
   /**
@@ -2915,39 +3488,44 @@ export class ExamsService {
     let profile: any = null;
 
     if (userId && userId !== 'guest') {
-      profile = await this.prisma.studentProfile.findUnique({
-        where: { user_id: userId },
-      });
-
-      if (!profile) {
-        const userExists = await this.prisma.user.findUnique({
-          where: { id: userId },
+      try {
+        profile = await this.prisma.studentProfile.findUnique({
+          where: { user_id: userId },
         });
-        // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
-        if (userExists && userExists.role !== 'SUPER_ADMIN') {
-          const pkgInfo = this.getPackageQuota(null);
-          profile = await this.prisma.studentProfile.create({
-            data: {
-              user_id: userId,
-              grade_level: grade ? `Lớp ${grade}` : null,
-              points: 10,
-              exam_points: pkgInfo.dailyFreeAllowance,
-              active_package: 'FREE',
-              last_daily_grant_date: today,
-            },
+
+        if (!profile) {
+          const userExists = await this.prisma.user.findUnique({
+            where: { id: userId },
           });
-          await this.prisma.examPointLog.create({
-            data: {
-              student_id: profile.id,
-              action_type: 'DAILY_GRANT_FREE',
-              points_before: 0,
-              points_delta: pkgInfo.dailyFreeAllowance,
-              points_after: pkgInfo.dailyFreeAllowance,
-              note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
-            },
-          });
-          return profile;
+          // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
+          if (userExists && userExists.role !== 'SUPER_ADMIN') {
+            const pkgInfo = this.getPackageQuota(null);
+            profile = await this.prisma.studentProfile.create({
+              data: {
+                user_id: userId,
+                grade_level: grade ? `Lớp ${grade}` : null,
+                points: 0,
+                exam_points: pkgInfo.dailyFreeAllowance,
+                active_package: 'FREE',
+                last_daily_grant_date: today,
+              },
+            });
+            await this.prisma.examPointLog.create({
+              data: {
+                student_id: profile.id,
+                action_type: 'DAILY_GRANT_FREE',
+                points_before: 0,
+                points_delta: pkgInfo.dailyFreeAllowance,
+                points_after: pkgInfo.dailyFreeAllowance,
+                note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
+              },
+            });
+            return profile;
+          }
         }
+      } catch {
+        // Fallback sang virtual profile khi PostgreSQL offline
+        profile = null;
       }
     }
 
@@ -2965,12 +3543,19 @@ export class ExamsService {
       };
     }
 
-    // Kiểm tra nếu sang ngày mới -> Reset điểm Free theo gói và cấp Điểm Xịn nếu có gói
+    // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)
     if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
       const freeBefore = Number(profile.exam_points ?? 0);
       const xinBefore = Number(profile.points ?? 0);
-      const newXinPoints = Number((xinBefore + pkgInfo.dailyXinPoints).toFixed(2));
+      const remainingCapRoom =
+        pkgInfo.dailyXinPoints > 0 && pkgInfo.maxXinCap > 0
+          ? Math.max(0, Number((pkgInfo.maxXinCap - xinBefore).toFixed(2)))
+          : 0;
+      const grantedXinPoints = Number(
+        Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
+      );
+      const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
 
       profile = await this.prisma.studentProfile.update({
         where: { id: profile.id },
@@ -2992,15 +3577,19 @@ export class ExamsService {
         },
       });
 
-      if (pkgInfo.dailyXinPoints > 0) {
+      if (grantedXinPoints > 0) {
+        const cappedSuffix =
+          grantedXinPoints < pkgInfo.dailyXinPoints
+            ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
+            : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
         await this.prisma.examPointLog.create({
           data: {
             student_id: profile.id,
             action_type: 'DAILY_GRANT_XIN',
             points_before: xinBefore,
-            points_delta: pkgInfo.dailyXinPoints,
+            points_delta: grantedXinPoints,
             points_after: newXinPoints,
-            note: `Cấp +${pkgInfo.dailyXinPoints} Điểm Xịn (💎) tích lũy mỗi ngày từ gói ${pkgInfo.activePackage} (${today})`,
+            note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
           },
         });
       }
@@ -3016,8 +3605,26 @@ export class ExamsService {
     const today = this.getTodayDateStringVN();
     const profile = await this.getOrInitStudentProfile(userId);
     const pkgInfo = this.getPackageQuota(profile);
-    const currentPoints = Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance);
-    const currentDiamonds = Number(profile.points ?? 0);
+    const offlineBonus = profile.isVirtual
+      ? this.achievementsService?.getOfflineRewardBonus(userId) || {
+          lightning: 0,
+          diamonds: 0,
+          highestTitle: null,
+          logs: [],
+        }
+      : { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+    const offlineClaimDates =
+      profile.isVirtual && userId
+        ? this.offlineDailyClaimDates.get(userId)
+        : undefined;
+    const offlineDailyDiamonds = offlineClaimDates ? offlineClaimDates.size : 0;
+    const currentPoints =
+      Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance) +
+      Number(offlineBonus.lightning || 0);
+    const currentDiamonds =
+      Number(profile.points ?? 0) +
+      Number(offlineBonus.diamonds || 0) +
+      offlineDailyDiamonds;
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const todayLogs = profile.isVirtual
@@ -3107,7 +3714,9 @@ export class ExamsService {
       .filter((l) => l.action_type === 'SCORE_PENALTY_UNDER_5')
       .reduce((sum, l) => sum + Math.abs(l.points_delta), 0);
 
-    const alreadyClaimedToday = todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN');
+    const alreadyClaimedToday =
+      todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN') ||
+      Boolean(offlineClaimDates?.has(today));
 
     return {
       studentProfileId: profile.id,
@@ -3116,6 +3725,7 @@ export class ExamsService {
       activePackage: pkgInfo.activePackage,
       dailyAllowance: pkgInfo.dailyFreeAllowance,
       dailyXinAllowance: pkgInfo.dailyXinPoints,
+      dailyXinCap: pkgInfo.maxXinCap,
       hasAi50PercentDiscount: pkgInfo.hasAi50PercentDiscount,
       lastDailyGrantDate: profile.last_daily_grant_date || today,
       alreadyClaimedToday,
@@ -3131,18 +3741,21 @@ export class ExamsService {
         pointsRewardedToday,
         pointsPenalizedToday,
       },
-      recentLogs: todayLogs.slice(0, 10).map((l) => ({
-        id: l.id,
-        actionType: l.action_type,
-        examLevel: l.exam_level,
-        examTitle: l.exam_title,
-        examScore: l.exam_score !== null ? Number(l.exam_score) : null,
-        pointsBefore: l.points_before,
-        pointsDelta: l.points_delta,
-        pointsAfter: l.points_after,
-        note: l.note,
-        createdAt: l.created_at,
-      })),
+      recentLogs: [
+        ...(offlineBonus.logs || []),
+        ...todayLogs.slice(0, 10).map((l) => ({
+          id: l.id,
+          actionType: l.action_type,
+          examLevel: l.exam_level,
+          examTitle: l.exam_title,
+          examScore: l.exam_score !== null ? Number(l.exam_score) : null,
+          pointsBefore: l.points_before,
+          pointsDelta: l.points_delta,
+          pointsAfter: l.points_after,
+          note: l.note,
+          createdAt: l.created_at,
+        })),
+      ].slice(0, 10),
       rules: this.getExamPointsRules(),
     };
   }
@@ -3155,6 +3768,71 @@ export class ExamsService {
     const effectiveUserId = userId || dto?.userId || null;
     const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const before = Number(profile.exam_points ?? DAILY_EXAM_POINT_ALLOWANCE);
+
+    if (profile.isVirtual) {
+      const claimKey = effectiveUserId || 'guest';
+      let dates = this.offlineDailyClaimDates.get(claimKey);
+      if (!dates) {
+        dates = new Set<string>();
+        this.offlineDailyClaimDates.set(claimKey, dates);
+      }
+
+      const bonusBefore = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+
+      if (dates.has(today)) {
+        const curPoints = before + Number(bonusBefore.lightning || 0);
+        const curDiamonds =
+          Number(profile.points ?? 0) +
+          Number(bonusBefore.diamonds || 0) +
+          dates.size;
+        return {
+          claimed: false,
+          alreadyClaimedToday: true,
+          grantDate: today,
+          dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+          previousPoints: curPoints,
+          currentPoints: curPoints,
+          diamonds: curDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+          unlockedAchievements: [],
+          message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
+        };
+      }
+
+      dates.add(today);
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const bonusAfter = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+      const curPoints = before + Number(bonusAfter.lightning || 0);
+      const curDiamonds =
+        Number(profile.points ?? 0) +
+        Number(bonusAfter.diamonds || 0) +
+        dates.size;
+
+      return {
+        claimed: true,
+        alreadyClaimedToday: true,
+        grantDate: today,
+        dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+        pointsDelta: 1,
+        previousPoints: before + Number(bonusBefore.lightning || 0),
+        currentPoints: curPoints,
+        diamonds: curDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+        unlockedAchievements,
+        message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
+      };
+    }
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const existingCheckinToday = await this.prisma.examPointLog.findFirst({
@@ -3175,6 +3853,7 @@ export class ExamsService {
         currentPoints: before,
         diamonds: Number(profile.points ?? 0),
         quotaByLevel: this.computeQuotaByLevel(before, Number(profile.points ?? 0)),
+        unlockedAchievements: [],
         message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
       };
     }
@@ -3198,6 +3877,25 @@ export class ExamsService {
       },
     });
 
+    let unlockedAchievements: any[] = [];
+    let finalPoints = updated.exam_points;
+    let finalDiamonds = Number(updated.points ?? 0);
+    if (effectiveUserId && effectiveUserId !== 'guest') {
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
+      if (unlockedAchievements.length > 0) {
+        const refreshed = await this.prisma.studentProfile
+          .findUnique({ where: { id: profile.id } })
+          .catch(() => null);
+        if (refreshed) {
+          finalPoints = refreshed.exam_points;
+          finalDiamonds = Number(refreshed.points ?? 0);
+        }
+      }
+    }
+
     return {
       claimed: true,
       alreadyClaimedToday: true,
@@ -3205,9 +3903,10 @@ export class ExamsService {
       dailyAllowance: 9,
       pointsDelta: 1,
       previousPoints: before,
-      currentPoints: updated.exam_points,
-      diamonds: Number(updated.points ?? 0),
-      quotaByLevel: this.computeQuotaByLevel(updated.exam_points, Number(updated.points ?? 0)),
+      currentPoints: finalPoints,
+      diamonds: finalDiamonds,
+      quotaByLevel: this.computeQuotaByLevel(finalPoints, finalDiamonds),
+      unlockedAchievements,
       message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
     };
   }
@@ -3371,14 +4070,174 @@ export class ExamsService {
    *   + Cấp Tỉnh / ĐGNL: +10 💎
    *   + Cấp Quốc Gia / HSG: +20 💎
    */
-  async settleExamSubmissionPoints(userId: string | null, dto: SettleExamPointsDto) {
+  async settleExamSubmissionPoints(
+    userId: string | null,
+    dto: SettleExamPointsDto,
+    options?: { evaluateAchievements?: boolean },
+  ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const rawScore = Math.max(0, Math.min(10, Number(dto.score ?? 0)));
     const score = Number(rawScore.toFixed(2));
     const levelInfo = this.normalizeExamLevel(dto.level);
 
+    let profile: any;
+    try {
+      profile = await this.getOrInitStudentProfile(effectiveUserId);
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (
+        options?.evaluateAchievements &&
+        effectiveUserId &&
+        effectiveUserId !== 'guest'
+      ) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const offlineBonus =
+        effectiveUserId && effectiveUserId !== 'guest'
+          ? this.achievementsService?.getOfflineRewardBonus(effectiveUserId) || {
+              lightning: 0,
+              diamonds: 0,
+              logs: [],
+            }
+          : { lightning: 0, diamonds: 0, logs: [] };
+
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
+      const scoreFreeDelta = isAssessmentLevel
+        ? 0
+        : score < 5
+          ? dto.isRemediation
+            ? 0
+            : -1
+          : !isHardLevel && score >= 10
+            ? 2
+            : !isHardLevel && score >= 8.5
+              ? 1
+              : 0;
+      const rewardXinPoints =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
+      const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+      const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+      const message =
+        rewardXinPoints > 0
+          ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+          : scoreFreeDelta > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+            : scoreFreeDelta < 0
+              ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
+              : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+      return {
+        logId: dto.submissionId || null,
+        submissionId: dto.submissionId || null,
+        examLevel: levelInfo.code,
+        examLevelLabel: levelInfo.label,
+        score,
+        tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+        tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+        pointsBefore: 9 + offlineBonus.lightning,
+        entryCostDeducted: 0,
+        scorePointDelta: scoreFreeDelta,
+        rewardXinPoints,
+        netPointDelta: scoreFreeDelta,
+        currentPoints,
+        diamonds: currentDiamonds,
+        currentXinPoints: currentDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
+        unlockedAchievements,
+        message,
+      };
+    }
+
     if ((profile as any).isVirtual) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
+      if (isRealOfflineUser) {
+        let unlockedAchievements: any[] = [];
+        if (options?.evaluateAchievements) {
+          const evalRes = await this.achievementsService
+            ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+            .catch(() => null);
+          unlockedAchievements = evalRes?.newlyUnlocked || [];
+        }
+        const offlineBonus =
+          this.achievementsService?.getOfflineRewardBonus(effectiveUserId!) || {
+            lightning: 0,
+            diamonds: 0,
+            logs: [],
+          };
+        const scoreFreeDelta = isAssessmentLevel
+          ? 0
+          : score < 5
+            ? dto.isRemediation
+              ? 0
+              : -1
+            : !isHardLevel && score >= 10
+              ? 2
+              : !isHardLevel && score >= 8.5
+                ? 1
+                : 0;
+        const rewardXinPoints =
+          !isAssessmentLevel && isHardLevel
+            ? score >= 10
+              ? 2
+              : score >= 8.5
+                ? 1
+                : 0
+            : 0;
+        const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+        const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+        const message =
+          rewardXinPoints > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+            : scoreFreeDelta > 0
+              ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+              : scoreFreeDelta < 0
+                ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
+                : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+        return {
+          logId: dto.submissionId || null,
+          submissionId: dto.submissionId || null,
+          isGuestTrial: false,
+          examLevel: levelInfo.code,
+          examLevelLabel: levelInfo.label,
+          score,
+          tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+          tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+          pointsBefore: 9 + offlineBonus.lightning,
+          entryCostDeducted: 0,
+          scorePointDelta: scoreFreeDelta,
+          rewardXinPoints,
+          netPointDelta: scoreFreeDelta,
+          currentPoints,
+          diamonds: currentDiamonds,
+          currentXinPoints: currentDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
+          unlockedAchievements,
+          message,
+        };
+      }
+
+      const guestPreviewDiamonds =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
       return {
         logId: null,
         submissionId: dto.submissionId || null,
@@ -3391,13 +4250,13 @@ export class ExamsService {
         pointsBefore: 9,
         entryCostDeducted: 0,
         scorePointDelta: 0,
-        rewardXinPoints: score >= 8.5 ? levelInfo.rewardPoints : 0,
+        rewardXinPoints: guestPreviewDiamonds,
         netPointDelta: 0,
         currentPoints: 9,
         diamonds: 0,
         currentXinPoints: 0,
         quotaByLevel: this.computeQuotaByLevel(9, 0),
-        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Điểm Xịn.',
+        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Tia Sáng / Ngọc Tri Thức.',
       };
     }
 
@@ -3444,26 +4303,48 @@ export class ExamsService {
       }
     }
 
-    // Nếu điểm >= 8.5 -> Thưởng Điểm Xịn (💎) tích lũy vĩnh viễn theo chuẩn 5 cấp độ!
-    let rewardXinPoints = 0;
-    if (score >= 8.5) {
-      rewardXinPoints = levelInfo.rewardPoints; // +2 Cơ bản, +3 Trung bình, +5 Giỏi, +10 Tỉnh, +20 Quốc gia
-    }
+    // Quy tắc cộng/trừ điểm chuẩn đồng bộ Pricing & Phòng thi:
+    // - Cơ bản (-3) & Trung bình (-4): 8.5–9.9đ -> +1 Tia Sáng; 10đ -> +2 Tia Sáng; < 5.0đ -> -1 Tia Sáng (miễn phạt nếu là bài luyện bù isRemediation)
+    // - Cấp Khó (-9: ADVANCED / PROVINCIAL / NATIONAL): 8.5–9.9đ -> +1 Ngọc Tri Thức; 10đ -> +2 Ngọc Tri Thức; < 5.0đ -> -1 Tia Sáng
+    // - Bài đánh giá năng lực (ASSESSMENT): miễn phí, không cộng/trừ
+    const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+    const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
 
+    let rewardXinPoints = 0;
     let scoreFreeDelta = 0;
     let actionType = 'SCORE_NEUTRAL_5_TO_8_5';
-    let tierLabel = 'Từ 5.0 - 8.5 điểm (Không thay đổi)';
-    let explanation = `Bạn đạt ${score}/10 điểm. Điểm làm đề Free giữ nguyên.`;
+    let tierLabel = 'Từ 5.0 - dưới 8.5 điểm (Giữ nguyên)';
+    let explanation = `Bạn đạt ${score}/10 điểm. Số dư Tia Sáng & Ngọc Tri Thức giữ nguyên.`;
 
-    if (score < 5.0) {
-      scoreFreeDelta = -1;
-      actionType = 'SCORE_PENALTY_UNDER_5';
-      tierLabel = 'Dưới 5.0 điểm (-1đ Free)';
-      explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 điểm Free (-1đ). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+    if (isAssessmentLevel) {
+      actionType = 'ASSESSMENT_COMPLETE';
+      tierLabel = 'Đánh giá năng lực (Miễn phí)';
+      explanation = `Bạn đã hoàn thành bài đánh giá năng lực với ${score}/10 điểm!`;
+    } else if (score < 5.0) {
+      if (dto.isRemediation) {
+        scoreFreeDelta = 0;
+        actionType = 'REMEDIATION_NEUTRAL';
+        tierLabel = 'Bài luyện bù (Không trừ Tia Sáng)';
+        explanation = `Bài luyện bù đạt ${score}/10 điểm. Miễn trừ phạt Tia Sáng để bạn tiếp tục củng cố kiến thức.`;
+      } else {
+        scoreFreeDelta = -1;
+        actionType = 'SCORE_PENALTY_UNDER_5';
+        tierLabel = 'Dưới 5.0 điểm (-1 Tia Sáng)';
+        explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 Tia Sáng (-1⚡). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+      }
     } else if (score >= 8.5) {
-      actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
-      tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} 💎 Điểm Xịn)`;
-      explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Điểm Xịn (💎 tích lũy vĩnh viễn)!`;
+      const rewardAmt = score >= 10.0 ? 2 : 1;
+      if (isHardLevel) {
+        rewardXinPoints = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
+        tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} Ngọc Tri Thức)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Ngọc Tri Thức (💎 tích lũy vĩnh viễn)!`;
+      } else {
+        scoreFreeDelta = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_SPARK' : 'SCORE_REWARD_8_5_SPARK';
+        tierLabel = `Đạt ${score}/10đ (+${scoreFreeDelta} Tia Sáng)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${scoreFreeDelta} Tia Sáng (⚡)!`;
+      }
     }
 
     const finalFreePoints = Math.max(0, workingFreePoints + scoreFreeDelta);
@@ -3510,6 +4391,16 @@ export class ExamsService {
       });
     }
 
+    if (
+      options?.evaluateAchievements &&
+      profile.user_id &&
+      profile.user_id !== 'guest'
+    ) {
+      await this.achievementsService
+        ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
+    }
+
     return {
       logId: dto.submissionId || null,
       submissionId: dto.submissionId || null,
@@ -3526,7 +4417,10 @@ export class ExamsService {
       currentPoints: updatedProfile.exam_points,
       diamonds: updatedProfile.points,
       currentXinPoints: updatedProfile.points,
-      quotaByLevel: this.computeQuotaByLevel(updatedProfile.exam_points),
+      quotaByLevel: this.computeQuotaByLevel(
+        updatedProfile.exam_points,
+        Number(updatedProfile.points ?? 0),
+      ),
       message: explanation,
     };
   }
@@ -3664,7 +4558,7 @@ export class ExamsService {
     return this.knowledgeRoadmapService.getKnowledgeProfile({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }
@@ -3681,7 +4575,7 @@ export class ExamsService {
     return this.knowledgeRoadmapService.getPersonalizedRoadmap({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }
@@ -3694,12 +4588,41 @@ export class ExamsService {
     dto: SubmitRemediationDto,
   ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId, dto.grade);
-    return this.knowledgeRoadmapService.submitRemediationResult(
-      profile.id,
-      profile.user_id,
-      dto,
-    );
+    const score =
+      typeof dto.finalScore === 'number' ? dto.finalScore : undefined;
+
+    try {
+      const profile = await this.getOrInitStudentProfile(
+        effectiveUserId,
+        dto.grade,
+      );
+      const result = await this.knowledgeRoadmapService.submitRemediationResult(
+        profile.id,
+        profile.user_id,
+        dto,
+      );
+
+      if (profile.user_id && profile.user_id !== 'guest') {
+        await this.achievementsService
+          ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+          .catch(() => {});
+      }
+
+      return result;
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      return {
+        remediationSaved: true,
+        offlineMode: true,
+        unlockedAchievements,
+      };
+    }
   }
 
   /**
@@ -4068,6 +4991,14 @@ export class ExamsService {
       }
     }
 
+    // Gọi getDiagnosticStatus TRƯỚC khi tải progressRows để nếu học sinh đã làm đánh giá ở khối cao hơn
+    // (VD: Lớp 12 -> chuyển sang ôn Lớp 11/10) thì hệ thống tự động kế thừa & mở khóa lộ trình ngay lập tức.
+    const diagnosticStatus = await this.getDiagnosticStatus(
+      userId,
+      normalizedSubject,
+      effectiveGrade,
+    );
+
     const progressRows = studentProfileId
       ? await this.prisma.studentChapterProgress.findMany({
           where: {
@@ -4107,9 +5038,7 @@ export class ExamsService {
         const mediumCompleted = Boolean(row?.medium_completed);
         const advancedCompleted = Boolean(row?.advanced_completed);
 
-        const basicManual = Boolean(
-          row?.basic_unlocked_manually || row?.unlocked_manually,
-        );
+        const basicManual = Boolean(row?.basic_unlocked_manually);
         const mediumManual = Boolean(row?.medium_unlocked_manually);
         const advancedManual = Boolean(row?.advanced_unlocked_manually);
 
@@ -4126,12 +5055,14 @@ export class ExamsService {
           Boolean(prevRow?.basic_completed);
 
         // 2. Lộ trình Trung bình (MEDIUM): Chương 1 cần qua Chương 1 Cơ bản, sau đó đi tiếp độc lập theo chuỗi Trung bình
-        const mediumUnlocked =
-          mediumManual ||
-          mediumCompleted ||
-          (isFirstInTrack && Boolean(firstRow?.basic_completed)) ||
-          (isCurrentSemesterEntry && Boolean(firstHk2Row?.basic_completed)) ||
-          (idx > 0 && Boolean(prevRow?.medium_completed));
+        const mediumUnlocked = this.isMediumUnlockedForChapter({
+          idx,
+          row,
+          prevRow,
+          firstRow,
+          firstHk2Row,
+          isCurrentSemesterEntry,
+        });
 
         // 3. Lộ trình Nâng cao (ADVANCED): Chương 1 cần qua Chương 1 Trung bình, sau đó đi tiếp độc lập theo chuỗi Nâng cao
         const advancedUnlocked =
@@ -4262,11 +5193,6 @@ export class ExamsService {
 
     const totalCrownsAll = tracks.reduce((acc, t) => acc + t.totalCrowns, 0);
     const maxCrownsAll = tracks.reduce((acc, t) => acc + t.maxCrowns, 0);
-    const diagnosticStatus = await this.getDiagnosticStatus(
-      userId,
-      normalizedSubject,
-      effectiveGrade,
-    );
 
     return {
       subject: normalizedSubject,
@@ -4286,8 +5212,29 @@ export class ExamsService {
     };
   }
 
+  private isMediumUnlockedForChapter(params: {
+    idx: number;
+    row: any;
+    prevRow: any;
+    firstRow: any;
+    firstHk2Row: any;
+    isCurrentSemesterEntry: boolean;
+  }): boolean {
+    const { idx, row, prevRow, firstRow, firstHk2Row, isCurrentSemesterEntry } = params;
+    return (
+      Boolean(row?.medium_unlocked_manually) ||
+      Boolean(row?.medium_completed) ||
+      (idx === 0 && Boolean(firstRow?.basic_completed)) ||
+      (isCurrentSemesterEntry && Boolean(firstHk2Row?.basic_completed)) ||
+      (idx > 0 && Boolean(prevRow?.medium_completed))
+    );
+  }
+
   /**
-   * Mở khóa nhảy cóc tới một chương học sinh đang học thực tế trên lớp ("Nhảy tới chương này") theo đúng mức độ đang xem
+   * Mở khóa nhảy cóc tới một chương học sinh đang học thực tế trên lớp ("Nhảy tới chương này") theo đúng mức độ đang xem:
+   * - Chỉ cho phép nhảy chương ở mức Cơ bản (BASIC) và Trung bình (MEDIUM).
+   * - Mức Nâng cao (ADVANCED / Khó) bắt buộc chinh phục lần lượt từng chương.
+   * - Chỉ được nhảy chương khi cấp độ tương ứng đã được mở khóa trên nhánh chuyên đề đó.
    */
   async unlockChapterJump(userId: string, dto: UnlockChapterJumpDto) {
     const profile = await this.getOrInitStudentProfile(userId, dto.grade);
@@ -4299,16 +5246,75 @@ export class ExamsService {
     const safeGrade =
       dto.grade === 10 || dto.grade === 11 || dto.grade === 12 ? dto.grade : 12;
     const targetLevel = this.normalizeExamLevel(dto.level || 'BASIC').code;
-    const chapterDef = getCurriculumChapters(normalizedSubject, safeGrade).find(
+    const allChapters = getCurriculumChapters(normalizedSubject, safeGrade);
+    const chapterDef = allChapters.find(
       (c) => c.id === Number(dto.chapterId),
     );
+    if (!chapterDef) {
+      throw new NotFoundException('Không tìm thấy chương này trong chương trình học.');
+    }
+
+    if (targetLevel === 'ADVANCED') {
+      throw new ForbiddenException(
+        'Mức Nâng cao bắt buộc làm lần lượt từng chương, không hỗ trợ nhảy chương.',
+      );
+    }
+
+    if (targetLevel !== 'BASIC' && targetLevel !== 'MEDIUM') {
+      throw new ForbiddenException(
+        'Chỉ hỗ trợ nhảy chương ở cấp độ Cơ bản và Trung bình.',
+      );
+    }
+
+    if (targetLevel === 'MEDIUM') {
+      const semesterInfo = getCurrentRealTimeSemester();
+      const trackChapters = allChapters
+        .filter((c) => c.track === chapterDef.track)
+        .sort((a, b) => a.trackOrder - b.trackOrder);
+      const progressRows = await this.prisma.studentChapterProgress.findMany({
+        where: {
+          student_id: profile.id,
+          subject: normalizedSubject,
+          grade: safeGrade,
+        },
+      });
+      const progressMap = new Map<number, (typeof progressRows)[number]>();
+      for (const r of progressRows) progressMap.set(r.chapter_id, r);
+
+      const firstChapter = trackChapters[0];
+      const firstRow = firstChapter ? progressMap.get(firstChapter.id) : null;
+      const firstHk2Chapter = trackChapters.find((c) => c.semester === 2);
+      const firstHk2Row = firstHk2Chapter
+        ? progressMap.get(firstHk2Chapter.id)
+        : null;
+
+      const trackHasMediumUnlocked = trackChapters.some((ch, idx) => {
+        const row = progressMap.get(ch.id);
+        const prevCh = idx > 0 ? trackChapters[idx - 1] : null;
+        const prevRow = prevCh ? progressMap.get(prevCh.id) : null;
+        const isCurrentSemesterEntry =
+          semesterInfo.semester === 2 && firstHk2Chapter?.id === ch.id;
+        return this.isMediumUnlockedForChapter({
+          idx,
+          row,
+          prevRow,
+          firstRow,
+          firstHk2Row,
+          isCurrentSemesterEntry,
+        });
+      });
+
+      if (!trackHasMediumUnlocked) {
+        throw new ForbiddenException(
+          'Bạn mới mở mức Cơ bản ở nhánh này — cần hoàn thành mức Cơ bản để mở khóa mức Trung bình trước khi nhảy chương.',
+        );
+      }
+    }
 
     const levelManualPatch =
-      targetLevel === 'ADVANCED'
-        ? { advanced_unlocked_manually: true }
-        : targetLevel === 'MEDIUM'
-          ? { medium_unlocked_manually: true }
-          : { unlocked_manually: true, basic_unlocked_manually: true };
+      targetLevel === 'MEDIUM'
+        ? { medium_unlocked_manually: true }
+        : { basic_unlocked_manually: true };
 
     const record = await this.prisma.studentChapterProgress.upsert({
       where: {
@@ -4324,7 +5330,7 @@ export class ExamsService {
         subject: normalizedSubject,
         grade: safeGrade,
         chapter_id: Number(dto.chapterId),
-        track: chapterDef?.track || 'DEFAULT',
+        track: chapterDef.track || 'DEFAULT',
         ...levelManualPatch,
       },
       update: {
@@ -4338,7 +5344,7 @@ export class ExamsService {
       grade: safeGrade,
       level: targetLevel,
       chapterId: record.chapter_id,
-      chapterName: chapterDef?.name || `Chương ${dto.chapterId}`,
+      chapterName: chapterDef.name || `Chương ${dto.chapterId}`,
     };
   }
 
@@ -4523,6 +5529,7 @@ export class ExamsService {
         isPrivileged: true,
         diagnosticCompleted: false,
         diagnosticRequired: false,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -4535,6 +5542,7 @@ export class ExamsService {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -4549,7 +5557,40 @@ export class ExamsService {
       },
     });
 
-    if (!record) {
+    if (record) {
+      return {
+        subject: normalizedSubject,
+        grade: safeGrade,
+        isAuthenticated: true,
+        isPrivileged: false,
+        diagnosticCompleted: true,
+        diagnosticRequired: false,
+        inheritedFromGrade: null,
+        diagnosticResult: {
+          assignedLevel: record.assigned_level,
+          overallScore: record.overall_score,
+          trackScores: record.track_scores,
+          bloomBreakdown: record.bloom_breakdown,
+          completedAt: record.completed_at,
+        },
+      };
+    }
+
+    // Chỉ yêu cầu làm bài đánh giá mở đầu 1 lần cho mỗi môn học:
+    // Nếu đã hoàn thành ở bất kỳ khối lớp nào khác của cùng môn đó:
+    // - Khối cao hơn (VD: đã làm Lớp 12 -> chuyển xuống Lớp 11/10): tự động kế thừa cấp độ & mở khóa sẵn lộ trình
+    // - Khối thấp hơn (VD: đã làm Lớp 10 -> xem Lớp 11/12): không bật Gate chặn, cho phép tự chọn làm bài test riêng
+    const otherRecords = this.prisma.studentSubjectDiagnostic.findMany
+      ? await this.prisma.studentSubjectDiagnostic.findMany({
+          where: {
+            student_id: studentProfileId,
+            subject: normalizedSubject,
+          },
+          orderBy: [{ grade: 'desc' }, { completed_at: 'desc' }],
+        })
+      : [];
+
+    if (otherRecords.length === 0) {
       return {
         subject: normalizedSubject,
         grade: safeGrade,
@@ -4557,8 +5598,29 @@ export class ExamsService {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
+    }
+
+    const higherRecord = otherRecords.find((r) => Number(r.grade) > safeGrade) || null;
+    const sourceRecord = higherRecord || otherRecords[0];
+
+    if (higherRecord) {
+      const inheritedTrackScores =
+        higherRecord.track_scores && typeof higherRecord.track_scores === 'object'
+          ? (higherRecord.track_scores as Record<string, number>)
+          : { DEFAULT: Number(higherRecord.overall_score ?? 0) };
+      try {
+        await this.unlockChaptersFromTrackLevels(
+          studentProfileId,
+          normalizedSubject,
+          safeGrade,
+          inheritedTrackScores,
+        );
+      } catch {
+        // Không làm gián đoạn trả trạng thái nếu upsert lộ trình gặp lỗi tạm thời
+      }
     }
 
     return {
@@ -4566,32 +5628,28 @@ export class ExamsService {
       grade: safeGrade,
       isAuthenticated: true,
       isPrivileged: false,
-      diagnosticCompleted: true,
+      diagnosticCompleted: Boolean(higherRecord),
       diagnosticRequired: false,
+      inheritedFromGrade: Number(sourceRecord.grade),
       diagnosticResult: {
-        assignedLevel: record.assigned_level,
-        overallScore: record.overall_score,
-        trackScores: record.track_scores,
-        bloomBreakdown: record.bloom_breakdown,
-        completedAt: record.completed_at,
+        assignedLevel: sourceRecord.assigned_level,
+        overallScore: sourceRecord.overall_score,
+        trackScores: sourceRecord.track_scores,
+        bloomBreakdown: sourceRecord.bloom_breakdown,
+        completedAt: sourceRecord.completed_at,
       },
     };
   }
 
   /**
-   * Bốc ma trận chuẩn 12 câu Đánh giá năng lực theo Học kỳ thực tế & Mạch kiến thức:
-   * - HK1 (hoặc Ôn hè HK1): chỉ lấy chương thuộc Học kỳ 1
-   * - HK2: bao phủ cả Học kỳ 1 & Học kỳ 2
-   * - Toán học: 6 câu Toán Số + 6 câu Toán Hình (mỗi nhánh 2 Nhận biết + 2 Thông hiểu + 2 Vận dụng)
-   * - Tin học / môn đơn nhánh: 4 Nhận biết + 4 Thông hiểu + 4 Vận dụng
+   * Bốc ma trận chuẩn 20 câu / 25 phút Đánh giá năng lực theo Học kỳ thực tế, Mạch kiến thức,
+   * đủ 4 mức Bloom (4 Nhận biết · 6 Thông hiểu · 6 Vận dụng · 4 Vận dụng cao)
+   * và pha đủ 3 định dạng GDPT 2018 (12 Trắc nghiệm · 4 Đúng/Sai 4 ý · 4 Trả lời ngắn):
+   * - Toán học: 10 Toán Số (2 NB + 3 TH + 3 VD + 2 VDC) + 10 Toán Hình (2 NB + 3 TH + 3 VD + 2 VDC)
+   * - Tin học / môn đơn nhánh: 4 NB + 6 TH + 6 VD + 4 VDC
    */
   private async sampleDiagnosticAssessmentPool(params: {
-    subjectGradePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    subjectGradePool: CachedQuestionPoolMeta[];
     resolvedSubject: string;
     resolvedGrade: number;
     studentProfileId: string | null;
@@ -4599,13 +5657,13 @@ export class ExamsService {
     wrongQuestionIdSet: Set<string>;
     weakTopicSet: Set<string>;
   }): Promise<{
-    eligiblePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    eligiblePool: CachedQuestionPoolMeta[];
     sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    sections: StructuredPartSpec[];
+    sectionMetaByQuestionId: Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >;
   }> {
     const {
       subjectGradePool,
@@ -4634,28 +5692,60 @@ export class ExamsService {
     );
     const fallbackPool = eligiblePool.length > 0 ? eligiblePool : subjectGradePool;
 
+    // 20 câu = 12 SINGLE_CHOICE + 4 TRUE_FALSE + 4 SHORT_ANSWER | 4 NB + 6 TH + 6 VD + 4 VDC
     const buckets: Array<{
       track: CurriculumTrackCode;
       bloom: BloomLevel;
+      format: QuestionFormat;
       count: number;
     }> =
       resolvedSubject === 'toan-hoc'
         ? [
-            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, count: 2 },
+            // Toán Số (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            // Toán Hình (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
           ]
         : [
-            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, count: 4 },
+            // Môn đơn nhánh / Tin học (20 câu: 4 NB, 6 TH, 6 VD, 4 VDC | 12 SC, 4 TF, 4 SA)
+            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 2 },
           ];
 
+    const adjacentBlooms: Record<BloomLevel, BloomLevel[]> = {
+      [BloomLevel.NHAN_BIET]: [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.THONG_HIEU]: [BloomLevel.VAN_DUNG, BloomLevel.NHAN_BIET, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.VAN_DUNG]: [BloomLevel.VAN_DUNG_CAO, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+      [BloomLevel.VAN_DUNG_CAO]: [BloomLevel.VAN_DUNG, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+    };
+
+    const metaById = new Map<string, CachedQuestionPoolMeta>();
+    for (const item of subjectGradePool) {
+      metaById.set(item.id, item);
+    }
+
     const pickedIdSet = new Set<string>();
-    const sampledMeta: Array<{ id: string; servedEpoch: number }> = [];
+    const rawSampledMeta: Array<{ id: string; servedEpoch: number }> = [];
 
     for (const bucket of buckets) {
       const matchTrack = (chId: number | null) => {
@@ -4663,32 +5753,72 @@ export class ExamsService {
         const ch = chId !== null ? chapterById.get(Number(chId)) : undefined;
         return ch?.track === bucket.track;
       };
+      const matchFmt = (q: CachedQuestionPoolMeta) =>
+        (q.question_format || QuestionFormat.SINGLE_CHOICE) === bucket.format;
 
-      const tierExact = fallbackPool.filter(
+      const tier1ExactSemFmtBloom = fallbackPool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier2AllChFmtBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier3TrackFmtAdjacentBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          matchFmt(q) &&
+          q.bloom_level !== null &&
+          adjacentBlooms[bucket.bloom].slice(0, 1).includes(q.bloom_level),
+      );
+      const tier4TrackAnyBloomFmt = subjectGradePool.filter(
+        (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id) && matchFmt(q),
+      );
+      // Nếu kho của khối/môn chưa đủ định dạng TF/SA thì vẫn ưu tiên giữ đúng mức độ khó Bloom trước!
+      const tier5ExactBloomAnyFmt = fallbackPool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAllChapters = subjectGradePool.filter(
+      const tier6AllChExactBloomAnyFmt = subjectGradePool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAnyBloom = fallbackPool.filter(
+      const tier7TrackAny = fallbackPool.filter(
         (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id),
       );
-      const tierRemaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+      const tier8Remaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
 
       const bucketPool =
-        tierExact.length >= bucket.count
-          ? tierExact
-          : tierTrackAllChapters.length >= bucket.count
-            ? tierTrackAllChapters
-            : tierTrackAnyBloom.length >= bucket.count
-              ? tierTrackAnyBloom
-              : [...tierExact, ...tierTrackAnyBloom, ...tierRemaining];
+        tier1ExactSemFmtBloom.length >= bucket.count
+          ? tier1ExactSemFmtBloom
+          : tier2AllChFmtBloom.length >= bucket.count
+            ? tier2AllChFmtBloom
+            : tier3TrackFmtAdjacentBloom.length >= bucket.count
+              ? [...tier2AllChFmtBloom, ...tier3TrackFmtAdjacentBloom]
+              : tier4TrackAnyBloomFmt.length >= bucket.count
+                ? [...tier2AllChFmtBloom, ...tier4TrackAnyBloomFmt]
+                : tier5ExactBloomAnyFmt.length >= bucket.count
+                  ? [...tier4TrackAnyBloomFmt, ...tier5ExactBloomAnyFmt]
+                  : tier6AllChExactBloomAnyFmt.length >= bucket.count
+                    ? [...tier4TrackAnyBloomFmt, ...tier6AllChExactBloomAnyFmt]
+                    : [
+                        ...tier1ExactSemFmtBloom,
+                        ...tier4TrackAnyBloomFmt,
+                        ...tier5ExactBloomAnyFmt,
+                        ...tier7TrackAny,
+                        ...tier8Remaining,
+                      ];
 
       const dedupedPool = Array.from(
         new Map(bucketPool.map((item) => [item.id, item])).values(),
@@ -4699,7 +5829,7 @@ export class ExamsService {
         targetCount: bucket.count,
         studentProfileId,
         identitySeed,
-        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG:${bucket.track}:${bucket.bloom}`,
+        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG20:${bucket.track}:${bucket.bloom}:${bucket.format}`,
         wrongQuestionIdSet,
         weakTopicSet,
       });
@@ -4707,14 +5837,93 @@ export class ExamsService {
       for (const item of sampled) {
         if (!pickedIdSet.has(item.id)) {
           pickedIdSet.add(item.id);
-          sampledMeta.push(item);
+          rawSampledMeta.push(item);
         }
+      }
+    }
+
+    // Sắp xếp lại thành 3 Phần chuẩn GDPT 2018 (Trắc nghiệm -> Đúng/Sai -> Trả lời ngắn),
+    // trong mỗi phần tăng dần độ khó Bloom (NB -> TH -> VD -> VDC)
+    const bloomRank: Record<string, number> = {
+      NHAN_BIET: 1,
+      THONG_HIEU: 2,
+      VAN_DUNG: 3,
+      VAN_DUNG_CAO: 4,
+    };
+    const sortByBloom = (a: { id: string }, b: { id: string }) =>
+      (bloomRank[String(metaById.get(a.id)?.bloom_level || 'THONG_HIEU')] || 2) -
+      (bloomRank[String(metaById.get(b.id)?.bloom_level || 'THONG_HIEU')] || 2);
+
+    const part1Items = rawSampledMeta
+      .filter((m) => {
+        const f = metaById.get(m.id)?.question_format || QuestionFormat.SINGLE_CHOICE;
+        return f !== QuestionFormat.TRUE_FALSE && f !== QuestionFormat.SHORT_ANSWER;
+      })
+      .sort(sortByBloom);
+    const part2Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.TRUE_FALSE)
+      .sort(sortByBloom);
+    const part3Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.SHORT_ANSWER)
+      .sort(sortByBloom);
+
+    const sampledMeta = [...part1Items, ...part2Items, ...part3Items];
+
+    // Chuẩn hóa điểm mỗi phần sao cho tổng đúng 10.0 điểm (12×0.25 + 4×1.0 + 4×0.75 = 10.0)
+    const rawWeight = (fmt: QuestionFormat) =>
+      fmt === QuestionFormat.TRUE_FALSE
+        ? 1.0
+        : fmt === QuestionFormat.SHORT_ANSWER
+          ? 0.75
+          : 0.25;
+    const rawTotalWeight =
+      part1Items.length * rawWeight(QuestionFormat.SINGLE_CHOICE) +
+      part2Items.length * rawWeight(QuestionFormat.TRUE_FALSE) +
+      part3Items.length * rawWeight(QuestionFormat.SHORT_ANSWER);
+    const scaleFactor = rawTotalWeight > 0 ? 10 / rawTotalWeight : 1;
+
+    const sections: StructuredPartSpec[] = [];
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    const roman = ['I', 'II', 'III'];
+    const partGroups: Array<{
+      format: QuestionFormat;
+      label: string;
+      items: Array<{ id: string; servedEpoch: number }>;
+    }> = [
+      { format: QuestionFormat.SINGLE_CHOICE, label: 'Trắc nghiệm nhiều phương án lựa chọn', items: part1Items },
+      { format: QuestionFormat.TRUE_FALSE, label: 'Trắc nghiệm Đúng / Sai (4 ý a-b-c-d)', items: part2Items },
+      { format: QuestionFormat.SHORT_ANSWER, label: 'Trả lời ngắn', items: part3Items },
+    ];
+
+    for (const grp of partGroups) {
+      if (grp.items.length === 0) continue;
+      const pIdx = sections.length + 1;
+      const pts = Number((rawWeight(grp.format) * scaleFactor).toFixed(4));
+      const partTitle = `Phần ${roman[pIdx - 1] || pIdx}. ${grp.label} (${grp.items.length} câu)`;
+      sections.push({
+        format: grp.format,
+        count: grp.items.length,
+        pointsPerQuestion: pts,
+        partTitle,
+      });
+      for (const item of grp.items) {
+        sectionMetaByQuestionId.set(item.id, {
+          partIndex: pIdx,
+          partTitle,
+          pointsPerQuestion: pts,
+        });
       }
     }
 
     return {
       eligiblePool: fallbackPool,
       sampledMeta,
+      sections,
+      sectionMetaByQuestionId,
     };
   }
 
@@ -4757,6 +5966,7 @@ export class ExamsService {
       NHAN_BIET: { correct: 0, total: 0 },
       THONG_HIEU: { correct: 0, total: 0 },
       VAN_DUNG: { correct: 0, total: 0 },
+      VAN_DUNG_CAO: { correct: 0, total: 0 },
     };
 
     const sourceList = origQuestions.length > 0 ? origQuestions : details || [];
@@ -4782,12 +5992,19 @@ export class ExamsService {
           matchedDetail?.bloomLevel ||
           (q?.difficulty === 'EASY'
             ? 'NHAN_BIET'
-            : q?.difficulty === 'HARD' || q?.difficulty === 'VERY_HARD'
-              ? 'VAN_DUNG'
-              : 'THONG_HIEU'),
+            : q?.difficulty === 'VERY_HARD'
+              ? 'VAN_DUNG_CAO'
+              : q?.difficulty === 'HARD'
+                ? 'VAN_DUNG'
+                : 'THONG_HIEU'),
       ).toUpperCase();
       const bloomKey =
-        rawBloom === 'NHAN_BIET' || rawBloom === 'THONG_HIEU' ? rawBloom : 'VAN_DUNG';
+        rawBloom === 'NHAN_BIET' ||
+        rawBloom === 'THONG_HIEU' ||
+        rawBloom === 'VAN_DUNG' ||
+        rawBloom === 'VAN_DUNG_CAO'
+          ? rawBloom
+          : 'VAN_DUNG';
       bloomStats[bloomKey].total += 1;
       if (isCorrect) bloomStats[bloomKey].correct += 1;
     }

@@ -5,13 +5,19 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHmac } from 'crypto';
-import { QuestionFormat } from '@prisma/client';
+import { BloomLevel, QuestionFormat } from '@prisma/client';
 import { ExamsService } from './exams.service';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  ensureGrade1011BloomBankSeeded,
+  GRADE10_11_BLOOM_SEED_ITEMS,
+} from './grade10-11-bloom-seed.constant';
+import { getCurriculumChapters } from './curriculum-chapters.constant';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 
 function signTestJwt(payload: Record<string, any>): string {
-  const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+  const secret = getJwtSecret();
   const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = createHmac('sha256', secret)
@@ -56,6 +62,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
         findMany: jest.fn(),
       },
       examPointLog: {
+        findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
       },
@@ -69,6 +76,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       },
       studentSubjectDiagnostic: {
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
     };
 
@@ -324,6 +332,878 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       expect(res.items).toEqual([]);
       expect(res.pagination.totalItems).toBe(0);
       expect(prisma.examSubmission.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('unlockChapterJump (same unlocked level + BASIC/MEDIUM only)', () => {
+    it('blocks jumping at ADVANCED level unconditionally', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 2,
+          level: 'ADVANCED',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('blocks jumping to MEDIUM chapter 2 when MEDIUM is not unlocked yet on that track', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn(),
+      };
+
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 2,
+          level: 'MEDIUM',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+
+    it('allows jumping to MEDIUM chapter on same track when MEDIUM is unlocked, and blocks other track', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            chapter_id: 1, // TOAN_SO Chương 1 completed BASIC -> opens TOAN_SO MEDIUM
+            basic_completed: true,
+            medium_completed: false,
+            medium_unlocked_manually: false,
+          },
+        ]),
+        upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
+      };
+
+      // Same track (TOAN_SO ch3): allowed
+      const res = await service.unlockChapterJump('u-jump', {
+        subject: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        level: 'MEDIUM',
+      });
+      expect(res.unlocked).toBe(true);
+      expect(res.level).toBe('MEDIUM');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({ medium_unlocked_manually: true }),
+          update: { medium_unlocked_manually: true },
+        }),
+      );
+
+      // Different track (TOAN_HINH ch7): still blocked because TOAN_HINH MEDIUM is locked
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 7,
+          level: 'MEDIUM',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('allows jumping at BASIC level within the curriculum', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-jump',
+        user_id: 'u-jump',
+        grade_level: '12',
+      });
+      prisma.studentChapterProgress = {
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
+      };
+
+      const res = await service.unlockChapterJump('u-jump', {
+        subject: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        level: 'BASIC',
+      });
+      expect(res.unlocked).toBe(true);
+      expect(res.level).toBe('BASIC');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalled();
+    });
+  });
+
+  describe('getOrInitStudentProfile', () => {
+    it('initializes new student profile with 0 Ngọc Tri Thức and 9 Tia Sáng', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce(null);
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'u-fresh',
+        role: 'USER',
+      });
+      prisma.studentProfile.create.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-fresh',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-fresh', 12);
+
+      expect(prisma.studentProfile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          user_id: 'u-fresh',
+          grade_level: 'Lớp 12',
+          points: 0,
+          exam_points: 9,
+          active_package: 'FREE',
+        }),
+      });
+      expect(profile.points).toBe(0);
+    });
+  });
+
+  describe('Grade 12 Independent Tracks (DGNL 12 & Graduation 2025)', () => {
+    it('generates structured 3-part 2025 Graduation exam (12 SINGLE_CHOICE + 4 TRUE_FALSE + 6 SHORT_ANSWER) for Toán 12', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-grad-12',
+        user_id: 'u-grad-12',
+        exam_points: 9,
+        points: 0,
+        last_daily_grant_date: todayVn,
+      });
+
+      const metaPool: any[] = [];
+      for (let i = 1; i <= 15; i++) {
+        metaPool.push({
+          id: `mc-${i}`,
+          chapter_id: ((i - 1) % 8) + 1,
+          bloom_level: 'THONG_HIEU',
+          topic_tag: 'Giải tích 12',
+          question_format: QuestionFormat.SINGLE_CHOICE,
+          default_points: 0.25,
+        });
+      }
+      for (let i = 1; i <= 6; i++) {
+        metaPool.push({
+          id: `tf-${i}`,
+          chapter_id: i,
+          bloom_level: 'VAN_DUNG',
+          topic_tag: 'Đúng Sai 12',
+          question_format: QuestionFormat.TRUE_FALSE,
+          default_points: 1.0,
+        });
+      }
+      for (let i = 1; i <= 8; i++) {
+        metaPool.push({
+          id: `sa-${i}`,
+          chapter_id: i,
+          bloom_level: 'VAN_DUNG',
+          topic_tag: 'Trả lời ngắn 12',
+          question_format: QuestionFormat.SHORT_ANSWER,
+          default_points: 0.5,
+        });
+      }
+
+      prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+        if (where?.id?.in) {
+          return (where.id.in as string[]).map((id) => {
+            const meta = metaPool.find((m) => m.id === id)!;
+            return {
+              ...meta,
+              subject: 'toan-hoc',
+              grade: 12,
+              title: `Câu ${id}`,
+              question: `Nội dung ${id}`,
+              explanation: `Giải thích ${id}`,
+              answer: meta.question_format === QuestionFormat.SHORT_ANSWER ? '42' : 'A',
+              answers:
+                meta.question_format === QuestionFormat.TRUE_FALSE
+                  ? [
+                      { id: `${id}-a`, sub_label: 'a', content: 'Ý a', is_answer: true },
+                      { id: `${id}-b`, sub_label: 'b', content: 'Ý b', is_answer: false },
+                      { id: `${id}-c`, sub_label: 'c', content: 'Ý c', is_answer: true },
+                      { id: `${id}-d`, sub_label: 'd', content: 'Ý d', is_answer: false },
+                    ]
+                  : meta.question_format === QuestionFormat.SINGLE_CHOICE
+                    ? [
+                        { id: `${id}-A`, sub_label: 'A', content: '1', is_answer: true },
+                        { id: `${id}-B`, sub_label: 'B', content: '2', is_answer: false },
+                        { id: `${id}-C`, sub_label: 'C', content: '3', is_answer: false },
+                        { id: `${id}-D`, sub_label: 'D', content: '4', is_answer: false },
+                      ]
+                    : [],
+            };
+          });
+        }
+        return metaPool;
+      });
+
+      const generated = await service.generateMatrixExam('u-grad-12', {
+        subject: 'toan-hoc',
+        grade: 12,
+        totalQuestions: 22,
+        examTrack: 'GRADUATION_EXAM',
+      });
+
+      expect(generated.examTrack).toBe('GRADUATION_EXAM');
+      expect(generated.durationMinutes).toBe(90);
+      expect(generated.totalQuestions).toBe(22);
+      expect(generated.sections).toHaveLength(3);
+
+      const formats = generated.questions.map((q: any) => q.questionFormat);
+      expect(formats.slice(0, 12).every((f: any) => f === QuestionFormat.SINGLE_CHOICE)).toBe(true);
+      expect(formats.slice(12, 16).every((f: any) => f === QuestionFormat.TRUE_FALSE)).toBe(true);
+      expect(formats.slice(16, 22).every((f: any) => f === QuestionFormat.SHORT_ANSWER)).toBe(true);
+
+      const totalWeight = generated.questions.reduce((s: number, q: any) => s + q.points, 0);
+      expect(totalWeight).toBeCloseTo(10, 5);
+    });
+
+    it('keeps DGNL_TEST independent of SGK diagnostic & chapter progression on submitExam', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValue({
+        id: 'sp-dgnl',
+        user_id: 'u-dgnl',
+        exam_points: 9,
+        points: 0,
+        last_daily_grant_date: todayVn,
+      });
+      prisma.question.findUnique.mockResolvedValue({
+        id: 'q-dgnl-1',
+        question_format: QuestionFormat.SINGLE_CHOICE,
+        bloom_level: 'VAN_DUNG',
+        chapter_id: 2,
+        subject: 'toan-hoc',
+        default_points: 1,
+        explanation: 'Ok',
+        answers: [{ id: 'a-1', sub_label: 'A', is_answer: true }],
+      });
+      prisma.examSubmission.create.mockResolvedValue({
+        id: 'sub-dgnl-1',
+        submitted_at: new Date(),
+      });
+      prisma.studentSubjectDiagnostic.upsert = jest.fn();
+
+      const out = await service.submitExam('u-dgnl', {
+        subjectSlug: 'toan-hoc',
+        grade: 12,
+        chapterId: 2,
+        practiceMode: 'MOCK_EXAM',
+        examTrack: 'DGNL_TEST',
+        level: 'DGNL_TEST',
+        answers: {
+          multipleChoices: { 'q-dgnl-1': 'a-1' },
+        },
+        snapshotData: {
+          examTrack: 'DGNL_TEST',
+          originalExam: { totalQuestions: 1 },
+        },
+      } as any);
+
+      expect(out.score).toBe(10);
+      expect(prisma.examSubmission.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            exam_type: 'DGNL_TEST',
+          }),
+        }),
+      );
+      expect(prisma.studentSubjectDiagnostic.upsert).not.toHaveBeenCalled();
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Package Daily Ngọc Tri Thức Upper Cap (Anti-Inflation)', () => {
+    const yesterdayVn = '2026-01-01';
+
+    it('STUDENT_50K: caps daily +5 grant to +3 when balance is 47 so total rounds to 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-47',
+        user_id: 'u-50k-47',
+        exam_points: 2,
+        points: 47,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-47',
+        user_id: 'u-50k-47',
+        active_package: 'STUDENT_50K',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-50k-47');
+
+      expect(profile.exam_points).toBe(18);
+      expect(profile.points).toBe(50);
+      expect(prisma.examPointLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action_type: 'DAILY_GRANT_XIN',
+          points_before: 47,
+          points_delta: 3,
+          points_after: 50,
+        }),
+      });
+    });
+
+    it('STUDENT_50K: grants 0 daily package gems and preserves existing 52 Ngọc when already above cap 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-52',
+        user_id: 'u-50k-52',
+        exam_points: 5,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-52',
+        user_id: 'u-50k-52',
+        active_package: 'STUDENT_50K',
+        ...data,
+      }));
+
+      const profile = await service.getOrInitStudentProfile('u-50k-52');
+
+      expect(profile.exam_points).toBe(18);
+      expect(profile.points).toBe(52);
+      const xinLogs = prisma.examPointLog.create.mock.calls.filter(
+        (c: any) => c[0]?.data?.action_type === 'DAILY_GRANT_XIN',
+      );
+      expect(xinLogs).toHaveLength(0);
+    });
+
+    it('STUDENT_50K: grants full +5 when balance is 30 and caps fractional 47.5 -> +2.5 to 50', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-30',
+        user_id: 'u-50k-30',
+        exam_points: 0,
+        points: 30,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-30',
+        ...data,
+      }));
+      const p1 = await service.getOrInitStudentProfile('u-50k-30');
+      expect(p1.points).toBe(35);
+
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-frac',
+        user_id: 'u-50k-frac',
+        exam_points: 0,
+        points: 47.5,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-frac',
+        ...data,
+      }));
+      const p2 = await service.getOrInitStudentProfile('u-50k-frac');
+      expect(p2.points).toBe(50);
+    });
+
+    it('STUDENT_100K: caps daily +10 grant to +6 when balance is 94 and preserves 105 when above cap 100', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-100k-94',
+        user_id: 'u-100k-94',
+        exam_points: 4,
+        points: 94,
+        active_package: 'STUDENT_100K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-100k-94',
+        ...data,
+      }));
+      const p1 = await service.getOrInitStudentProfile('u-100k-94');
+      expect(p1.exam_points).toBe(29);
+      expect(p1.points).toBe(100);
+      expect(prisma.examPointLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action_type: 'DAILY_GRANT_XIN',
+          points_before: 94,
+          points_delta: 6,
+          points_after: 100,
+        }),
+      });
+
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-100k-105',
+        user_id: 'u-100k-105',
+        exam_points: 4,
+        points: 105,
+        active_package: 'STUDENT_100K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: yesterdayVn,
+      });
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-100k-105',
+        ...data,
+      }));
+      const p2 = await service.getOrInitStudentProfile('u-100k-105');
+      expect(p2.points).toBe(105);
+    });
+
+    it('allows HARD exam score rewards to exceed package daily cap (50 -> 52 on 10-point ADVANCED exam) and rewards Tia Sang on BASIC', async () => {
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 15,
+        points: 50,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settledHard = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'ADVANCED',
+        score: 10,
+        examTitle: 'Đề luyện Toán 12 Nâng cao',
+      } as any);
+
+      expect(settledHard.rewardXinPoints).toBe(2);
+      expect(settledHard.diamonds).toBe(52);
+      expect(settledHard.scorePointDelta).toBe(0);
+
+      // BASIC 10/10 awards +2 Tia Sang (0 diamonds)
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 15,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settledBasic = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'BASIC',
+        score: 10,
+        examTitle: 'Đề luyện Toán 12 Cơ bản',
+      } as any);
+
+      expect(settledBasic.scorePointDelta).toBe(2);
+      expect(settledBasic.rewardXinPoints).toBe(0);
+      expect(settledBasic.currentPoints).toBe(17);
+      expect(settledBasic.diamonds).toBe(52);
+
+      // Remediation < 5.0 does NOT deduct Tia Sang
+      prisma.studentProfile.findUnique.mockResolvedValueOnce({
+        id: 'sp-50k-exam',
+        user_id: 'u-50k-exam',
+        exam_points: 10,
+        points: 52,
+        active_package: 'STUDENT_50K',
+        package_expires_at: new Date(Date.now() + 86400000 * 10),
+        last_daily_grant_date: todayVn,
+      });
+      prisma.examPointLog.findFirst.mockResolvedValueOnce(null);
+      prisma.studentProfile.update.mockImplementationOnce(async ({ data }: any) => ({
+        id: 'sp-50k-exam',
+        ...data,
+      }));
+
+      const settledRemediation = await service.settleExamSubmissionPoints('u-50k-exam', {
+        level: 'BASIC',
+        score: 3.5,
+        isRemediation: true,
+        examTitle: 'Bài luyện bù chuyên đề',
+      } as any);
+
+      expect(settledRemediation.scorePointDelta).toBe(0);
+      expect(settledRemediation.currentPoints).toBe(10);
+    });
+  });
+
+  describe('Diagnostic Assessment Redesign (20q/25m & Cross-Grade Inheritance)', () => {
+    it('inherits Grade 12 diagnostic when switching down to Grade 11 and does not require Gate', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-12',
+        role: 'USER',
+        student_profile: { id: 'sp-12', grade_level: 'Lớp 12' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([
+        {
+          id: 'diag-12',
+          student_id: 'sp-12',
+          subject: 'toan-hoc',
+          grade: 12,
+          assigned_level: 'ADVANCED',
+          overall_score: 8.5,
+          track_scores: { TOAN_SO: 9.0, TOAN_HINH: 8.0 },
+          bloom_breakdown: {
+            NHAN_BIET: { correct: 4, total: 4 },
+            THONG_HIEU: { correct: 5, total: 6 },
+            VAN_DUNG: { correct: 5, total: 6 },
+            VAN_DUNG_CAO: { correct: 3, total: 4 },
+          },
+          completed_at: new Date('2026-12-06T10:00:00Z'),
+        },
+      ]);
+
+      const status = await service.getDiagnosticStatus('student-12', 'toan-hoc', 11, 'USER');
+
+      expect(status.diagnosticRequired).toBe(false);
+      expect(status.diagnosticCompleted).toBe(true);
+      expect(status.inheritedFromGrade).toBe(12);
+      expect(status.diagnosticResult?.assignedLevel).toBe('ADVANCED');
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenCalled();
+    });
+
+    it('does not force Gate when Grade 10 student previews Grade 12 (keeps optional)', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-10',
+        role: 'USER',
+        student_profile: { id: 'sp-10', grade_level: 'Lớp 10' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([
+        {
+          id: 'diag-10',
+          student_id: 'sp-10',
+          subject: 'toan-hoc',
+          grade: 10,
+          assigned_level: 'MEDIUM',
+          overall_score: 6.5,
+          track_scores: { TOAN_SO: 7.0, TOAN_HINH: 6.0 },
+          bloom_breakdown: {},
+          completed_at: new Date('2026-12-06T10:00:00Z'),
+        },
+      ]);
+
+      const status = await service.getDiagnosticStatus('student-10', 'toan-hoc', 12, 'USER');
+
+      expect(status.diagnosticRequired).toBe(false);
+      expect(status.diagnosticCompleted).toBe(false);
+      expect(status.inheritedFromGrade).toBe(10);
+      expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
+    });
+
+    it('still requires diagnostic on first entry when user has zero records for the subject', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'student-new',
+        role: 'USER',
+        student_profile: { id: 'sp-new', grade_level: 'Lớp 12' },
+      });
+      prisma.studentSubjectDiagnostic.findUnique.mockResolvedValueOnce(null);
+      prisma.studentSubjectDiagnostic.findMany.mockResolvedValueOnce([]);
+
+      const status = await service.getDiagnosticStatus('student-new', 'toan-hoc', 12, 'USER');
+
+      expect(status.diagnosticRequired).toBe(true);
+      expect(status.diagnosticCompleted).toBe(false);
+      expect(status.inheritedFromGrade).toBeNull();
+    });
+
+    it('generates 20-question 25-minute diagnostic with 4 Bloom levels and 3 GDPT 2018 formats', async () => {
+      const mockPool: any[] = [];
+      let seq = 1;
+      const addBatch = (
+        chapterId: number,
+        bloom: string,
+        format: QuestionFormat,
+        count: number,
+      ) => {
+        for (let i = 0; i < count; i++) {
+          mockPool.push({
+            id: `q-${seq++}`,
+            subject: 'toan-hoc',
+            grade_level: 'Lớp 12',
+            chapter_id: chapterId,
+            bloom_level: bloom,
+            topic_tag: `topic-${chapterId}`,
+            question_format: format,
+            content: `Câu hỏi ${seq}`,
+            explanation: 'Lời giải',
+            answers: [
+              { id: `a-${seq}-1`, content: 'A', is_correct: true },
+              { id: `a-${seq}-2`, content: 'B', is_correct: false },
+              { id: `a-${seq}-3`, content: 'C', is_correct: false },
+              { id: `a-${seq}-4`, content: 'D', is_correct: false },
+            ],
+          });
+        }
+      };
+
+      // Chapter 1 (TOAN_SO, HK1) & Chapter 2 (TOAN_HINH, HK1) in Toán 12
+      for (const chId of [1, 2]) {
+        addBatch(chId, 'NHAN_BIET', QuestionFormat.SINGLE_CHOICE, 4);
+        addBatch(chId, 'THONG_HIEU', QuestionFormat.SINGLE_CHOICE, 4);
+        addBatch(chId, 'THONG_HIEU', QuestionFormat.TRUE_FALSE, 2);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.SINGLE_CHOICE, 3);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.TRUE_FALSE, 2);
+        addBatch(chId, 'VAN_DUNG', QuestionFormat.SHORT_ANSWER, 2);
+        addBatch(chId, 'VAN_DUNG_CAO', QuestionFormat.SINGLE_CHOICE, 2);
+        addBatch(chId, 'VAN_DUNG_CAO', QuestionFormat.SHORT_ANSWER, 2);
+      }
+
+      prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+        if (where?.id?.in) {
+          const set = new Set(where.id.in);
+          return mockPool.filter((q) => set.has(q.id));
+        }
+        return mockPool;
+      });
+
+      const exam = await service.generateMatrixExam(null, {
+        subject: 'toan-hoc',
+        grade: 12,
+        level: 'ASSESSMENT',
+        practiceMode: 'ASSESSMENT',
+        totalQuestions: 20,
+        durationMinutes: 25,
+      } as any);
+
+      expect(exam.totalQuestions).toBe(20);
+      expect(exam.durationMinutes).toBe(25);
+      expect(exam.sections).toHaveLength(3);
+      expect(exam.sections?.[0].format).toBe(QuestionFormat.SINGLE_CHOICE);
+      expect(exam.sections?.[0].count).toBe(12);
+      expect(exam.sections?.[1].format).toBe(QuestionFormat.TRUE_FALSE);
+      expect(exam.sections?.[1].count).toBe(4);
+      expect(exam.sections?.[2].format).toBe(QuestionFormat.SHORT_ANSWER);
+      expect(exam.sections?.[2].count).toBe(4);
+
+      const bloomCounts: Record<string, number> = {};
+      for (const q of exam.questions) {
+        const b = String((q as any).bloomLevel || '');
+        bloomCounts[b] = (bloomCounts[b] || 0) + 1;
+      }
+      expect(bloomCounts.NHAN_BIET).toBe(4);
+      expect(bloomCounts.THONG_HIEU).toBe(6);
+      expect(bloomCounts.VAN_DUNG).toBe(6);
+      expect(bloomCounts.VAN_DUNG_CAO).toBe(4);
+
+      const totalMaxPts = (exam.sections || []).reduce(
+        (sum, s) => sum + s.count * s.pointsPerQuestion,
+        0,
+      );
+      expect(totalMaxPts).toBeCloseTo(10, 2);
+    });
+  });
+
+  describe('Grade 10 & 11 Bloom Question Bank Seed (256 Questions)', () => {
+    it('contains exactly 256 unique questions evenly split across subjects, grades, 4 Bloom levels, and 3 GDPT formats', () => {
+      expect(GRADE10_11_BLOOM_SEED_ITEMS).toHaveLength(256);
+
+      const idSet = new Set(GRADE10_11_BLOOM_SEED_ITEMS.map((q) => q.id));
+      expect(idSet.size).toBe(256);
+
+      const combos: Array<{ subject: 'toan-hoc' | 'tin-hoc'; grade: 10 | 11 }> = [
+        { subject: 'toan-hoc', grade: 10 },
+        { subject: 'toan-hoc', grade: 11 },
+        { subject: 'tin-hoc', grade: 10 },
+        { subject: 'tin-hoc', grade: 11 },
+      ];
+
+      for (const { subject, grade } of combos) {
+        const items = GRADE10_11_BLOOM_SEED_ITEMS.filter(
+          (q) => q.subject === subject && q.grade === grade,
+        );
+        expect(items).toHaveLength(64);
+
+        const chapters = getCurriculumChapters(subject, grade);
+        const chapterById = new Map(chapters.map((c) => [c.id, c]));
+
+        const bloomCounts: Record<string, number> = {};
+        const formatCounts: Record<string, number> = {};
+        const chapterCounts: Record<number, number> = {};
+        const trackBloomCounts: Record<string, Record<string, number>> = {};
+
+        for (const q of items) {
+          const ch = chapterById.get(q.chapterId);
+          expect(ch).toBeDefined();
+
+          bloomCounts[q.bloomLevel] = (bloomCounts[q.bloomLevel] || 0) + 1;
+          formatCounts[q.questionFormat] = (formatCounts[q.questionFormat] || 0) + 1;
+          chapterCounts[q.chapterId] = (chapterCounts[q.chapterId] || 0) + 1;
+
+          const trackKey = ch!.track;
+          trackBloomCounts[trackKey] = trackBloomCounts[trackKey] || {};
+          trackBloomCounts[trackKey][q.bloomLevel] =
+            (trackBloomCounts[trackKey][q.bloomLevel] || 0) + 1;
+
+          expect(q.title.trim().length).toBeGreaterThan(0);
+          expect(q.question.trim().length).toBeGreaterThan(0);
+          expect(q.explanation.trim().length).toBeGreaterThan(0);
+
+          if (q.questionFormat === QuestionFormat.SINGLE_CHOICE) {
+            expect(q.defaultPoints).toBe(0.25);
+            expect(q.choices).toHaveLength(4);
+            expect(q.choices?.map((c) => c.key)).toEqual(['A', 'B', 'C', 'D']);
+            expect(['A', 'B', 'C', 'D']).toContain(q.correctChoice);
+          } else if (q.questionFormat === QuestionFormat.TRUE_FALSE) {
+            expect(q.defaultPoints).toBe(1.0);
+            expect(q.statements).toHaveLength(4);
+            expect(q.statements?.map((s) => s.subId)).toEqual(['a', 'b', 'c', 'd']);
+            for (const st of q.statements || []) {
+              expect(st.statement.trim().length).toBeGreaterThan(0);
+              expect(st.explain.trim().length).toBeGreaterThan(0);
+            }
+          } else if (q.questionFormat === QuestionFormat.SHORT_ANSWER) {
+            expect(q.defaultPoints).toBe(0.5);
+            expect((q.shortAnswerCorrect || '').trim().length).toBeGreaterThan(0);
+          }
+        }
+
+        // Exact 16 per Bloom level
+        expect(bloomCounts[BloomLevel.NHAN_BIET]).toBe(16);
+        expect(bloomCounts[BloomLevel.THONG_HIEU]).toBe(16);
+        expect(bloomCounts[BloomLevel.VAN_DUNG]).toBe(16);
+        expect(bloomCounts[BloomLevel.VAN_DUNG_CAO]).toBe(16);
+
+        // Exact 36 SC / 14 TF / 14 SA
+        expect(formatCounts[QuestionFormat.SINGLE_CHOICE]).toBe(36);
+        expect(formatCounts[QuestionFormat.TRUE_FALSE]).toBe(14);
+        expect(formatCounts[QuestionFormat.SHORT_ANSWER]).toBe(14);
+
+        // Every curriculum chapter covered
+        for (const ch of chapters) {
+          expect(chapterCounts[ch.id]).toBeGreaterThanOrEqual(1);
+        }
+
+        // For Toán, exact 32 TOAN_SO (8/8/8/8) + 32 TOAN_HINH (8/8/8/8)
+        if (subject === 'toan-hoc') {
+          for (const track of ['TOAN_SO', 'TOAN_HINH']) {
+            expect(trackBloomCounts[track][BloomLevel.NHAN_BIET]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.THONG_HIEU]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.VAN_DUNG]).toBe(8);
+            expect(trackBloomCounts[track][BloomLevel.VAN_DUNG_CAO]).toBe(8);
+          }
+        }
+      }
+    });
+
+    it('ensureGrade1011BloomBankSeeded skips fast when all 256 IDs exist and only upserts missing ones', async () => {
+      const mockPrisma: any = {
+        question: {
+          findMany: jest.fn(),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        answer: {
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+          createMany: jest.fn().mockResolvedValue({ count: 4 }),
+        },
+      };
+
+      // Case 1: all 256 already exist -> 0 upserts
+      mockPrisma.question.findMany.mockResolvedValueOnce(
+        GRADE10_11_BLOOM_SEED_ITEMS.map((q) => ({ id: q.id })),
+      );
+      const skippedCount = await ensureGrade1011BloomBankSeeded(mockPrisma);
+      expect(skippedCount).toBe(0);
+      expect(mockPrisma.question.upsert).not.toHaveBeenCalled();
+
+      // Case 2: 253 exist, 3 missing -> only upserts the 3 missing items
+      mockPrisma.question.findMany.mockResolvedValueOnce(
+        GRADE10_11_BLOOM_SEED_ITEMS.slice(3).map((q) => ({ id: q.id })),
+      );
+      const resumedCount = await ensureGrade1011BloomBankSeeded(mockPrisma);
+      expect(resumedCount).toBe(3);
+      expect(mockPrisma.question.upsert).toHaveBeenCalledTimes(3);
+    });
+
+    it('generates exact 20q/25m 4-Bloom 3-format diagnostic exams from seeded Grade 10 & 11 pools', async () => {
+      const combos: Array<{ subject: 'toan-hoc' | 'tin-hoc'; grade: 10 | 11 }> = [
+        { subject: 'toan-hoc', grade: 10 },
+        { subject: 'toan-hoc', grade: 11 },
+        { subject: 'tin-hoc', grade: 10 },
+        { subject: 'tin-hoc', grade: 11 },
+      ];
+
+      for (const { subject, grade } of combos) {
+        const pool = GRADE10_11_BLOOM_SEED_ITEMS.filter(
+          (q) => q.subject === subject && q.grade === grade,
+        ).map((q) => ({
+          id: q.id,
+          subject: q.subject,
+          grade: q.grade,
+          chapter_id: q.chapterId,
+          bloom_level: q.bloomLevel,
+          topic_tag: q.topicTag,
+          question_format: q.questionFormat,
+          default_points: q.defaultPoints,
+          title: q.title,
+          question: q.question,
+          answer: q.shortAnswerCorrect ?? q.correctChoice ?? null,
+          explanation: q.explanation,
+          answers:
+            q.questionFormat === QuestionFormat.SINGLE_CHOICE
+              ? (q.choices || []).map((c, idx) => ({
+                  id: `${q.id}-c-${idx}`,
+                  sub_label: c.key,
+                  content: c.content,
+                  is_answer: c.key === q.correctChoice,
+                }))
+              : q.questionFormat === QuestionFormat.TRUE_FALSE
+                ? (q.statements || []).map((st, idx) => ({
+                    id: `${q.id}-s-${idx}`,
+                    sub_label: st.subId,
+                    content: st.statement,
+                    is_answer: st.isCorrect,
+                    explain: st.explain,
+                  }))
+                : [],
+        }));
+
+        prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+          if (where?.id?.in) {
+            const set = new Set(where.id.in);
+            return pool.filter((q) => set.has(q.id));
+          }
+          return pool;
+        });
+
+        const exam = await service.generateMatrixExam(null, {
+          subject,
+          grade,
+          level: 'ASSESSMENT',
+          practiceMode: 'ASSESSMENT',
+          totalQuestions: 20,
+          durationMinutes: 25,
+        } as any);
+
+        expect(exam.totalQuestions).toBe(20);
+        expect(exam.durationMinutes).toBe(25);
+        expect(exam.sections).toHaveLength(3);
+        expect(exam.sections?.[0].count).toBe(12);
+        expect(exam.sections?.[1].count).toBe(4);
+        expect(exam.sections?.[2].count).toBe(4);
+
+        const bloomCounts: Record<string, number> = {};
+        for (const q of exam.questions) {
+          const b = String((q as any).bloomLevel || '');
+          bloomCounts[b] = (bloomCounts[b] || 0) + 1;
+        }
+        expect(bloomCounts.NHAN_BIET).toBe(4);
+        expect(bloomCounts.THONG_HIEU).toBe(6);
+        expect(bloomCounts.VAN_DUNG).toBe(6);
+        expect(bloomCounts.VAN_DUNG_CAO).toBe(4);
+      }
     });
   });
 });

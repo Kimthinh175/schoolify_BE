@@ -31,7 +31,11 @@ import {
   NotificationsService,
   type RequestWithAuthHeaders,
 } from './notifications.service';
-import { CreateNotificationDto } from './dto/notification.dto';
+import {
+  CreateNotificationDto,
+  CreateNotificationReportDto,
+  UpdateNotificationPreferencesDto,
+} from './dto/notification.dto';
 
 @ApiTags('Notifications (Thông báo Hệ thống)')
 @ApiCookieAuth('access_token')
@@ -62,6 +66,7 @@ export class NotificationsController {
     const data = await this.notificationsService.listForUser(
       user.id,
       limit ? parseInt(limit, 10) : 40,
+      user?.role,
     );
     return {
       success: true,
@@ -98,6 +103,56 @@ export class NotificationsController {
       message: 'Gửi thông báo thành công',
       notification,
       data: notification,
+    };
+  }
+
+  @Get('preferences')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Lấy cấu hình tắt/bật thông báo theo nhóm' })
+  async getPreferences(@CurrentUser() user: { id: string }) {
+    const data = await this.notificationsService.getPreferences(
+      String(user.id),
+    );
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  @Patch('preferences')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Cập nhật danh sách nhóm thông báo đã tắt' })
+  async updatePreferences(
+    @CurrentUser() user: { id: string },
+    @Body() dto: UpdateNotificationPreferencesDto,
+  ) {
+    const data = await this.notificationsService.updatePreferences(
+      String(user.id),
+      dto.mutedCategories,
+    );
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  @Post('report')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({ summary: 'Báo cáo sự cố thông báo cho đội ngũ phụ trách' })
+  async reportIssue(
+    @CurrentUser() user: { id: string },
+    @Body() dto: CreateNotificationReportDto,
+  ) {
+    const data = await this.notificationsService.createIssueReport(
+      String(user.id),
+      dto,
+    );
+    return {
+      success: true,
+      data,
+      message: 'Đã gửi báo cáo sự cố tới đội ngũ phụ trách thông báo.',
     };
   }
 

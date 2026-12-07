@@ -24,7 +24,15 @@ export type ForumPostSortOption =
   | 'unsolved';
 
 export type ForumPostTabOption =
-  'ALL' | 'HOT' | 'UNSOLVED' | 'SOLVED' | 'BOOKMARKED';
+  | 'ALL'
+  | 'DAY'
+  | 'WEEK'
+  | 'MONTH'
+  | 'SAVED'
+  | 'BOOKMARKED'
+  | 'HOT'
+  | 'UNSOLVED'
+  | 'SOLVED';
 
 const transformOptionalBoolean = ({ value }: { value: unknown }) => {
   if (value === true || value === 'true' || value === '1') return true;
@@ -156,13 +164,58 @@ export class GetForumPostsQueryDto {
 
   @ApiPropertyOptional({
     description:
-      'Tab lọc nhanh đồng bộ UI Diễn đàn: ALL | HOT | UNSOLVED | SOLVED | BOOKMARKED',
-    enum: ['ALL', 'HOT', 'UNSOLVED', 'SOLVED', 'BOOKMARKED'],
+      'Tab lọc nhanh đồng bộ UI Diễn đàn: ALL | HOT | UNSOLVED | SOLVED | SAVED | BOOKMARKED',
+    enum: ['ALL', 'HOT', 'UNSOLVED', 'SOLVED', 'SAVED', 'BOOKMARKED'],
     default: 'ALL',
   })
   @IsOptional()
   @IsString()
   tab?: ForumPostTabOption;
+
+  @ApiPropertyOptional({
+    description:
+      'Alias status từ Frontend: ALL | DAY | WEEK | MONTH | SAVED | BOOKMARKED | HOT | UNSOLVED | SOLVED',
+    enum: ['ALL', 'DAY', 'WEEK', 'MONTH', 'SAVED', 'BOOKMARKED', 'HOT', 'UNSOLVED', 'SOLVED'],
+  })
+  @IsOptional()
+  @IsString()
+  status?: ForumPostTabOption;
+
+  @ApiPropertyOptional({
+    description: 'Số lượng ngày / tuần / tháng khi lọc theo thời gian (mặc định 1)',
+    example: 3,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  timeValue?: number;
+
+  @ApiPropertyOptional({
+    description: 'Alias snake_case của timeValue',
+    example: 3,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  time_value?: number;
+
+  @ApiPropertyOptional({
+    description: 'Alias bookmarked từ Frontend (khi lọc tab Đã lưu SAVED)',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  bookmarked?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Bao gồm cả bài viết đang bị ẩn (HIDDEN) — chỉ áp dụng khi người gọi là SUPER_ADMIN',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  includeHidden?: boolean;
 
   @ApiPropertyOptional({
     description:
@@ -376,6 +429,22 @@ export class CreateForumPostDto {
   attachments?: string[];
 
   @ApiPropertyOptional({
+    description: 'Cờ báo câu hỏi có chứa công thức KaTeX (has_math / hasMath)',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  has_math?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Alias camelCase của has_math',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  hasMath?: boolean;
+
+  @ApiPropertyOptional({
     description:
       'ID tác giả (chỉ dùng làm fallback khi test trên Swagger không kèm Bearer Token)',
     example: 'seed-student-01',
@@ -543,6 +612,22 @@ export class UpdateForumPostDto {
   is_solved?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Cờ báo câu hỏi có chứa công thức KaTeX (has_math / hasMath)',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  has_math?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Alias camelCase của has_math',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  hasMath?: boolean;
+
+  @ApiPropertyOptional({
     description:
       'ID người thực hiện (chỉ dùng khi test Swagger không kèm Bearer Token; nếu khác author_id sẽ bị chặn 403 IDOR)',
   })
@@ -590,6 +675,43 @@ export class ToggleForumBookmarkDto {
     description:
       'ID người dùng (fallback khi test trên Swagger không kèm Bearer Token)',
     example: 'seed-student-01',
+  })
+  @IsOptional()
+  @IsString()
+  userId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias snake_case của userId',
+  })
+  @IsOptional()
+  @IsString()
+  user_id?: string;
+}
+
+/**
+ * DTO Thả tim / Bỏ tim (Toggle Like / Reaction) bài viết
+ * POST /api/v1/forum/posts/:id/like
+ */
+export class ToggleForumLikeDto {
+  @ApiPropertyOptional({
+    description:
+      'Loại cảm xúc (LIKE | UPVOTE | DOWNVOTE | HELPFUL | LOVE | HAHA)',
+    default: 'LIKE',
+    example: 'LIKE',
+  })
+  @IsOptional()
+  @IsString()
+  type?: string;
+
+  @ApiPropertyOptional({
+    description: 'Alias reaction_type',
+  })
+  @IsOptional()
+  @IsString()
+  reaction_type?: string;
+
+  @ApiPropertyOptional({
+    description: 'ID người dùng (fallback khi test trên Swagger)',
   })
   @IsOptional()
   @IsString()

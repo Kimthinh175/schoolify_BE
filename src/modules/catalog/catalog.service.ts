@@ -1,8 +1,15 @@
 import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
-import { SeasonStatus } from '@prisma/client';
+import { Prisma, SeasonStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PayOSService } from './payos.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  FRAME_SLUG_PREFIX,
+  STORE_CATALOG,
+  STORE_CATALOG_SLUGS,
+  VALID_FRAME_SLUGS,
+  VoucherConditionKey,
+} from './store-catalog';
 
 @Injectable()
 export class CatalogService {
@@ -25,6 +32,101 @@ export class CatalogService {
     private readonly payosService: PayOSService,
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
+
+  /**
+   * Chuẩn hóa số ngày hiệu lực mặc định của gói dựa trên billing_cycle và duration_days.
+   * Trả về null nếu là gói trọn đời (LIFETIME).
+   */
+  private resolvePackageDurationDays(
+    billingCycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME' | string | null,
+    explicitDurationDays?: number | null,
+  ): number | null {
+    const cycle = String(billingCycle || 'MONTHLY').trim().toUpperCase();
+    if (explicitDurationDays !== undefined && explicitDurationDays !== null) {
+      const parsed = Math.floor(Number(explicitDurationDays));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+    if (cycle === 'LIFETIME') return null;
+    if (cycle === 'YEARLY') return 365;
+    return 30;
+  }
+
+  /**
+   * Tính số ngày hiệu lực thực tế của một đơn hàng gói đăng ký:
+   * - LIFETIME => null (vô thời hạn, package_expires_at = null)
+   * - YEARLY => ưu tiên snapshot.durationDays (> 30), hoặc package.duration_days nếu gói gốc là YEARLY, mặc định 365 ngày
+   * - MONTHLY => ưu tiên snapshot.durationDays, hoặc package.duration_days, mặc định 30 ngày
+   */
+  private resolveOrderDurationDays(params: {
+    billingCycle?: string | null;
+    snapshotDurationDays?: unknown;
+    packageBillingCycle?: string | null;
+    packageDurationDays?: number | null;
+    amount?: number;
+    packageName?: string;
+  }): number | null {
+    const rawCycle = String(params.billingCycle || '').trim().toUpperCase();
+    const pkgCycle = String(params.packageBillingCycle || '').trim().toUpperCase();
+    const nameLower = String(params.packageName || '').toLowerCase();
+    const amount = Number(params.amount || 0);
+
+    const inferredYearly =
+      nameLower.includes('1 năm') ||
+      amount === 480000 ||
+      amount === 960000 ||
+      amount === 1788000;
+
+    const effectiveCycle =
+      rawCycle || (inferredYearly ? 'YEARLY' : pkgCycle || 'MONTHLY');
+
+    if (effectiveCycle === 'LIFETIME') {
+      return null;
+    }
+
+    const snapDaysNum = Number(params.snapshotDurationDays);
+    const snapDays =
+      Number.isFinite(snapDaysNum) && snapDaysNum > 0 ? Math.floor(snapDaysNum) : null;
+
+    const pkgDaysNum = Number(params.packageDurationDays);
+    const pkgDays =
+      Number.isFinite(pkgDaysNum) && pkgDaysNum > 0 ? Math.floor(pkgDaysNum) : null;
+
+    if (effectiveCycle === 'YEARLY') {
+      if (snapDays && snapDays > 30) return snapDays;
+      if (pkgCycle === 'YEARLY' && pkgDays) return pkgDays;
+      return 365;
+    }
+
+    if (inferredYearly && !rawCycle) {
+      return 365;
+    }
+
+    return snapDays || pkgDays || 30;
+  }
+
+  /** Chuẩn hóa chu kỳ và số ngày hiệu lực khi khởi tạo đơn hàng */
+  private resolveCheckoutTerm(
+    pkg: { billing_cycle?: string | null; duration_days?: number | null },
+    billingCycle?: string,
+    amount?: number,
+    packageName?: string,
+  ): { billingCycle: string; durationDays: number | null } {
+    const resolvedBillingCycle = String(
+      billingCycle || pkg.billing_cycle || 'MONTHLY',
+    )
+      .trim()
+      .toUpperCase();
+    const durationDays = this.resolveOrderDurationDays({
+      billingCycle: resolvedBillingCycle,
+      packageBillingCycle: pkg.billing_cycle,
+      packageDurationDays: pkg.duration_days,
+      amount,
+      packageName,
+    });
+    return { billingCycle: resolvedBillingCycle, durationDays };
+  }
 
 
   /**
@@ -50,22 +152,16 @@ export class CatalogService {
         await this.prisma.subscriptionPackage.create({
           data: {
             name: 'Gói Bứt Phá (50k)',
-            description: '+5 Điểm Xịn mỗi ngày (tích lũy), +9 Điểm Free mỗi ngày (tổng 18đ Free/ngày) để tạo & luyện đề thả ga.',
+            description: '+5 Ngọc Tri Thức mỗi ngày (giới hạn trên 50 Ngọc), +9 Tia Sáng mỗi ngày (tổng 18 Tia Sáng/ngày) để tạo & luyện đề thả ga.',
             price: 50000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 1,
-            max_students_total: 100,
-            max_classes: 5,
-            max_students_per_class: 40,
-            storage_limit_gb: 10,
-            can_sell_courses: false,
             is_active: true,
             features: [
-              '+5 Điểm Xịn (💎) mỗi ngày tự động cộng dồn vào ví',
-              '+9 Điểm Free thêm mỗi ngày (Tổng 18 Điểm Free / ngày)',
+              '+5 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 50 Ngọc)',
+              '+9 Tia Sáng thêm mỗi ngày (Tổng 18 Tia Sáng / ngày)',
               'Đủ làm 6 đề Cơ bản hoặc 4 đề Trung bình hoặc 2 đề Giỏi mỗi ngày',
-              'Cày thêm Điểm Xịn khi làm đề đạt >= 8.5 điểm',
+              'Cày thêm Ngọc Tri Thức từ đề thi đạt >= 8.5 điểm (không giới hạn trần gói)',
               'Đổi quà hấp dẫn trong Schoolify Store',
             ],
           },
@@ -77,22 +173,16 @@ export class CatalogService {
         await this.prisma.subscriptionPackage.create({
           data: {
             name: 'Gói Thủ Khoa VIP (100k)',
-            description: '+10 Điểm Xịn mỗi ngày, +20 Điểm Free (tổng 29đ Free/ngày), GIẢM 50% Điểm khi dùng Gia Sư AI.',
+            description: '+10 Ngọc Tri Thức mỗi ngày (giới hạn trên 100 Ngọc), +20 Tia Sáng (tổng 29 Tia Sáng/ngày), GIẢM 50% Điểm khi dùng Gia Sư AI.',
             price: 100000,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 5,
-            max_students_total: 500,
-            max_classes: 20,
-            max_students_per_class: 50,
-            storage_limit_gb: 50,
-            can_sell_courses: true,
             is_active: true,
             features: [
-              '+10 Điểm Xịn (💎) mỗi ngày tự động cộng dồn vào ví',
-              '+20 Điểm Free thêm mỗi ngày (Tổng 29 Điểm Free / ngày)',
-              '⚡ GIẢM 50% ĐIỂM XỊN KHI DÙNG GIA SƯ AI (chỉ từ 0.25 💎/câu)',
-              'Luyện đề không giới hạn, cày Điểm Xịn cực nhanh',
+              '+10 Ngọc Tri Thức (💎) mỗi ngày (tích lũy tối đa 100 Ngọc)',
+              '+20 Tia Sáng thêm mỗi ngày (Tổng 29 Tia Sáng / ngày)',
+              '⚡ GIẢM 50% NGỌC TRI THỨC KHI DÙNG GIA SƯ AI (chỉ từ 0.03 💎/câu)',
+              'Luyện đề không giới hạn, cày thêm Ngọc từ đề thi không bị giới hạn trần gói',
               'AI Deep-Reasoning giải câu Vận dụng cao & mẹo Casio',
               'Đổi toàn bộ quà hiện vật độc quyền trong Schoolify Store',
             ],
@@ -109,12 +199,6 @@ export class CatalogService {
             price: 0,
             billing_cycle: 'MONTHLY',
             duration_days: 30,
-            max_teachers: 1,
-            max_students_total: 50,
-            max_classes: 2,
-            max_students_per_class: 30,
-            storage_limit_gb: 2,
-            can_sell_courses: false,
             is_active: true,
             features: [
               '9 Điểm Free mỗi ngày (làm 3 đề Cơ bản hoặc 2 đề Trung bình)',
@@ -147,18 +231,15 @@ export class CatalogService {
     price?: number;
     billing_cycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
     duration_days?: number;
-    max_teachers?: number;
-    max_students_total?: number;
-    max_classes?: number;
-    max_students_per_class?: number;
-    storage_limit_gb?: number;
-    can_sell_courses?: boolean;
     is_active?: boolean;
     features?: string[];
   }) {
     if (!payload.name?.trim()) {
       throw new BadRequestException('Tên gói cước không được để trống');
     }
+
+    const billingCycle = payload.billing_cycle || 'MONTHLY';
+    const durationDays = this.resolvePackageDurationDays(billingCycle, payload.duration_days);
 
     const created = await this.prisma.subscriptionPackage.create({
       data: {
@@ -167,14 +248,8 @@ export class CatalogService {
           payload.description ||
           'Gói đăng ký bản quyền dịch vụ luyện thi & quản lý học tập trên nền tảng Schoolify.',
         price: Number(payload.price ?? 199000),
-        billing_cycle: payload.billing_cycle || 'MONTHLY',
-        duration_days: Number(payload.duration_days || 30),
-        max_teachers: Number(payload.max_teachers || 10),
-        max_students_total: Number(payload.max_students_total || 500),
-        max_classes: Number(payload.max_classes || 20),
-        max_students_per_class: Number(payload.max_students_per_class || 40),
-        storage_limit_gb: Number(payload.storage_limit_gb || 50),
-        can_sell_courses: payload.can_sell_courses ?? true,
+        billing_cycle: billingCycle,
+        duration_days: durationDays,
         is_active: payload.is_active ?? true,
         features:
           Array.isArray(payload.features) && payload.features.length > 0
@@ -200,9 +275,7 @@ export class CatalogService {
       description?: string;
       price?: number;
       billing_cycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
-      max_teachers?: number;
-      max_students_total?: number;
-      storage_limit_gb?: number;
+      duration_days?: number | null;
       is_active?: boolean;
       features?: string[];
     },
@@ -212,6 +285,29 @@ export class CatalogService {
       throw new NotFoundException(`Không tìm thấy gói cước ID=${id}`);
     }
 
+    const nextCycle = payload.billing_cycle ?? existing.billing_cycle;
+    let nextDurationDays: number | null | undefined = undefined;
+    if (payload.duration_days !== undefined) {
+      nextDurationDays =
+        payload.duration_days === null
+          ? null
+          : this.resolvePackageDurationDays(nextCycle, payload.duration_days);
+    } else if (payload.billing_cycle !== undefined && payload.billing_cycle !== existing.billing_cycle) {
+      if (payload.billing_cycle === 'LIFETIME') {
+        nextDurationDays = null;
+      } else if (
+        payload.billing_cycle === 'YEARLY' &&
+        (!existing.duration_days || existing.duration_days === 30)
+      ) {
+        nextDurationDays = 365;
+      } else if (
+        payload.billing_cycle === 'MONTHLY' &&
+        (!existing.duration_days || existing.duration_days === 365)
+      ) {
+        nextDurationDays = 30;
+      }
+    }
+
     const updated = await this.prisma.subscriptionPackage.update({
       where: { id },
       data: {
@@ -219,13 +315,7 @@ export class CatalogService {
         ...(payload.description !== undefined ? { description: payload.description } : {}),
         ...(payload.price !== undefined ? { price: Number(payload.price) } : {}),
         ...(payload.billing_cycle !== undefined ? { billing_cycle: payload.billing_cycle } : {}),
-        ...(payload.max_teachers !== undefined ? { max_teachers: Number(payload.max_teachers) } : {}),
-        ...(payload.max_students_total !== undefined
-          ? { max_students_total: Number(payload.max_students_total) }
-          : {}),
-        ...(payload.storage_limit_gb !== undefined
-          ? { storage_limit_gb: Number(payload.storage_limit_gb) }
-          : {}),
+        ...(nextDurationDays !== undefined ? { duration_days: nextDurationDays } : {}),
         ...(payload.is_active !== undefined ? { is_active: Boolean(payload.is_active) } : {}),
         ...(payload.features !== undefined ? { features: payload.features } : {}),
       },
@@ -248,6 +338,57 @@ export class CatalogService {
     }
     await this.prisma.subscriptionPackage.delete({ where: { id } });
     return { deletedId: id };
+  }
+
+  /**
+   * Tìm voucher (mã trong Túi đồ) thuộc về học sinh và còn hiệu lực.
+   * Mã được lưu ở StudentInventory.type khi nhận voucher ở Cửa hàng.
+   */
+  private async resolveVoucher(userId: string | undefined, rawCode: string) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) throw new BadRequestException('Vui lòng nhập mã voucher');
+    const profile = await this.findStudentProfileByUser(userId);
+    if (!profile) throw new BadRequestException('Chỉ tài khoản học sinh mới dùng được voucher');
+
+    const inv = await this.prisma.studentInventory.findFirst({
+      where: { student_id: profile.id, type: { equals: code, mode: 'insensitive' }, item: { type: 'VOUCHER' } },
+      include: { item: true },
+    });
+    if (!inv) throw new BadRequestException('Mã voucher không hợp lệ hoặc không thuộc về tài khoản của bạn');
+    if (!inv.active) throw new BadRequestException('Voucher này đã được sử dụng');
+
+    const meta = (inv.item?.meta || {}) as Record<string, any>;
+    const discountPct = Number(meta.discountPct || 0);
+    const packagePrice = Number(meta.packagePrice || 0);
+    if (!(discountPct > 0) || !(packagePrice > 0)) {
+      throw new BadRequestException('Voucher không hợp lệ');
+    }
+    return {
+      inventoryId: inv.id,
+      code: inv.type || code,
+      name: inv.item?.name || 'Voucher',
+      discountPct,
+      packagePrice,
+    };
+  }
+
+  /** Kiểm tra voucher cho ô nhập mã ở trang gói đăng ký (không tiêu thụ voucher). */
+  async validateVoucher(userId: string | undefined, code: string, packagePrice?: number) {
+    const v = await this.resolveVoucher(userId, code);
+    if (packagePrice !== undefined && Number(packagePrice) !== v.packagePrice) {
+      throw new BadRequestException(
+        `Voucher này chỉ áp dụng cho gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`,
+      );
+    }
+    const finalPrice = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+    return {
+      valid: true,
+      code: v.code,
+      name: v.name,
+      discountPct: v.discountPct,
+      originalPrice: v.packagePrice,
+      finalPrice,
+    };
   }
 
   /**
@@ -289,6 +430,8 @@ export class CatalogService {
     const price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
     const displayPackageName = payload.packageName || pkg.name;
     const vietQrCode = `SCHOOLIFY-${Date.now().toString().slice(-6)}`;
+    const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
+      this.resolveCheckoutTerm(pkg, payload.billingCycle, price, displayPackageName);
 
     const order = await this.prisma.order.create({
       data: {
@@ -297,8 +440,8 @@ export class CatalogService {
         subscription_id: pkg.id,
         item_name_snapshot: {
           packageName: displayPackageName,
-          billingCycle: payload.billingCycle || pkg.billing_cycle,
-          durationDays: pkg.duration_days || 30,
+          billingCycle: resolvedBillingCycle,
+          durationDays: resolvedDurationDays,
           vietQrCode,
         },
         item_price_snapshot: price,
@@ -352,12 +495,35 @@ export class CatalogService {
     });
 
     // Kích hoạt gói học sinh (50k hoặc 100k) và cấp quyền lợi tương ứng
-    const amount = Number(order.item_price_snapshot);
-    const packageName = String((order.item_name_snapshot as any)?.packageName || '').toLowerCase();
+    const snap =
+      order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+        ? (order.item_name_snapshot as Record<string, any>)
+        : {};
+    const amount = Number(snap.originalPrice ?? order.item_price_snapshot);
+    const packageName = String(
+      typeof order.item_name_snapshot === 'string'
+        ? order.item_name_snapshot
+        : snap.packageName || order.subscription?.name || '',
+    ).toLowerCase();
+
+    const durationDays = this.resolveOrderDurationDays({
+      billingCycle: snap.billingCycle,
+      snapshotDurationDays: snap.durationDays,
+      packageBillingCycle: order.subscription?.billing_cycle,
+      packageDurationDays: order.subscription?.duration_days,
+      amount,
+      packageName,
+    });
+    const expiresAt =
+      durationDays === null
+        ? null
+        : new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000);
 
     let activePackage = 'STUDENT_50K';
     let dailyFreeAllowance = 18;
-    let initialBonusXin = 50;
+    let dailyXinAllowance = 5;
+    let dailyXinCap = 50;
+    const initialBonusXin = 0;
 
     if (
       amount === 100000 ||
@@ -368,7 +534,8 @@ export class CatalogService {
     ) {
       activePackage = 'STUDENT_100K';
       dailyFreeAllowance = 29;
-      initialBonusXin = 100;
+      dailyXinAllowance = 10;
+      dailyXinCap = 100;
     } else if (
       amount === 50000 ||
       amount === 480000 ||
@@ -377,11 +544,11 @@ export class CatalogService {
     ) {
       activePackage = 'STUDENT_50K';
       dailyFreeAllowance = 18;
-      initialBonusXin = 50;
+      dailyXinAllowance = 5;
+      dailyXinCap = 50;
     }
 
     if (order.user?.student_profile) {
-      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
 
@@ -391,7 +558,6 @@ export class CatalogService {
           active_package: activePackage,
           package_expires_at: expiresAt,
           exam_points: dailyFreeAllowance,
-          points: { increment: initialBonusXin },
         },
       });
 
@@ -401,17 +567,25 @@ export class CatalogService {
           action_type: 'PACKAGE_ACTIVATED',
           points_before: currentXin,
           points_delta: initialBonusXin,
-          points_after: currentXin + initialBonusXin,
-          note: `Kích hoạt gói ${activePackage}: Cấp ngay ${dailyFreeAllowance} điểm Free/ngày và tặng +${initialBonusXin} Điểm Xịn (💎)`,
+          points_after: currentXin,
+          note: `Kích hoạt gói ${activePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
+    }
+
+    // Tiêu thụ voucher đã áp cho đơn này (idempotent)
+    const voucherSnap = snap.voucher as { inventoryId?: string } | undefined;
+    if (voucherSnap?.inventoryId) {
+      await this.prisma.studentInventory
+        .updateMany({ where: { id: voucherSnap.inventoryId, active: true }, data: { active: false } })
+        .catch(() => undefined);
     }
 
     await this.prisma.notification.create({
       data: {
         user_id: order.user_id,
         title: `Kích hoạt ${activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP (100k)' : 'Gói Bứt Phá (50k)'} thành công!`,
-        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ${dailyFreeAllowance} Điểm Free/ngày và tặng +${initialBonusXin} Điểm Xịn (💎 tích lũy vĩnh viễn)!`,
+        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tự động tích lũy +${dailyXinAllowance} Ngọc Tri Thức/ngày (tối đa ${dailyXinCap} Ngọc)!`,
       },
     });
 
@@ -420,6 +594,10 @@ export class CatalogService {
       activePackage,
       bonusPointsAwarded: initialBonusXin,
       dailyFreeAllowance,
+      dailyXinAllowance,
+      dailyXinCap,
+      durationDays,
+      packageExpiresAt: expiresAt,
     };
   }
 
@@ -489,6 +667,7 @@ export class CatalogService {
     packageName?: string;
     amount?: number;
     billingCycle?: string;
+    voucherCode?: string;
     cancelUrl?: string;
     returnUrl?: string;
   }) {
@@ -517,8 +696,31 @@ export class CatalogService {
       pkg = packages[0];
     }
 
-    const price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
-    const displayPackageName = payload.packageName || pkg.name;
+    let price = payload.amount !== undefined ? Number(payload.amount) : Number(pkg.price);
+    let displayPackageName = payload.packageName || pkg.name;
+    let originalPrice = price;
+
+    // Voucher: chỉ áp dụng cho gói tháng đúng mệnh giá; giá tính ở server, không tin giá từ client
+    let voucherSnapshot: Record<string, unknown> | null = null;
+    if (payload.voucherCode && String(payload.voucherCode).trim()) {
+      if (String(payload.billingCycle || 'MONTHLY').toUpperCase() !== 'MONTHLY') {
+        throw new BadRequestException('Voucher chỉ áp dụng cho gói đăng ký theo tháng');
+      }
+      const v = await this.resolveVoucher(user.id, payload.voucherCode);
+      const voucherPkg = packages.find((p) => Number(p.price) === v.packagePrice);
+      if (!voucherPkg) throw new BadRequestException('Không tìm thấy gói áp dụng voucher');
+      pkg = voucherPkg;
+      displayPackageName = voucherPkg.name;
+      price = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+      voucherSnapshot = {
+        inventoryId: v.inventoryId,
+        code: v.code,
+        discountPct: v.discountPct,
+      };
+      originalPrice = v.packagePrice;
+    }
+    const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
+      this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
 
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
@@ -534,13 +736,14 @@ export class CatalogService {
         subscription_id: pkg.id,
         item_name_snapshot: {
           packageName: displayPackageName,
-          billingCycle: payload.billingCycle || pkg.billing_cycle,
-          durationDays: pkg.duration_days || 30,
+          billingCycle: resolvedBillingCycle,
+          durationDays: resolvedDurationDays,
           orderCode,
           vietQrCode,
-        },
+          ...(voucherSnapshot ? { voucher: voucherSnapshot, originalPrice } : {}),
+        } as Prisma.InputJsonValue,
         item_price_snapshot: price,
-        status: price === 0 ? 'PAID' : 'PENDING',
+        status: price === 0 && !voucherSnapshot ? 'PAID' : 'PENDING',
         payment_method: 'BANK',
       },
       include: {
@@ -548,6 +751,22 @@ export class CatalogService {
         subscription: true,
       },
     });
+
+    // Voucher giảm 100%: không qua PayOS, kích hoạt gói ngay
+    if (price === 0 && voucherSnapshot) {
+      const confirmed = await this.confirmOrderPayment(order.id);
+      return {
+        order: confirmed.order,
+        bonusPointsAwarded: confirmed.bonusPointsAwarded,
+        payos: {
+          isLivePayOS: true,
+          orderCode,
+          amount: 0,
+          description: 'Voucher giảm 100%',
+          status: 'PAID',
+        },
+      };
+    }
 
     if (price === 0) {
       return {
@@ -826,6 +1045,15 @@ export class CatalogService {
   /**
    * Bảng xếp hạng Học sinh (Leaderboard) từ PostgreSQL (hỗ trợ lọc grade, search, timeframe)
    */
+  private removeVietnameseAccents(str: string): string {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase();
+  }
+
   async getLeaderboard(params?: { timeframe?: string; grade?: string; search?: string }) {
     const students = await this.prisma.studentProfile.findMany({
       include: {
@@ -857,7 +1085,7 @@ export class CatalogService {
             )
           : 8.5;
 
-      const schoolName = 'THPT Chuyên Schoolify';
+      const schoolName = st.school_name || 'THPT Chuyên Schoolify';
       const gradeMatch = String(st.grade_level || '12').match(/\d+/);
       const numericGrade = gradeMatch ? Number(gradeMatch[0]) : 12;
 
@@ -869,9 +1097,13 @@ export class CatalogService {
         email: st.user.email,
         avatarUrl: st.user.avatar_url,
         schoolName,
-        gradeLevel: String(numericGrade),
+        province: st.province || null,
+        equippedFrame: st.equipped_frame || null,
+        equippedAvatarFrame: st.equipped_avatar_frame || null,
+        gradeLevel: st.grade_level || `Lớp ${numericGrade}`,
         grade: numericGrade,
         points: Number(st.points || 0),
+        gems: Number(st.points || 0),
         examPoints: Number(st.exam_points ?? 9),
         totalExams,
         avgScore,
@@ -880,13 +1112,15 @@ export class CatalogService {
     });
 
     const gradeFilter = params?.grade ? String(params.grade).match(/\d+/)?.[0] : undefined;
-    const searchLower = params?.search?.trim().toLowerCase();
+    const searchNorm = params?.search ? this.removeVietnameseAccents(params.search.trim()) : '';
 
     const filtered = mapped.filter((entry) => {
-      if (gradeFilter && entry.gradeLevel !== gradeFilter) return false;
-      if (searchLower) {
-        const hay = `${entry.fullname} ${entry.schoolName} ${entry.email}`.toLowerCase();
-        if (!hay.includes(searchLower)) return false;
+      if (gradeFilter && String(entry.grade) !== gradeFilter) return false;
+      if (searchNorm) {
+        const hay = this.removeVietnameseAccents(
+          `${entry.fullname} ${entry.schoolName} ${entry.province || ''} ${entry.email}`,
+        );
+        if (!hay.includes(searchNorm)) return false;
       }
       return true;
     });
@@ -905,12 +1139,10 @@ export class CatalogService {
       totalUsers,
       totalStudents,
       totalQuestions,
-      totalQuestionBanks,
       totalSubmissions,
       totalPackages,
       orders,
       semanticCacheCount,
-      semanticCheckpointCount,
       recentSubmissions,
       allScores,
       subjectGroups,
@@ -924,12 +1156,10 @@ export class CatalogService {
       this.prisma.user.count(),
       this.prisma.studentProfile.count(),
       this.prisma.question.count(),
-      this.prisma.questionBank.count(),
       this.prisma.examSubmission.count(),
       this.prisma.subscriptionPackage.count(),
       this.listOrders(),
       this.prisma.semanticCache.count(),
-      this.prisma.semanticCheckpointLog.count(),
       this.prisma.examSubmission.findMany({
         take: 6,
         orderBy: { started_at: 'desc' },
@@ -1139,7 +1369,7 @@ export class CatalogService {
       totalUsers,
       totalStudents,
       totalQuestions,
-      totalQuestionBanks,
+      totalQuestionBanks: subjectGroups.filter((g) => Boolean(g.subject)).length,
       totalSubmissions,
       totalPackages,
       totalOrders: orders.length,
@@ -1152,7 +1382,6 @@ export class CatalogService {
       recentOrders: orders.slice(0, 6),
       aiMetrics: {
         semanticCacheEntries: semanticCacheCount,
-        semanticCheckpointsGraded: semanticCheckpointCount,
       },
       bloomDistribution,
       subjectDistribution,
@@ -1178,150 +1407,162 @@ export class CatalogService {
   }
 
   /**
-   * Danh sách quà tặng trong Cửa hàng đổi quà (Tự động khởi tạo 12 vật phẩm đa dạng trong PostgreSQL nếu chưa đủ)
+   * Seed/đồng bộ danh mục Cửa hàng chính thức (idempotent, theo `slug`).
+   * Không ghi đè `stock` của vật phẩm đã tồn tại để giữ tồn kho thực tế.
    */
-  async listStoreItems() {
-    let items = await this.prisma.storeItem.findMany({
-      orderBy: { points: 'asc' },
-    });
+  private storeCatalogPromise: Promise<void> | null = null;
 
-    if (items.length < 8) {
-      const seedData = [
-        {
-          name: 'Thẻ Gợi Ý Giải Chi Tiết AI Socratic (3 Lượt)',
-          description: 'Mở khóa 3 lượt hỏi đáp chuyên sâu từng bước với Gia sư AI Socratic trong phòng luyện đề.',
-          points: 2,
-          stock: 150,
-          type: 'VOUCHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1620712943543-bcc4688e7485?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Huy Hiệu "Chiến Binh Chuyên Cần 7 Ngày"',
-          description: 'Huy hiệu vinh danh học sinh duy trì chuỗi điểm danh và làm đề liên tục trong tuần.',
-          points: 3,
-          stock: 200,
-          type: 'BADGE' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Bộ Sổ Tay Công Thức Toán - Lý - Hóa THPT (PDF)',
-          description: 'Tài liệu tóm tắt toàn bộ công thức giải nhanh chuẩn chương trình GDPT 2018.',
-          points: 4,
-          stock: 95,
-          type: 'THEME' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Voucher Giảm 20% Gói Luyện Thi PRO 1 Tháng',
-          description: 'Mã ưu đãi giảm trực tiếp 20% khi đăng ký hoặc gia hạn Gói Chuyên Sâu (PRO) qua VietQR.',
-          points: 5,
-          stock: 60,
-          type: 'VOUCHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Huy Hiệu "Thợ Săn Điểm 10 Đạo Hàm & Hàm Số"',
-          description: 'Danh hiệu đặc biệt hiển thị nổi bật trên Bảng xếp hạng và Hồ sơ học tập cá nhân.',
-          points: 6,
-          stock: 80,
-          type: 'BADGE' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Giao Diện Phòng Thi "Dark Focus Cyberpunk"',
-          description: 'Chủ đề giao diện phòng thi tập trung cao độ, chống mỏi mắt khi luyện đề ban đêm.',
-          points: 7,
-          stock: 120,
-          type: 'THEME' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Voucher Giảm 50% Khóa Học IELTS / Tiếng Anh THPT',
-          description: 'Áp dụng cho mọi khóa học Ngoại ngữ & Luyện đề Tiếng Anh trên sàn Schoolify trong 30 ngày.',
-          points: 8,
-          stock: 40,
-          type: 'VOUCHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Tuyển Tập 50 Đề Minh Họa Tốt Nghiệp THPT 2026',
-          description: 'Mở khóa trọn bộ 50 đề thi chuẩn cấu trúc mới của Bộ GD&ĐT kèm lời giải chi tiết KaTeX.',
-          points: 9,
-          stock: 75,
-          type: 'THEME' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Huy Hiệu "Thủ Khoa Bảng Vàng Schoolify"',
-          description: 'Huy hiệu danh giá dành cho học sinh tích cực chinh phục các đề thi Vận dụng cao.',
-          points: 12,
-          stock: 50,
-          type: 'BADGE' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1567427017947-545c5f8d16ad?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Sổ Tay Lò Xo & Bộ Bút Highlight Schoolify',
-          description: 'Bộ quà tặng học tập vật lý gửi tận nhà dành cho học sinh chăm chỉ tích lũy điểm thưởng.',
-          points: 15,
-          stock: 30,
-          type: 'OTHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1517842645767-c639042777db?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Bình Giữ Nhiệt Inox Cao Cấp Schoolify 500ml',
-          description: 'Quà tặng vật lý cao cấp giữ nhiệt 12 tiếng, in logo Schoolify phiên bản giới hạn.',
-          points: 20,
-          stock: 20,
-          type: 'OTHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1602143407151-7111542de6e8?w=400&auto=format&fit=crop&q=80',
-        },
-        {
-          name: 'Voucher Miễn Phí 100% Khóa Tổng Ôn Toán 12',
-          description: 'Tặng toàn bộ học phí khóa Tổng ôn & Luyện đề Toán 12 trị giá 499.000đ trên hệ thống.',
-          points: 25,
-          stock: 10,
-          type: 'VOUCHER' as const,
-          status: 'ACTIVE' as const,
-          image_url: 'https://images.unsplash.com/photo-1635070041078-e363dbe005cb?w=400&auto=format&fit=crop&q=80',
-        },
-      ];
-
-      const existingNames = new Set(items.map((i) => i.name));
-      const toCreate = seedData.filter((s) => !existingNames.has(s.name));
-      if (toCreate.length > 0) {
-        await this.prisma.storeItem.createMany({ data: toCreate });
-      }
-      items = await this.prisma.storeItem.findMany({
-        orderBy: { points: 'asc' },
+  private ensureStoreCatalog(): Promise<void> {
+    if (!this.storeCatalogPromise) {
+      this.storeCatalogPromise = this.syncStoreCatalog().catch((err) => {
+        this.storeCatalogPromise = null;
+        throw err;
       });
     }
+    return this.storeCatalogPromise;
+  }
 
-    return items.map((item) => ({
-      id: item.id,
-      name: item.name,
-      description: item.description || '',
-      points_required: Number(item.points || 0),
-      points: Number(item.points || 0),
-      type: item.type || 'VOUCHER',
-      quantity_available: Number(item.stock ?? 0),
-      stock: Number(item.stock ?? 0),
-      status: item.status || 'ACTIVE',
-      image_url:
-        item.image_url ||
-        'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=400&auto=format&fit=crop&q=80',
-      created_at: item.created_at,
-    }));
+  private async syncStoreCatalog() {
+    for (const entry of STORE_CATALOG) {
+      const existing = await this.prisma.storeItem.findFirst({ where: { slug: entry.slug } });
+      const common = {
+        type: entry.type,
+        name: entry.name,
+        description: entry.description,
+        points: entry.points,
+        image_url: entry.image_url,
+        meta: entry.meta as Prisma.InputJsonValue,
+      };
+      if (!existing) {
+        await this.prisma.storeItem.create({
+          data: { slug: entry.slug, stock: entry.stock, status: 'ACTIVE', ...common },
+        });
+      } else {
+        await this.prisma.storeItem.update({ where: { id: existing.id }, data: common });
+      }
+    }
+  }
+
+  private async findStudentProfileByUser(userId?: string | null) {
+    if (!userId) return null;
+    return this.prisma.studentProfile.findUnique({ where: { user_id: userId } });
+  }
+
+  /** Ngày theo giờ Việt Nam (YYYY-MM-DD) của một mốc thời gian. */
+  private vnDateKey(d: Date): string {
+    return new Date(d.getTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  /** Chuỗi điểm danh liên tiếp dài nhất từ danh sách ngày YYYY-MM-DD. */
+  private longestStreak(dateKeys: string[]): number {
+    const days = Array.from(new Set(dateKeys)).sort();
+    let best = 0;
+    let run = 0;
+    let prev: number | null = null;
+    for (const key of days) {
+      const t = Date.parse(`${key}T00:00:00Z`);
+      run = prev !== null && t - prev === 86400000 ? run + 1 : 1;
+      prev = t;
+      if (run > best) best = run;
+    }
+    return best;
+  }
+
+  /** Đánh giá điều kiện mở khóa voucher của một học sinh. */
+  private async evaluateVoucherConditions(profileId: string | null, keys: VoucherConditionKey[]) {
+    const LABELS: Record<VoucherConditionKey, string> = {
+      CHECKIN_STREAK_3: 'Điểm danh 3 ngày liên tiếp',
+      DIAGNOSTIC_DONE: 'Hoàn thành bài đánh giá năng lực',
+      HARD_EXAM_8_5: 'Thi được 1 bài từ 8.5 điểm ở mức khó (môn bất kỳ)',
+    };
+    const out: Array<{ key: VoucherConditionKey; label: string; done: boolean; progress?: number; target?: number }> = [];
+    for (const key of keys) {
+      let done = false;
+      let progress: number | undefined;
+      let target: number | undefined;
+      if (profileId) {
+        if (key === 'CHECKIN_STREAK_3') {
+          const logs = await this.prisma.examPointLog.findMany({
+            where: { student_id: profileId, action_type: 'DAILY_CHECKIN' },
+            select: { created_at: true },
+            orderBy: { created_at: 'desc' },
+            take: 400,
+          });
+          const streak = this.longestStreak(logs.map((l) => this.vnDateKey(l.created_at)));
+          target = 3;
+          progress = Math.min(streak, 3);
+          done = streak >= 3;
+        } else if (key === 'DIAGNOSTIC_DONE') {
+          const n = await this.prisma.studentSubjectDiagnostic.count({ where: { student_id: profileId } });
+          done = n > 0;
+        } else if (key === 'HARD_EXAM_8_5') {
+          const n = await this.prisma.examPointLog.count({
+            where: { student_id: profileId, exam_level: 'ADVANCED', exam_score: { gte: 8.5 } },
+          });
+          done = n > 0;
+        }
+      } else if (key === 'CHECKIN_STREAK_3') {
+        target = 3;
+        progress = 0;
+      }
+      out.push({ key, label: LABELS[key], done, ...(target !== undefined ? { progress, target } : {}) });
+    }
+    return out;
+  }
+
+  /**
+   * Danh sách vật phẩm Cửa hàng (3 nhóm: REAL · VOUCHER · VIRTUAL).
+   * Nếu truyền userId sẽ kèm trạng thái `owned` và điều kiện voucher của riêng người đó.
+   */
+  async listStoreItems(userId?: string | null) {
+    await this.ensureStoreCatalog();
+    const items = await this.prisma.storeItem.findMany({
+      where: { slug: { in: STORE_CATALOG_SLUGS } },
+    });
+    const order = new Map(STORE_CATALOG_SLUGS.map((s, i) => [s, i]));
+    items.sort((a, b) => (order.get(a.slug || '') ?? 0) - (order.get(b.slug || '') ?? 0));
+
+    const profile = await this.findStudentProfileByUser(userId);
+    const ownedIds = new Set<string>();
+    if (profile) {
+      const inv = await this.prisma.studentInventory.findMany({
+        where: { student_id: profile.id },
+        select: { item_id: true },
+      });
+      inv.forEach((r) => ownedIds.add(r.item_id));
+    }
+
+    const result: Array<Record<string, unknown>> = [];
+    for (const item of items) {
+      const meta = (item.meta || {}) as Record<string, any>;
+      const group = (meta.group as string) || 'REAL';
+      const conditions =
+        item.type === 'VOUCHER'
+          ? await this.evaluateVoucherConditions(profile?.id || null, (meta.conditions || []) as VoucherConditionKey[])
+          : [];
+      result.push({
+        id: item.id,
+        slug: item.slug,
+        name: item.name,
+        description: item.description || '',
+        points_required: Number(item.points || 0),
+        points: Number(item.points || 0),
+        type: item.type || 'OTHER',
+        group,
+        quantity_available: Number(item.stock ?? 0),
+        stock: Number(item.stock ?? 0),
+        status: item.status || 'ACTIVE',
+        image_url: item.image_url || '',
+        frame: group === 'VIRTUAL' ? (meta.frame as string) || null : null,
+        discount_value_pct: typeof meta.discountPct === 'number' ? meta.discountPct : undefined,
+        package_price: typeof meta.packagePrice === 'number' ? meta.packagePrice : undefined,
+        owned: ownedIds.has(item.id),
+        conditions,
+        conditions_met: conditions.every((c) => c.done),
+        created_at: item.created_at,
+      });
+    }
+    return result;
   }
 
   /**
@@ -1332,7 +1573,7 @@ export class CatalogService {
     description?: string;
     points_required?: number;
     points?: number;
-    type?: 'VOUCHER' | 'BADGE' | 'THEME' | 'OTHER';
+    type?: 'VOUCHER' | 'BADGE' | 'THEME' | 'OTHER' | 'FRAME';
     quantity_available?: number;
     stock?: number;
     image_url?: string;
@@ -1351,9 +1592,7 @@ export class CatalogService {
         stock: stk,
         type: payload.type || 'VOUCHER',
         status: 'ACTIVE',
-        image_url:
-          payload.image_url ||
-          'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=400&auto=format&fit=crop&q=80',
+        image_url: payload.image_url || null,
       },
     });
 
@@ -1371,104 +1610,146 @@ export class CatalogService {
   }
 
   /**
-   * Học sinh đổi quà tặng bằng Điểm Năng Lượng & lưu vào StudentInventory + ExamPointLog
+   * Học sinh đổi quà bằng Ngọc Tri Thức (StudentProfile.points) và lưu vào StudentInventory.
+   * - Voucher: giá 0, chỉ nhận khi đủ điều kiện, mỗi người 1 lần.
+   * - Khung avatar: mỗi người sở hữu 1 lần, không giới hạn tồn kho.
+   * - Vật phẩm thật: trừ tồn kho.
    */
   async redeemStoreItem(itemId: string, userId?: string) {
+    if (!userId) {
+      throw new BadRequestException('Vui lòng đăng nhập để đổi quà');
+    }
+    await this.ensureStoreCatalog();
+
     const item = await this.prisma.storeItem.findUnique({ where: { id: itemId } });
-    if (!item) {
+    if (!item || !item.slug || !STORE_CATALOG_SLUGS.includes(item.slug)) {
       throw new NotFoundException('Không tìm thấy phần thưởng này trong cửa hàng');
     }
-    if (item.stock <= 0 || item.status === 'SOLDOUT') {
-      throw new BadRequestException('Phần thưởng này đã hết số lượng quy đổi');
-    }
-
-    let profile = userId
-      ? await this.prisma.studentProfile.findUnique({ where: { user_id: userId } })
-      : null;
-
-    if (!profile) {
-      profile = await this.prisma.studentProfile.findFirst({
-        orderBy: { exam_points: 'desc' },
-      });
-    }
-
+    const profile = await this.findStudentProfileByUser(userId);
     if (!profile) {
       throw new BadRequestException('Không tìm thấy hồ sơ học sinh để đổi quà');
     }
 
-    const currentPoints = Number(profile.exam_points ?? 0);
-    const requiredPoints = Number(item.points ?? 0);
+    const isFrame = item.type === 'FRAME';
+    const isVoucher = item.type === 'VOUCHER';
+    const meta = (item.meta || {}) as Record<string, any>;
 
-    if (currentPoints < requiredPoints) {
+    if (isFrame || isVoucher) {
+      const already = await this.prisma.studentInventory.findFirst({
+        where: { student_id: profile.id, item_id: item.id },
+        select: { id: true },
+      });
+      if (already) {
+        throw new BadRequestException(
+          isFrame ? 'Bạn đã sở hữu khung avatar này rồi.' : 'Bạn đã nhận voucher này rồi.',
+        );
+      }
+    }
+    if (!isFrame && (item.stock <= 0 || item.status === 'SOLDOUT')) {
+      throw new BadRequestException('Phần thưởng này đã hết số lượng quy đổi');
+    }
+
+    if (isVoucher) {
+      const conditions = await this.evaluateVoucherConditions(
+        profile.id,
+        (meta.conditions || []) as VoucherConditionKey[],
+      );
+      const missing = conditions.filter((c) => !c.done).map((c) => c.label);
+      if (missing.length > 0) {
+        throw new BadRequestException(`Chưa đủ điều kiện nhận voucher: ${missing.join('; ')}.`);
+      }
+    }
+
+    const cost = Number(item.points ?? 0);
+    const currentDiamonds = Number(profile.points ?? 0);
+    if (currentDiamonds < cost) {
       throw new BadRequestException(
-        `Bạn cần ${requiredPoints} điểm năng lượng để đổi "${item.name}", nhưng hiện tại chỉ có ${currentPoints} điểm.`,
+        `Bạn cần ${cost} Ngọc Tri Thức để đổi "${item.name}", nhưng hiện chỉ có ${currentDiamonds} Ngọc.`,
       );
     }
 
-    const nextPoints = currentPoints - requiredPoints;
-    const voucherCode = `SCH-${String(item.type || 'GIFT').slice(0, 3)}-${Math.floor(100000 + Math.random() * 900000)}`;
+    const code = isFrame
+      ? `FRAME-${String(meta.frame || item.slug).toUpperCase()}`
+      : `SCH-${isVoucher ? 'VCH' : 'GFT'}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-    const [updatedProfile, updatedItem, inventoryRecord] = await this.prisma.$transaction([
-      this.prisma.studentProfile.update({
+    const result = await this.prisma.$transaction(async (tx) => {
+      if (cost > 0) {
+        const paid = await tx.studentProfile.updateMany({
+          where: { id: profile.id, points: { gte: cost } },
+          data: { points: { decrement: cost } },
+        });
+        if (paid.count === 0) {
+          throw new BadRequestException('Số dư Ngọc Tri Thức không đủ để đổi phần thưởng này.');
+        }
+      }
+      if (!isFrame) {
+        const taken = await tx.storeItem.updateMany({
+          where: { id: item.id, stock: { gt: 0 } },
+          data: { stock: { decrement: 1 } },
+        });
+        if (taken.count === 0) {
+          throw new BadRequestException('Phần thưởng này đã hết số lượng quy đổi');
+        }
+        await tx.storeItem.updateMany({ where: { id: item.id, stock: { lte: 0 } }, data: { status: 'SOLDOUT' } });
+      }
+      const inventory = await tx.studentInventory.create({
+        data: { student_id: profile.id, item_id: item.id, type: code, points: cost, active: true },
+      });
+      const fresh = await tx.studentProfile.findUnique({
         where: { id: profile.id },
-        data: { exam_points: nextPoints },
-      }),
-      this.prisma.storeItem.update({
-        where: { id: item.id },
-        data: {
-          stock: { decrement: 1 },
-          status: item.stock - 1 <= 0 ? 'SOLDOUT' : 'ACTIVE',
-        },
-      }),
-      this.prisma.studentInventory.create({
+        select: { points: true, exam_points: true },
+      });
+      return { inventory, fresh };
+    });
+
+    const nextDiamonds = Number(result.fresh?.points ?? currentDiamonds - cost);
+
+    await this.prisma.examPointLog
+      .create({
         data: {
           student_id: profile.id,
-          item_id: item.id,
-          type: voucherCode,
-          points: requiredPoints,
-          active: true,
+          action_type: 'REDEEM_REWARD',
+          exam_title: item.name,
+          points_before: currentDiamonds,
+          points_delta: -cost,
+          points_after: nextDiamonds,
+          note: cost > 0 ? `Đổi "${item.name}" bằng ${cost} Ngọc (Mã: ${code})` : `Nhận "${item.name}" (Mã: ${code})`,
         },
-      }),
-    ]);
-
-    await this.prisma.examPointLog.create({
-      data: {
-        student_id: profile.id,
-        action_type: 'REDEEM_REWARD',
-        exam_title: item.name,
-        points_before: currentPoints,
-        points_delta: -requiredPoints,
-        points_after: nextPoints,
-        note: `Đổi quà "${item.name}" (Mã: ${voucherCode})`,
-      },
-    });
+      })
+      .catch(() => undefined);
 
     if (profile.user_id) {
       await this.notificationsService
         ?.createForUser({
           userId: profile.user_id,
           type: 'success',
-          title: `Đổi quà "${item.name}" thành công!`,
-          message: `Mã voucher của bạn: ${voucherCode}. Đã trừ ${requiredPoints} Tia Sáng.`,
-          link: '/student/rewards',
+          title: `${isFrame ? 'Đã mở khóa' : 'Đổi quà'} "${item.name}" thành công!`,
+          message: isFrame
+            ? 'Khung avatar đã nằm trong Túi đồ. Vào Túi đồ để trang bị.'
+            : `Mã của bạn: ${code}.${cost > 0 ? ` Đã trừ ${cost} Ngọc.` : ''}`,
+          link: '/student/inventory',
         })
-        .catch(() => {});
+        .catch(() => undefined);
     }
 
     return {
       redeemed: true,
-      voucherCode,
-      inventoryId: inventoryRecord.id,
-      previousPoints: currentPoints,
-      currentPoints: updatedProfile.exam_points,
+      voucherCode: code,
+      inventoryId: result.inventory.id,
+      previousDiamonds: currentDiamonds,
+      diamonds: nextDiamonds,
+      currentPoints: Number(result.fresh?.exam_points ?? profile.exam_points ?? 0),
       item: {
-        id: updatedItem.id,
-        name: updatedItem.name,
-        type: updatedItem.type,
-        points_required: updatedItem.points,
-        quantity_available: updatedItem.stock,
+        id: item.id,
+        slug: item.slug,
+        name: item.name,
+        type: item.type,
+        frame: isFrame ? (meta.frame as string) || null : null,
+        points_required: cost,
       },
-      message: `Đổi thành công "${item.name}"! Đã trừ ${requiredPoints} điểm và lưu mã ${voucherCode} vào Túi đồ.`,
+      message: isFrame
+        ? `Đã mở khóa "${item.name}"! Vào Túi đồ để trang bị.`
+        : `Đổi thành công "${item.name}"! Mã ${code} đã lưu vào Túi đồ.`,
     };
   }
 
@@ -1476,16 +1757,7 @@ export class CatalogService {
    * Lấy danh sách vật phẩm đã đổi trong Túi đồ của học sinh (PostgreSQL)
    */
   async listStudentInventory(userId?: string) {
-    let profile = userId
-      ? await this.prisma.studentProfile.findUnique({ where: { user_id: userId } })
-      : null;
-
-    if (!profile) {
-      profile = await this.prisma.studentProfile.findFirst({
-        orderBy: { exam_points: 'desc' },
-      });
-    }
-
+    const profile = await this.findStudentProfileByUser(userId);
     if (!profile) return [];
 
     const records = await this.prisma.studentInventory.findMany({
@@ -1494,20 +1766,56 @@ export class CatalogService {
       orderBy: { buy_at: 'desc' },
     });
 
-    return records.map((rec) => ({
-      id: rec.id,
-      item_id: rec.item_id,
-      name: rec.item?.name || 'Phần thưởng Schoolify',
-      description: rec.item?.description || '',
-      category: rec.item?.type || 'VOUCHER',
-      code: rec.type || `SCH-GIFT-${String(rec.id).slice(0, 6).toUpperCase()}`,
-      points_spent: rec.points,
-      image:
-        rec.item?.image_url ||
-        'https://images.unsplash.com/photo-1546410531-bb4caa6b424d?w=400&auto=format&fit=crop&q=80',
-      acquired_at: rec.buy_at,
-      is_used: !rec.active,
-    }));
+    return records.map((rec) => {
+      const meta = (rec.item?.meta || {}) as Record<string, any>;
+      const frame = rec.item?.type === 'FRAME' ? (meta.frame as string) || null : null;
+      return {
+        id: rec.id,
+        item_id: rec.item_id,
+        slug: rec.item?.slug || null,
+        name: rec.item?.name || 'Phần thưởng Schoolify',
+        description: rec.item?.description || '',
+        category: rec.item?.type || 'OTHER',
+        group: (meta.group as string) || 'REAL',
+        frame,
+        equipped: Boolean(frame && profile.equipped_avatar_frame === frame),
+        code: rec.type || `SCH-GIFT-${String(rec.id).slice(0, 6).toUpperCase()}`,
+        points_spent: rec.points,
+        image: rec.item?.image_url || '',
+        acquired_at: rec.buy_at,
+        is_used: !rec.active,
+      };
+    });
+  }
+
+  /**
+   * Trang bị / gỡ khung avatar đã sở hữu. `frame = null` để gỡ.
+   */
+  async equipAvatarFrame(userId: string | undefined, frame: string | null) {
+    const profile = await this.findStudentProfileByUser(userId);
+    if (!profile) throw new BadRequestException('Không tìm thấy hồ sơ học sinh');
+
+    if (frame === null || frame === undefined || frame === '') {
+      await this.prisma.studentProfile.update({
+        where: { id: profile.id },
+        data: { equipped_avatar_frame: null },
+      });
+      return { equippedAvatarFrame: null };
+    }
+    if (!VALID_FRAME_SLUGS.includes(frame)) {
+      throw new BadRequestException('Khung avatar không hợp lệ');
+    }
+    const owned = await this.prisma.studentInventory.findFirst({
+      where: { student_id: profile.id, item: { slug: `${FRAME_SLUG_PREFIX}${frame}` } },
+      select: { id: true },
+    });
+    if (!owned) throw new BadRequestException('Bạn chưa sở hữu khung avatar này');
+
+    await this.prisma.studentProfile.update({
+      where: { id: profile.id },
+      data: { equipped_avatar_frame: frame },
+    });
+    return { equippedAvatarFrame: frame };
   }
 
   private readHeaderValue(
@@ -2055,44 +2363,53 @@ export class CatalogService {
       clientLanguage,
     );
 
-    const visit = await this.prisma.webVisitLog.create({
-      data: {
-        path: cleanPath,
-        page_title: payload?.pageTitle ? String(payload.pageTitle).slice(0, 255) : null,
-        user_id: validUuid,
-        user_role: String(payload?.userRole || (validUuid ? 'STUDENT' : 'GUEST')).slice(0, 32),
-        session_id: payload?.sessionId ? String(payload.sessionId).slice(0, 128) : `ses-${Date.now()}`,
-        device_type: parsedDevice.deviceType,
-        os_name: parsedDevice.osName.slice(0, 64),
-        browser_name: parsedDevice.browserName.slice(0, 64),
-        device_model: parsedDevice.deviceModel.slice(0, 128),
-        screen_resolution: payload?.screenResolution
-          ? String(payload.screenResolution).slice(0, 32)
-          : null,
-        ip_address: ipAddress ? ipAddress.slice(0, 64) : null,
-        country_code: geo.countryCode ? geo.countryCode.slice(0, 8) : null,
-        country_name: geo.countryName ? geo.countryName.slice(0, 64) : null,
-        region_name: geo.regionName ? geo.regionName.slice(0, 128) : null,
-        city_name: geo.cityName ? geo.cityName.slice(0, 128) : null,
-        isp_name: geo.ispName ? geo.ispName.slice(0, 128) : null,
-        timezone: geo.timezone ? geo.timezone.slice(0, 64) : null,
-        language: clientLanguage ? String(clientLanguage).slice(0, 32) : null,
-        referrer: payload?.referrer ? String(payload.referrer).slice(0, 512) : null,
-        user_agent: rawUa ? String(rawUa) : null,
-      },
-    });
+    try {
+      const visit = await this.prisma.webVisitLog.create({
+        data: {
+          path: cleanPath,
+          page_title: payload?.pageTitle ? String(payload.pageTitle).slice(0, 255) : null,
+          user_id: validUuid,
+          user_role: String(payload?.userRole || (validUuid ? 'STUDENT' : 'GUEST')).slice(0, 32),
+          session_id: payload?.sessionId ? String(payload.sessionId).slice(0, 128) : `ses-${Date.now()}`,
+          device_type: parsedDevice.deviceType,
+          os_name: parsedDevice.osName.slice(0, 64),
+          browser_name: parsedDevice.browserName.slice(0, 64),
+          device_model: parsedDevice.deviceModel.slice(0, 128),
+          screen_resolution: payload?.screenResolution
+            ? String(payload.screenResolution).slice(0, 32)
+            : null,
+          ip_address: ipAddress ? ipAddress.slice(0, 64) : null,
+          country_code: geo.countryCode ? geo.countryCode.slice(0, 8) : null,
+          country_name: geo.countryName ? geo.countryName.slice(0, 64) : null,
+          region_name: geo.regionName ? geo.regionName.slice(0, 128) : null,
+          city_name: geo.cityName ? geo.cityName.slice(0, 128) : null,
+          isp_name: geo.ispName ? geo.ispName.slice(0, 128) : null,
+          timezone: geo.timezone ? geo.timezone.slice(0, 64) : null,
+          language: clientLanguage ? String(clientLanguage).slice(0, 32) : null,
+          referrer: payload?.referrer ? String(payload.referrer).slice(0, 512) : null,
+          user_agent: rawUa ? String(rawUa) : null,
+        },
+      });
 
-    return {
-      recorded: true,
-      visitId: visit.id,
-      path: visit.path,
-      deviceType: visit.device_type,
-      osName: visit.os_name,
-      browserName: visit.browser_name,
-      cityName: visit.city_name,
-      countryName: visit.country_name,
-      createdAt: visit.created_at,
-    };
+      return {
+        recorded: true,
+        visitId: visit.id,
+        path: visit.path,
+        deviceType: visit.device_type,
+        osName: visit.os_name,
+        browserName: visit.browser_name,
+        cityName: visit.city_name,
+        countryName: visit.country_name,
+        createdAt: visit.created_at,
+      };
+    } catch (err: any) {
+      return {
+        recorded: false,
+        fallback: true,
+        ignoredReason: err?.message || 'ANALYTICS_TABLE_UNAVAILABLE',
+        path: cleanPath,
+      };
+    }
   }
 
   /**
@@ -2126,7 +2443,6 @@ export class CatalogService {
       questionsBySubjectBloom,
       questionsBySubjectFormat,
       questionsByGrade,
-      totalQuestionBanks,
       allOrders,
       allPackages,
       allUsers,
@@ -2153,14 +2469,6 @@ export class CatalogService {
         where: { started_at: { gte: trackingSince } },
         orderBy: { started_at: 'desc' },
         include: {
-          answers: {
-            select: {
-              id: true,
-              selected_answer_id: true,
-              student_text_answer: true,
-              sub_answers_json: true,
-            },
-          },
           student: {
             include: {
               user: {
@@ -2209,7 +2517,6 @@ export class CatalogService {
         by: ['grade'],
         _count: { id: true },
       }),
-      this.prisma.questionBank.count(),
       this.prisma.order.findMany({
         where: { created_at: { gte: trackingSince } },
         include: {
@@ -2670,11 +2977,7 @@ export class CatalogService {
         Object.values(ans1.essayAnswers || {}).filter((v) => String(v || '').trim().length > 0).length,
         Object.values(ans2.essayAnswers || {}).filter((v) => String(v || '').trim().length > 0).length,
       );
-      const relAnswersCount = (sub.answers || []).filter(
-        (a) => a.selected_answer_id || a.student_text_answer || a.sub_answers_json,
-      ).length;
-
-      const answeredCount = Math.max(mcCount + tfCount + saCount, relAnswersCount);
+      const answeredCount = mcCount + tfCount + saCount;
       const numScore = Number(Number(sub.score ?? 0).toFixed(2));
       const totalQ = Math.max(
         1,
@@ -3036,7 +3339,7 @@ export class CatalogService {
       // 3. Ngân hàng câu hỏi & chi tiết từng môn (Hover)
       questionBank: {
         totalQuestions,
-        totalQuestionBanks,
+        totalQuestionBanks: subjectsBreakdown.length,
         totalSubjects: subjectsBreakdown.length,
         bySubject: subjectsBreakdown,
         byGrade: questionsByGrade.map((g) => ({
@@ -3131,7 +3434,7 @@ export class CatalogService {
           };
         })(),
         contentAndCourses: {
-          totalQuestionBanks,
+          totalQuestionBanks: subjectsBreakdown.length,
           totalQuestions,
         },
         pointsAndEconomy: {
@@ -3457,6 +3760,7 @@ export class CatalogService {
           ?.createForUser({
             userId: entry.userId,
             type: 'success',
+            category: 'REWARD',
             title: `Chúc mừng Top ${entry.rank} ${season.name}!`,
             message: `Bạn nhận được +${award} Ngọc Tri Thức và danh hiệu "${tier.badgeName || 'Xuất Sắc'}".`,
             link: '/leaderboard',

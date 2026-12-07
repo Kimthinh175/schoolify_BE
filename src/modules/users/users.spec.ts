@@ -7,12 +7,14 @@ describe('UsersService', () => {
       findMany: jest.Mock;
       count: jest.Mock;
       findUnique: jest.Mock;
+      create: jest.Mock;
       update: jest.Mock;
     };
     studentProfile: {
       update: jest.Mock;
       create: jest.Mock;
     };
+    $transaction: jest.Mock;
   };
 
   beforeEach(() => {
@@ -21,13 +23,16 @@ describe('UsersService', () => {
         findMany: jest.fn(),
         count: jest.fn(),
         findUnique: jest.fn(),
+        create: jest.fn(),
         update: jest.fn(),
       },
       studentProfile: {
         update: jest.fn(),
         create: jest.fn(),
       },
+      $transaction: jest.fn(),
     };
+    prisma.$transaction.mockImplementation((cb: any) => cb(prisma));
     service = new UsersService(prisma as any);
   });
 
@@ -104,5 +109,66 @@ describe('UsersService', () => {
       }),
     );
     expect(updated.grade_level).toBe('Lớp 11');
+  });
+
+  it('should initialize new student_profile with 0 Ngọc Tri Thức (points = 0) on create and updateUser', async () => {
+    prisma.user.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'u-new',
+        fullname: 'Học sinh mới',
+        email: 'new@schoolify.edu.vn',
+        role: 'USER',
+        student_profile: { id: 'sp-new', points: 0, exam_points: 9 },
+      });
+    prisma.user.create.mockResolvedValueOnce({
+      id: 'u-new',
+      fullname: 'Học sinh mới',
+      email: 'new@schoolify.edu.vn',
+      role: 'USER',
+    });
+    prisma.studentProfile.create.mockResolvedValueOnce({
+      id: 'sp-new',
+      user_id: 'u-new',
+      points: 0,
+      exam_points: 9,
+    });
+
+    await service.create({
+      fullname: 'Học sinh mới',
+      email: 'new@schoolify.edu.vn',
+      password_hash: 'hashed',
+    });
+
+    expect(prisma.studentProfile.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        user_id: 'u-new',
+        points: 0,
+      }),
+    });
+
+    prisma.studentProfile.create.mockClear();
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'u-lazy',
+      role: 'USER',
+      student_profile: null,
+    });
+    prisma.studentProfile.create.mockResolvedValueOnce({ id: 'sp-lazy', points: 0 });
+    prisma.user.update.mockResolvedValueOnce({
+      id: 'u-lazy',
+      fullname: 'Học sinh lazy',
+      role: 'USER',
+      password_hash: 'secret',
+      student_profile: { id: 'sp-lazy', points: 0, exam_points: 9, grade_level: 'Lớp 12' },
+    });
+
+    await service.updateUser('u-lazy', { grade_level: 12 });
+    expect(prisma.studentProfile.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        user_id: 'u-lazy',
+        points: 0,
+        exam_points: 9,
+      }),
+    });
   });
 });

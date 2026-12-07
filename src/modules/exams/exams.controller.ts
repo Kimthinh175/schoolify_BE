@@ -255,7 +255,9 @@ export class ExamsController {
   async settleExamSubmissionPoints(@Req() req: any, @Body() dto: SettleExamPointsDto) {
     const authUser = await this.examsService.resolveAuthenticatedUser(req, false);
     const userId = authUser?.id || null;
-    const data = await this.examsService.settleExamSubmissionPoints(userId, dto);
+    const data = await this.examsService.settleExamSubmissionPoints(userId, dto, {
+      evaluateAchievements: !dto.submissionId,
+    });
     return {
       success: true,
       message: data.message,
@@ -493,7 +495,7 @@ export class ExamsController {
     const userId = authUser?.id || null;
     const data = await this.examsService.getKnowledgeProfile(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {
@@ -519,7 +521,7 @@ export class ExamsController {
     const userId = authUser?.id || null;
     const data = await this.examsService.getPersonalizedRoadmap(
       userId,
-      subject || 'toan-hoc',
+      subject,
       grade ? parseInt(grade, 10) : 12,
     );
     return {
@@ -834,7 +836,9 @@ export class ExamPointsController {
   async settleSubmission(@Req() req: any, @Body() dto: SettleExamPointsDto) {
     const authUser = await this.examsService.resolveAuthenticatedUser(req, false);
     const userId = authUser?.id || null;
-    const data = await this.examsService.settleExamSubmissionPoints(userId, dto);
+    const data = await this.examsService.settleExamSubmissionPoints(userId, dto, {
+      evaluateAchievements: !dto.submissionId,
+    });
     return {
       success: true,
       message: data.message,

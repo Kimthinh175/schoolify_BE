@@ -1855,45 +1855,14 @@ async function main() {
 
   console.log(`📦 Tổng số câu hỏi chuẩn bị đồng bộ: ${allQuestions.length} câu hỏi.`);
 
-  // Đảm bảo có QuestionBank cho từng (subject, grade)
-  const bankCache = new Map<string, string>();
-  async function getOrCreateBankId(subject: string, grade: number): Promise<string> {
-    const key = `${subject}::${grade}`;
-    if (bankCache.has(key)) return bankCache.get(key)!;
-    const title = `Ngân hàng GDPT 2018 ${subject === 'toan-hoc' ? 'Toán Học' : 'Tin Học'} - Khối ${grade}`;
-    let bank = await prisma.questionBank.findFirst({
-      where: { title },
-    });
-    if (!bank) {
-      bank = await prisma.questionBank.create({
-        data: {
-          title,
-          is_premium: false,
-        },
-      });
-    }
-    bankCache.set(key, bank.id);
-    return bank.id;
-  }
-
   let upserted = 0;
   for (const q of allQuestions) {
-    const bankId = await getOrCreateBankId(q.subject, q.grade);
     const correctLabel = ['A', 'B', 'C', 'D'][q.correctIndex];
-    const cognitiveTag =
-      q.bloomLevel === BloomLevel.NHAN_BIET
-        ? 'Nhận biết'
-        : q.bloomLevel === BloomLevel.THONG_HIEU
-          ? 'Thông hiểu'
-          : q.bloomLevel === BloomLevel.VAN_DUNG
-            ? 'Vận dụng'
-            : 'Vận dụng cao';
 
     await prisma.question.upsert({
       where: { id: q.id },
       create: {
         id: q.id,
-        bank_id: bankId,
         subject: q.subject,
         grade: q.grade,
         chapter_id: q.chapterId,
@@ -1902,15 +1871,12 @@ async function main() {
         answer: correctLabel,
         explanation: q.explanation,
         topic_tag: q.topicTag,
-        cognitive_tag: cognitiveTag,
         trap_tag: q.trapTag,
         bloom_level: q.bloomLevel,
         question_format: QuestionFormat.SINGLE_CHOICE,
-        type: 'MULTIPLE_CHOICE',
         default_points: 0.25,
       },
       update: {
-        bank_id: bankId,
         subject: q.subject,
         grade: q.grade,
         chapter_id: q.chapterId,
@@ -1919,11 +1885,9 @@ async function main() {
         answer: correctLabel,
         explanation: q.explanation,
         topic_tag: q.topicTag,
-        cognitive_tag: cognitiveTag,
         trap_tag: q.trapTag,
         bloom_level: q.bloomLevel,
         question_format: QuestionFormat.SINGLE_CHOICE,
-        type: 'MULTIPLE_CHOICE',
       },
     });
 
