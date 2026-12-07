@@ -343,6 +343,22 @@ export class CatalogService {
     if (!existing) {
       throw new NotFoundException(`Không tìm thấy gói cước ID=${id}`);
     }
+
+    if (Number(existing.price || 0) === 0) {
+      throw new BadRequestException(
+        'Không thể xóa gói Miễn Phí mặc định của hệ thống.',
+      );
+    }
+
+    const linkedOrderCount = await this.prisma.order.count({
+      where: { subscription_id: id },
+    });
+    if (linkedOrderCount > 0) {
+      throw new BadRequestException(
+        `Gói "${existing.name}" đã có ${linkedOrderCount} hóa đơn phát sinh nên không thể xóa. Vui lòng chuyển sang trạng thái "Tạm dừng" để ngừng bán.`,
+      );
+    }
+
     await this.prisma.subscriptionPackage.delete({ where: { id } });
     return { deletedId: id };
   }
