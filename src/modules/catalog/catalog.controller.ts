@@ -110,9 +110,16 @@ export class CatalogController {
   @Patch('orders/:id/cancel')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED)' })
-  async cancelOrder(@Param('id') id: string, @Body() body?: { reason?: string }) {
-    const data = await this.catalogService.cancelOrder(id, body?.reason);
+  @ApiOperation({ summary: 'Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED, chỉ Admin hoặc chủ đơn)' })
+  async cancelOrder(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body?: { reason?: string },
+  ) {
+    const data = await this.catalogService.cancelOrder(id, body?.reason, {
+      id: req?.user?.id,
+      role: req?.user?.role,
+    });
     return {
       success: true,
       message: 'Đã hủy đơn hàng thành công',

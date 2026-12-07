@@ -1,4 +1,11 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { Prisma, SeasonStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PayOSService } from './payos.service';
@@ -603,19 +610,30 @@ export class CatalogService {
 
   /**
    * Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED).
+   * Chỉ SUPER_ADMIN hoặc đúng chủ sở hữu đơn mới được phép hủy (chống IDOR).
    * Đơn đã PAID được giữ nguyên làm chứng từ kế toán, không cho phép hủy.
    */
-  async cancelOrder(orderId: string, reason?: string) {
+  async cancelOrder(
+    orderId: string,
+    reason?: string,
+    actor?: { id?: string; role?: string },
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
     });
 
     if (!order) {
       throw new NotFoundException(`Không tìm thấy đơn hàng ID=${orderId}`);
+    }
+
+    const isAdmin = actor?.role === 'SUPER_ADMIN';
+    const isOwner = Boolean(actor?.id && order.user_id === actor.id);
+    if (!isAdmin && !isOwner) {
+      throw new ForbiddenException('Bạn không có quyền hủy đơn hàng này.');
     }
 
     if (order.status === 'PAID') {
@@ -647,7 +665,7 @@ export class CatalogService {
           : prevSnapshot,
       },
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
     });
