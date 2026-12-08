@@ -1261,6 +1261,51 @@ export class CatalogService {
   }
 
   /**
+   * Lịch sử đơn hàng của chính user đang đăng nhập (chỉ trả về đơn thuộc userId này).
+   * Tự động hết hạn các đơn PENDING quá 15 phút trước khi trả về.
+   */
+  async listMyOrders(userId: string) {
+    if (!userId) return [];
+    await this.expireStalePendingOrders();
+
+    const orders = await this.prisma.order.findMany({
+      where: { user_id: userId },
+      include: {
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
+        subscription: true,
+      },
+      orderBy: { created_at: 'desc' },
+      take: 50,
+    });
+
+    return orders.map((order) => {
+      const base = this.normalizeOrderRecord(order);
+      const snap = (order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+        ? order.item_name_snapshot
+        : {}) as Record<string, any>;
+      if (order.status === 'PENDING' && snap.qrCode && snap.orderCode) {
+        return {
+          ...base,
+          pending_payos: {
+            isLivePayOS: Boolean(snap.isLivePayOS),
+            orderCode: Number(snap.orderCode),
+            amount: Number(order.item_price_snapshot || 0),
+            description: snap.payosDescription || `SCH ${snap.orderCode}`,
+            accountNumber: snap.accountNumber || '',
+            accountName: snap.accountName || '',
+            bin: snap.bin || '970422',
+            qrCode: snap.qrCode,
+            checkoutUrl: snap.checkoutUrl || null,
+            paymentLinkId: snap.payosPaymentLinkId || null,
+            status: 'PENDING',
+          },
+        };
+      }
+      return base;
+    });
+  }
+
+  /**
    * Danh sách đơn hàng (Tự động hết hạn đơn PENDING quá 15 phút trước khi trả về)
    */
   async listOrders() {

@@ -181,6 +181,18 @@ export class CatalogController {
     };
   }
 
+  @Get('orders/me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Lịch sử thanh toán & đơn hàng của chính người dùng đang đăng nhập' })
+  async listMyOrders(@Req() req: any) {
+    const data = await this.catalogService.listMyOrders(req?.user?.id);
+    return {
+      success: true,
+      data,
+    };
+  }
+
   @Get('orders')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(SystemRole.SUPER_ADMIN)
