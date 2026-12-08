@@ -1262,10 +1262,30 @@ export class CatalogService {
 
   /**
    * Lịch sử đơn hàng của chính user đang đăng nhập (chỉ trả về đơn thuộc userId này).
-   * Tự động hết hạn các đơn PENDING quá 15 phút trước khi trả về.
+   * Tự động hết hạn các đơn PENDING quá 15 phút, hỗ trợ lọc trạng thái, tìm kiếm & phân trang.
    */
-  async listMyOrders(userId: string) {
-    if (!userId) return [];
+  async listMyOrders(
+    userId: string,
+    options?: {
+      page?: number;
+      limit?: number;
+      status?: string;
+      search?: string;
+    },
+  ) {
+    const safeLimit = Math.min(50, Math.max(1, Number(options?.limit) || 10));
+    const requestedPage = Math.max(1, Number(options?.page) || 1);
+    const statusFilter = String(options?.status || 'ALL').trim().toUpperCase();
+    const rawSearch = String(options?.search || '').trim();
+
+    if (!userId) {
+      return {
+        items: [],
+        pagination: { page: 1, limit: safeLimit, total: 0, totalPages: 1 },
+        counts: { ALL: 0, PAID: 0, PENDING: 0, CANCELLED: 0 },
+      };
+    }
+
     await this.expireStalePendingOrders();
 
     const orders = await this.prisma.order.findMany({
@@ -1275,10 +1295,9 @@ export class CatalogService {
         subscription: true,
       },
       orderBy: { created_at: 'desc' },
-      take: 50,
     });
 
-    return orders.map((order) => {
+    const normalized = orders.map((order) => {
       const base = this.normalizeOrderRecord(order);
       const snap = (order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
         ? order.item_name_snapshot
@@ -1303,6 +1322,63 @@ export class CatalogService {
       }
       return base;
     });
+
+    const normalizeText = (val: any) =>
+      String(val || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .trim();
+
+    const searchNeedle = normalizeText(rawSearch);
+
+    // Lọc theo từ khóa tìm kiếm trước để badge đếm từng tab phản ánh đúng kết quả tìm kiếm
+    const searchMatched = searchNeedle
+      ? normalized.filter((item: any) => {
+          const haystack = normalizeText(
+            [
+              item.code,
+              item.payos_order_code,
+              item.item_name_snapshot,
+              item.voucher_code,
+              item.pending_payos?.description,
+            ]
+              .filter(Boolean)
+              .join(' '),
+          );
+          return haystack.includes(searchNeedle);
+        })
+      : normalized;
+
+    const counts = {
+      ALL: searchMatched.length,
+      PAID: searchMatched.filter((o: any) => o.status === 'PAID').length,
+      PENDING: searchMatched.filter((o: any) => o.status === 'PENDING').length,
+      CANCELLED: searchMatched.filter((o: any) => o.status === 'CANCELLED').length,
+    };
+
+    const filtered =
+      statusFilter && statusFilter !== 'ALL'
+        ? searchMatched.filter((o: any) => o.status === statusFilter)
+        : searchMatched;
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+    const safePage = Math.min(requestedPage, totalPages);
+    const startIdx = (safePage - 1) * safeLimit;
+    const items = filtered.slice(startIdx, startIdx + safeLimit);
+
+    return {
+      items,
+      pagination: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages,
+      },
+      counts,
+    };
   }
 
   /**
