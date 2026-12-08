@@ -185,6 +185,7 @@ model StudentProfile {
   last_daily_grant_date String?   @db.VarChar(20)
   active_package        String?   @default("FREE")
   package_expires_at    DateTime?
+  queued_packages       Json?
 
   user                User                       @relation(fields: [user_id], references: [id], onDelete: Cascade)
   inventory           StudentInventory[]

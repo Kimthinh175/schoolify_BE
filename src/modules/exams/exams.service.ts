@@ -11,6 +11,10 @@ import { PrismaService } from '../../database/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import { getJwtSecret } from '../auth/jwt-secret.util';
 import {
+  getPackageDisplayName,
+  reconcileActiveSubscription,
+} from '../../common/utils/subscription-queue.util';
+import {
   AdminAdjustPointsDto,
   CreateQuestionBugReportDto,
   DailyClaimPointsDto,
@@ -3449,10 +3453,8 @@ export class ExamsService implements OnModuleInit {
     activePackage: string;
     hasAi50PercentDiscount: boolean;
   } {
-    let pkg = String(profile?.active_package || 'FREE').toUpperCase();
-    if (profile?.package_expires_at && new Date(profile.package_expires_at).getTime() < Date.now()) {
-      pkg = 'FREE';
-    }
+    const reconciled = reconcileActiveSubscription(profile);
+    const pkg = reconciled.active_package;
     if (pkg === 'STUDENT_100K') {
       return {
         dailyFreeAllowance: 29,
@@ -3541,6 +3543,37 @@ export class ExamsService implements OnModuleInit {
         last_daily_grant_date: today,
         isVirtual: true,
       };
+    }
+
+    // Tự động chuyển tiếp sang gói đang bảo lưu (nếu gói hiện tại đã hết hạn)
+    if (profile && !profile.isVirtual) {
+      const reconciled = reconcileActiveSubscription(profile);
+      if (reconciled.changed) {
+        try {
+          profile = await this.prisma.studentProfile.update({
+            where: { id: profile.id },
+            data: {
+              active_package: reconciled.active_package,
+              package_expires_at: reconciled.package_expires_at,
+              queued_packages: reconciled.queued_packages as any,
+            },
+          });
+          if (reconciled.promotedFromQueue && userId) {
+            await this.prisma.notification
+              .create({
+                data: {
+                  user_id: userId,
+                  title: `${getPackageDisplayName(reconciled.active_package)} đã tự động kích hoạt!`,
+                  message:
+                    'Gói cao hơn trước đó của bạn đã hết hạn, hệ thống đã tự động chuyển sang sử dụng thời gian bảo lưu còn lại của gói này.',
+                },
+              })
+              .catch(() => undefined);
+          }
+        } catch {
+          // Không chặn luồng đọc nếu DB tạm bận
+        }
+      }
     }
 
     // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)

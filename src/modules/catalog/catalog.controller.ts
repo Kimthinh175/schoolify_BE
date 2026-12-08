@@ -110,9 +110,16 @@ export class CatalogController {
   @Patch('orders/:id/cancel')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED)' })
-  async cancelOrder(@Param('id') id: string, @Body() body?: { reason?: string }) {
-    const data = await this.catalogService.cancelOrder(id, body?.reason);
+  @ApiOperation({ summary: 'Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED, chỉ Admin hoặc chủ đơn)' })
+  async cancelOrder(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Body() body?: { reason?: string },
+  ) {
+    const data = await this.catalogService.cancelOrder(id, body?.reason, {
+      id: req?.user?.id,
+      role: req?.user?.role,
+    });
     return {
       success: true,
       message: 'Đã hủy đơn hàng thành công',
@@ -168,6 +175,35 @@ export class CatalogController {
   @ApiOperation({ summary: 'Webhook nhận thông báo thanh toán tự động từ PayOS' })
   async handlePayosWebhook(@Body() body: any) {
     const data = await this.catalogService.handlePayosWebhook(body);
+    return {
+      success: true,
+      data,
+    };
+  }
+
+  @Get('orders/me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Lịch sử thanh toán & đơn hàng của chính người dùng đang đăng nhập (phân trang + tìm kiếm + lọc ngày)' })
+  async listMyOrders(
+    @Req() req: any,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('packageType') packageType?: string,
+  ) {
+    const data = await this.catalogService.listMyOrders(req?.user?.id, {
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 10,
+      status,
+      search,
+      fromDate,
+      toDate,
+      packageType,
+    });
     return {
       success: true,
       data,
