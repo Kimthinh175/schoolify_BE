@@ -862,6 +862,92 @@ export class CatalogService {
       }
     }
 
+    // 2.5. Tái sử dụng đơn PENDING còn hạn (<= 15 phút) nếu trùng gói/chu kỳ/số tiền/voucher,
+    // hoặc tự động hủy các đơn PENDING cũ khác của cùng user để tránh rác đơn trùng.
+    if (price > 0) {
+      const ttlCutoff = new Date(Date.now() - 15 * 60 * 1000);
+      const userPendingOrders = await this.prisma.order.findMany({
+        where: { user_id: user.id, status: 'PENDING' },
+        orderBy: { created_at: 'desc' },
+        include: {
+          user: { select: { id: true, fullname: true, email: true, phone: true } },
+          subscription: true,
+        },
+      });
+
+      const targetVoucherCode = voucherSnapshot ? String(voucherSnapshot.code || '').toUpperCase() : '';
+      let reusableOrder: (typeof userPendingOrders)[number] | null = null;
+
+      for (const pOrder of userPendingOrders) {
+        const snap = (pOrder.item_name_snapshot && typeof pOrder.item_name_snapshot === 'object'
+          ? pOrder.item_name_snapshot
+          : {}) as Record<string, any>;
+        const isFresh = new Date(pOrder.created_at).getTime() >= ttlCutoff.getTime();
+        const samePkg =
+          (pOrder.subscription_id && pOrder.subscription_id === pkg.id) ||
+          String(snap.packageName || '').toLowerCase() === String(displayPackageName).toLowerCase();
+        const sameCycle =
+          String(snap.billingCycle || 'MONTHLY').toUpperCase() ===
+          String(resolvedBillingCycle || 'MONTHLY').toUpperCase();
+        const samePrice = Number(pOrder.item_price_snapshot || 0) === price;
+        const prevVoucherCode = snap.voucher?.code ? String(snap.voucher.code).toUpperCase() : '';
+        const sameVoucher = prevVoucherCode === targetVoucherCode;
+
+        if (
+          !reusableOrder &&
+          isFresh &&
+          samePkg &&
+          sameCycle &&
+          samePrice &&
+          sameVoucher &&
+          snap.qrCode &&
+          snap.orderCode
+        ) {
+          reusableOrder = pOrder;
+          continue;
+        }
+
+        // Hủy đơn PENDING cũ (quá hạn hoặc khác gói/giá/chu kỳ) để mỗi user chỉ có tối đa 1 đơn PENDING
+        await this.prisma.order.update({
+          where: { id: pOrder.id },
+          data: {
+            status: 'CANCELLED',
+            item_name_snapshot: {
+              ...snap,
+              cancelReason: isFresh
+                ? 'Thay thế bằng giao dịch mới'
+                : 'Quá hạn thanh toán QR (15 phút)',
+              expiredAuto: !isFresh,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      if (reusableOrder) {
+        const snap = (reusableOrder.item_name_snapshot || {}) as Record<string, any>;
+        this.logger.log(
+          `♻️ Tái sử dụng mã QR PayOS còn hạn cho user=${user.id}, orderCode=${snap.orderCode}`,
+        );
+        return {
+          order: this.normalizeOrderRecord(reusableOrder),
+          payos: {
+            isLivePayOS: Boolean(snap.isLivePayOS),
+            orderCode: Number(snap.orderCode),
+            amount: Number(reusableOrder.item_price_snapshot || price),
+            description: snap.payosDescription || `SCH ${snap.orderCode}`,
+            accountNumber: snap.accountNumber || '',
+            accountName: snap.accountName || '',
+            bin: snap.bin || '970422',
+            qrCode: snap.qrCode,
+            checkoutUrl: snap.checkoutUrl || null,
+            paymentLinkId: snap.payosPaymentLinkId || null,
+            status: 'PENDING',
+            reused: true,
+          },
+        };
+      }
+    }
+
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
       String(Date.now()).slice(-6) + Math.floor(100 + Math.random() * 900).toString(),
@@ -939,7 +1025,7 @@ export class CatalogService {
       buyerEmail: user.email,
     });
 
-    // 5. Cập nhật PayOS link vào order snapshot
+    // 5. Cập nhật PayOS link vào order snapshot (lưu đủ thông tin để tái sử dụng QR trong 15 phút)
     await this.prisma.order.update({
       where: { id: order.id },
       data: {
@@ -948,6 +1034,10 @@ export class CatalogService {
           orderCode,
           vietQrCode,
           payosPaymentLinkId: payosResult.paymentLinkId,
+          payosDescription: payosResult.description,
+          accountNumber: payosResult.accountNumber,
+          accountName: payosResult.accountName,
+          bin: payosResult.bin,
           checkoutUrl: payosResult.checkoutUrl,
           qrCode: payosResult.qrCode,
           isLivePayOS: payosResult.isLivePayOS,
