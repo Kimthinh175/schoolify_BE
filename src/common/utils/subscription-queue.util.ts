@@ -124,20 +124,28 @@ export function reconcileActiveSubscription(
   let changed = false;
   let promotedFromQueue = false;
 
-  const isActiveExpired =
-    activePackage !== 'FREE' && expiresAt !== null && expiresAt.getTime() <= nowMs;
-
-  if (isActiveExpired || (activePackage === 'FREE' && queue.length > 0)) {
+  // Vòng lặp nối tiếp chặt theo mốc hết hạn thực tế (anchor = expiresAt của gói vừa hết hạn):
+  // VD: VIP hết hạn cách đây 5 ngày, Pro bảo lưu 20 ngày -> Pro bắt đầu nối tiếp từ ngày VIP hết hạn (còn 15 ngày).
+  // Nếu quá luôn cả 20 ngày -> tự trượt về gói kế tiếp hoặc FREE.
+  while (
+    (activePackage !== 'FREE' && expiresAt !== null && expiresAt.getTime() <= nowMs) ||
+    (activePackage === 'FREE' && queue.length > 0)
+  ) {
     changed = true;
+    const anchorMs =
+      activePackage !== 'FREE' && expiresAt !== null ? expiresAt.getTime() : nowMs;
+
     if (queue.length > 0) {
       const next = queue.shift()!;
       activePackage = next.tier;
       expiresAt =
-        next.remaining_ms === null ? null : new Date(nowMs + next.remaining_ms);
+        next.remaining_ms === null ? null : new Date(anchorMs + next.remaining_ms);
       promotedFromQueue = true;
     } else {
       activePackage = 'FREE';
       expiresAt = null;
+      promotedFromQueue = false;
+      break;
     }
   }
 
