@@ -586,6 +586,8 @@ export class CatalogService {
       dailyXinCap = 50;
     }
 
+    let awardedXin = 0;
+
     if (order.user?.student_profile) {
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
@@ -602,6 +604,7 @@ export class CatalogService {
       let finalPackage = activePackage;
       let finalExpiresAt: Date | null = expiresAt;
       let extraNote = '';
+      let isDowngradeBlocked = false;
 
       if (durationDays === null) {
         finalExpiresAt = null;
@@ -631,13 +634,21 @@ export class CatalogService {
         finalPackage = 'STUDENT_100K';
         finalExpiresAt = isPrevLifetime ? null : new Date(prevExpiresMs);
         extraNote = ' • Giữ nguyên gói Thủ Khoa VIP đang còn hạn';
+        isDowngradeBlocked = true;
       }
+
+      // Cộng ngay Ngọc Tri Thức ngày đầu tiên khi kích hoạt gói (tôn trọng giới hạn trần 50/100 Ngọc)
+      awardedXin = isDowngradeBlocked
+        ? 0
+        : Math.max(0, Math.min(dailyXinAllowance, dailyXinCap - currentXin));
+      const nextXin = currentXin + awardedXin;
 
       await this.prisma.studentProfile.update({
         where: { id: profile.id },
         data: {
           active_package: finalPackage,
           package_expires_at: finalExpiresAt,
+          points: nextXin,
           exam_points: Math.max(Number(profile.exam_points ?? 0), dailyFreeAllowance),
         },
       });
@@ -647,9 +658,9 @@ export class CatalogService {
           student_id: profile.id,
           action_type: 'PACKAGE_ACTIVATED',
           points_before: currentXin,
-          points_delta: initialBonusXin,
-          points_after: currentXin,
-          note: `Kích hoạt gói ${finalPackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
+          points_delta: awardedXin,
+          points_after: nextXin,
+          note: `Kích hoạt gói ${finalPackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? ` và +${awardedXin} Ngọc Tri Thức ngày đầu` : ''} (tích lũy +${dailyXinAllowance} Ngọc/ngày, giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
     }
@@ -666,14 +677,14 @@ export class CatalogService {
       data: {
         user_id: order.user_id,
         title: `Kích hoạt ${activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP (100k)' : 'Gói Bứt Phá (50k)'} thành công!`,
-        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tự động tích lũy +${dailyXinAllowance} Ngọc Tri Thức/ngày (tối đa ${dailyXinCap} Ngọc)!`,
+        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, cộng ngay +${awardedXin} Ngọc Tri Thức` : ''} và tự động tích lũy +${dailyXinAllowance} Ngọc/ngày (tối đa ${dailyXinCap} Ngọc)!`,
       },
     });
 
     return {
       order: this.normalizeOrderRecord(updatedOrder),
       activePackage,
-      bonusPointsAwarded: initialBonusXin,
+      bonusPointsAwarded: awardedXin,
       dailyFreeAllowance,
       dailyXinAllowance,
       dailyXinCap,
