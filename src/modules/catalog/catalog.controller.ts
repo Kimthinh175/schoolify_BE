@@ -184,19 +184,23 @@ export class CatalogController {
   @Get('orders/me')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Lịch sử thanh toán & đơn hàng của chính người dùng đang đăng nhập (phân trang + tìm kiếm)' })
+  @ApiOperation({ summary: 'Lịch sử thanh toán & đơn hàng của chính người dùng đang đăng nhập (phân trang + tìm kiếm + lọc ngày)' })
   async listMyOrders(
     @Req() req: any,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
     @Query('search') search?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
   ) {
     const data = await this.catalogService.listMyOrders(req?.user?.id, {
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 10,
       status,
       search,
+      fromDate,
+      toDate,
     });
     return {
       success: true,

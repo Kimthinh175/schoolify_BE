@@ -1271,12 +1271,16 @@ export class CatalogService {
       limit?: number;
       status?: string;
       search?: string;
+      fromDate?: string;
+      toDate?: string;
     },
   ) {
     const safeLimit = Math.min(50, Math.max(1, Number(options?.limit) || 10));
     const requestedPage = Math.max(1, Number(options?.page) || 1);
     const statusFilter = String(options?.status || 'ALL').trim().toUpperCase();
     const rawSearch = String(options?.search || '').trim();
+    const rawFromDate = String(options?.fromDate || '').trim();
+    const rawToDate = String(options?.toDate || '').trim();
 
     if (!userId) {
       return {
@@ -1288,8 +1292,22 @@ export class CatalogService {
 
     await this.expireStalePendingOrders();
 
+    // Parse bộ lọc ngày theo múi giờ Việt Nam (+07:00)
+    const createdAtFilter: { gte?: Date; lte?: Date } = {};
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawFromDate)) {
+      const start = new Date(`${rawFromDate}T00:00:00.000+07:00`);
+      if (!isNaN(start.getTime())) createdAtFilter.gte = start;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawToDate)) {
+      const end = new Date(`${rawToDate}T23:59:59.999+07:00`);
+      if (!isNaN(end.getTime())) createdAtFilter.lte = end;
+    }
+
     const orders = await this.prisma.order.findMany({
-      where: { user_id: userId },
+      where: {
+        user_id: userId,
+        ...(createdAtFilter.gte || createdAtFilter.lte ? { created_at: createdAtFilter } : {}),
+      },
       include: {
         user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
