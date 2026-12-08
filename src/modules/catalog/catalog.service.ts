@@ -1286,10 +1286,43 @@ export class CatalogService {
         items: [],
         pagination: { page: 1, limit: safeLimit, total: 0, totalPages: 1 },
         counts: { ALL: 0, PAID: 0, PENDING: 0, CANCELLED: 0 },
+        summary: { totalSpent: 0, totalSaved: 0, paidCount: 0, pendingCount: 0 },
       };
     }
 
     await this.expireStalePendingOrders();
+
+    // Tính thống kê tổng quan trên toàn bộ đơn của user (không bị thu hẹp bởi bộ lọc ngày/tìm kiếm)
+    const allUserOrders = await this.prisma.order.findMany({
+      where: { user_id: userId },
+      select: {
+        status: true,
+        item_price_snapshot: true,
+        item_name_snapshot: true,
+      },
+    });
+    let totalSpent = 0;
+    let totalSaved = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    for (const o of allUserOrders) {
+      if (o.status === 'PAID') {
+        paidCount += 1;
+        const paidPrice = Number(o.item_price_snapshot || 0);
+        totalSpent += paidPrice;
+        const snapObj =
+          o.item_name_snapshot && typeof o.item_name_snapshot === 'object'
+            ? (o.item_name_snapshot as Record<string, any>)
+            : null;
+        const origPrice = Number(snapObj?.originalPrice || 0);
+        if (origPrice > paidPrice) {
+          totalSaved += origPrice - paidPrice;
+        }
+      } else if (o.status === 'PENDING') {
+        pendingCount += 1;
+      }
+    }
+    const summary = { totalSpent, totalSaved, paidCount, pendingCount };
 
     // Parse bộ lọc ngày theo múi giờ Việt Nam (+07:00)
     const createdAtFilter: { gte?: Date; lte?: Date } = {};
@@ -1395,6 +1428,7 @@ export class CatalogService {
         totalPages,
       },
       counts,
+      summary,
     };
   }
 
