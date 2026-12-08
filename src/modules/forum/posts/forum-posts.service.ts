@@ -2680,90 +2680,110 @@ export class ForumPostsService {
    * - Phân bố câu hỏi theo môn học (`subject_breakdown`)
    * - Top thành viên tích cực giải bài (`top_contributors`)
    */
-  private buildTopContributorsFromComments(comments: any[]) {
+  private buildTopContributorsFromActivity(posts: any[], comments: any[]) {
     type ContributorAgg = {
       user_id: string;
       name: string;
       avatar_url: string | null;
       role: string;
+      posts_count: number;
       comments_count: number;
-      answers_count: number;
-      accepted_answers_count: number;
+      total_activity: number;
       likes_received: number;
-      reward_diamonds: number;
     };
 
     const oneWeekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    const aggregate = (list: any[]) => {
+    const aggregate = (postList: any[], commentList: any[]) => {
       const contributorMap = new Map<string, ContributorAgg>();
-      for (const c of list) {
+
+      const ensureMember = (authorId: string, authorObj: any) => {
+        const cleanName = String(authorObj?.fullname || '').trim();
+        if (!authorId || !cleanName) return null;
+        const existing = contributorMap.get(authorId);
+        if (existing) return existing;
+
+        const gradeRaw = authorObj?.student_profile?.grade_level;
+        const roleLabel =
+          authorObj?.role === SystemRole.SUPER_ADMIN
+            ? 'Ban Quản Trị Schoolify'
+            : gradeRaw
+              ? String(gradeRaw).startsWith('Lớp')
+                ? String(gradeRaw)
+                : `Lớp ${gradeRaw}`
+              : 'Thành viên Diễn đàn';
+
+        const created: ContributorAgg = {
+          user_id: authorId,
+          name: cleanName,
+          avatar_url: authorObj?.avatar_url || null,
+          role: roleLabel,
+          posts_count: 0,
+          comments_count: 0,
+          total_activity: 0,
+          likes_received: 0,
+        };
+        contributorMap.set(authorId, created);
+        return created;
+      };
+
+      for (const p of postList) {
+        if (!p || p.status === ForumPostStatus.DELETED) continue;
+        const authorId = String(p.author?.id || p.author_id || '').trim();
+        const item = ensureMember(authorId, p.author);
+        if (!item) continue;
+
+        item.posts_count += 1;
+        item.total_activity += 1;
+        item.likes_received += Number(p.likes_count || 0);
+      }
+
+      for (const c of commentList) {
         if (!c || c.status === 'DELETED') continue;
         const authorId = String(c.author?.id || c.author_id || '').trim();
-        const authorName = String(c.author?.fullname || '').trim();
-        if (!authorId || !authorName) continue;
-
-        const roleLabel =
-          c.author?.role === SystemRole.SUPER_ADMIN
-            ? 'Ban Quản Trị Schoolify'
-            : c.author?.student_profile?.grade_level || 'Thành viên Diễn đàn';
-
-        const item = contributorMap.get(authorId) || {
-          user_id: authorId,
-          name: authorName,
-          avatar_url: c.author?.avatar_url || null,
-          role: roleLabel,
-          comments_count: 0,
-          answers_count: 0,
-          accepted_answers_count: 0,
-          likes_received: 0,
-          reward_diamonds: 0,
-        };
+        const item = ensureMember(authorId, c.author);
+        if (!item) continue;
 
         item.comments_count += 1;
-        item.answers_count += 1;
-        if (c.is_accepted) item.accepted_answers_count += 1;
+        item.total_activity += 1;
         item.likes_received += Number(c.likes_count || 0);
-        item.reward_diamonds =
-          item.comments_count * 10 +
-          item.accepted_answers_count * 25 +
-          item.likes_received * 2;
-
-        contributorMap.set(authorId, item);
       }
 
       return Array.from(contributorMap.values()).sort(
         (a, b) =>
+          b.total_activity - a.total_activity ||
+          b.posts_count - a.posts_count ||
           b.comments_count - a.comments_count ||
-          b.likes_received - a.likes_received ||
-          b.accepted_answers_count - a.accepted_answers_count,
+          b.likes_received - a.likes_received,
       );
     };
 
-    const weeklyComments = comments.filter((c) => {
-      if (!c?.created_at) return false;
-      const ts = new Date(c.created_at).getTime();
+    const isWithinWeek = (record: any) => {
+      if (!record?.created_at) return false;
+      const ts = new Date(record.created_at).getTime();
       return !Number.isNaN(ts) && ts >= oneWeekAgoMs;
-    });
+    };
 
-    const weeklySorted = aggregate(weeklyComments);
+    const weeklySorted = aggregate(
+      posts.filter(isWithinWeek),
+      comments.filter(isWithinWeek),
+    );
     const merged = [...weeklySorted];
     if (merged.length < 3) {
       const seenIds = new Set(merged.map((m) => m.user_id));
-      for (const fallbackMember of aggregate(comments)) {
+      for (const fallbackMember of aggregate(posts, comments)) {
         if (!seenIds.has(fallbackMember.user_id)) {
           merged.push(fallbackMember);
           seenIds.add(fallbackMember.user_id);
         }
-        if (merged.length >= 5) break;
+        if (merged.length >= 3) break;
       }
     }
 
-    return merged.slice(0, 5).map((member, index) => ({
+    return merged.slice(0, 3).map((member, index) => ({
       rank: index + 1,
       ...member,
+      posts_label: `${member.posts_count} bài đăng`,
       comments_label: `${member.comments_count} bình luận`,
-      solves_label: `${member.comments_count} bình luận`,
-      diamonds_label: `+${member.reward_diamonds} 💎`,
     }));
   }
 
@@ -2813,12 +2833,23 @@ export class ForumPostsService {
         this.prisma.forumPost.findMany({
           where: publishedWhere,
           select: {
+            author_id: true,
             subject: true,
             grade: true,
             is_solved: true,
             tags: true,
             likes_count: true,
             views_count: true,
+            created_at: true,
+            author: {
+              select: {
+                id: true,
+                fullname: true,
+                avatar_url: true,
+                role: true,
+                student_profile: { select: { grade_level: true } },
+              },
+            },
           },
         }),
         this.prisma.forumPost.findMany({
@@ -2936,8 +2967,9 @@ export class ForumPostsService {
         )
         .slice(0, 8);
 
-      // 2. Xếp hạng Top Thành Viên Tích Cực bình luận trong Diễn đàn
-      const topContributors = this.buildTopContributorsFromComments(
+      // 2. Xếp hạng Top 3 Thành Viên Sôi Nổi Tuần Này (tính Bài đăng + Bình luận)
+      const topContributors = this.buildTopContributorsFromActivity(
+        allPublishedPosts,
         activeCommentsWithAuthors,
       );
 
@@ -2972,8 +3004,10 @@ export class ForumPostsService {
       }
       const posts = Array.from(uniquePosts.values());
       const offlineComments = this.forumService?.getOfflineActiveComments() || [];
-      const topContributors =
-        this.buildTopContributorsFromComments(offlineComments);
+      const topContributors = this.buildTopContributorsFromActivity(
+        posts,
+        offlineComments,
+      );
 
       const solvedPosts = posts.filter((p) => Boolean(p.is_solved)).length;
       const totalPosts = posts.length;
