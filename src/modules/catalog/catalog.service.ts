@@ -17,6 +17,11 @@ import {
   VALID_FRAME_SLUGS,
   VoucherConditionKey,
 } from './store-catalog';
+import {
+  applyPurchasedSubscription,
+  getPackageDisplayName,
+  PaidPackageTier,
+} from '../../common/utils/subscription-queue.util';
 
 @Injectable()
 export class CatalogService {
@@ -587,58 +592,47 @@ export class CatalogService {
     }
 
     let awardedXin = 0;
+    let appliedMode: 'ACTIVATED' | 'EXTENDED' | 'UPGRADED_AND_PAUSED_PREV' | 'QUEUED' = 'ACTIVATED';
+    let pausedPrevDays: number | null = null;
+    let finalActivePackage: string = activePackage;
+    let finalExpiresAt: Date | null = expiresAt;
+    let finalQueuedPackages: any[] = [];
 
     if (order.user?.student_profile) {
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
-      const dayMs = 24 * 60 * 60 * 1000;
-      const nowMs = Date.now();
-      const prevPkg = String(profile.active_package || 'FREE').toUpperCase();
-      const prevExpiresMs = profile.package_expires_at
-        ? new Date(profile.package_expires_at).getTime()
-        : 0;
-      const isPrevLifetime = prevPkg !== 'FREE' && profile.package_expires_at === null;
-      const remainingMs =
-        !isPrevLifetime && prevExpiresMs > nowMs ? prevExpiresMs - nowMs : 0;
+      const purchasedTier: PaidPackageTier =
+        activePackage === 'STUDENT_100K' ? 'STUDENT_100K' : 'STUDENT_50K';
+      const displayName = getPackageDisplayName(purchasedTier);
 
-      let finalPackage = activePackage;
-      let finalExpiresAt: Date | null = expiresAt;
+      const applied = applyPurchasedSubscription(
+        profile,
+        purchasedTier,
+        durationDays,
+        displayName,
+      );
+
+      appliedMode = applied.mode;
+      pausedPrevDays = applied.pausedPrevDays;
+      finalActivePackage = applied.active_package;
+      finalExpiresAt = applied.package_expires_at;
+      finalQueuedPackages = applied.queued_packages;
+
       let extraNote = '';
-      let isDowngradeBlocked = false;
-
-      if (durationDays === null) {
-        finalExpiresAt = null;
-      } else if (prevPkg === activePackage) {
-        // TH1: Gia hạn cùng gói -> cộng dồn 100% thời gian còn lại
-        if (isPrevLifetime) {
-          finalExpiresAt = null;
-        } else if (remainingMs > 0) {
-          finalExpiresAt = new Date(prevExpiresMs + durationDays * dayMs);
-          const bonusDays = Math.ceil(remainingMs / dayMs);
-          extraNote = ` • Cộng dồn ${bonusDays} ngày còn lại`;
-        }
-      } else if (prevPkg === 'STUDENT_50K' && activePackage === 'STUDENT_100K') {
-        // TH2: Nâng cấp Bứt Phá (50k) -> Thủ Khoa VIP (100k): quy đổi 50% số ngày còn lại theo tỷ lệ giá
-        if (remainingMs > 0) {
-          const convertedMs = Math.round(remainingMs * 0.5);
-          finalExpiresAt = new Date(nowMs + durationDays * dayMs + convertedMs);
-          const convertedDays = Math.max(1, Math.round(convertedMs / dayMs));
-          extraNote = ` • Quy đổi +${convertedDays} ngày từ gói Bứt Phá còn dư`;
-        }
-      } else if (
-        prevPkg === 'STUDENT_100K' &&
-        activePackage === 'STUDENT_50K' &&
-        (isPrevLifetime || remainingMs > 0)
-      ) {
-        // TH3: Bảo vệ không hạ cấp ngược khi VIP còn hạn
-        finalPackage = 'STUDENT_100K';
-        finalExpiresAt = isPrevLifetime ? null : new Date(prevExpiresMs);
-        extraNote = ' • Giữ nguyên gói Thủ Khoa VIP đang còn hạn';
-        isDowngradeBlocked = true;
+      if (applied.mode === 'EXTENDED') {
+        extraNote = ' • Cộng dồn thời hạn cùng gói';
+      } else if (applied.mode === 'UPGRADED_AND_PAUSED_PREV') {
+        extraNote =
+          applied.pausedPrevDays !== null
+            ? ` • Bảo lưu ${applied.pausedPrevDays} ngày Gói Bứt Phá (tự chạy lại sau khi VIP hết hạn)`
+            : ' • Bảo lưu gói thấp hơn (tự chạy lại sau khi VIP hết hạn)';
+      } else if (applied.mode === 'QUEUED') {
+        extraNote = ' • Xếp vào hàng chờ bảo lưu (tự kích hoạt ngay sau khi gói VIP hết hạn)';
       }
 
-      // Cộng ngay Ngọc Tri Thức ngày đầu tiên khi kích hoạt gói (tôn trọng giới hạn trần 50/100 Ngọc)
-      awardedXin = isDowngradeBlocked
+      // Khi mua gói thấp hơn lúc VIP đang chạy (QUEUED), giữ nguyên quyền lợi VIP hiện tại, chưa cấp Ngọc ngày đầu của Pro
+      const isQueuedOnly = applied.mode === 'QUEUED';
+      awardedXin = isQueuedOnly
         ? 0
         : Math.max(0, Math.min(dailyXinAllowance, dailyXinCap - currentXin));
       const nextXin = currentXin + awardedXin;
@@ -646,10 +640,13 @@ export class CatalogService {
       await this.prisma.studentProfile.update({
         where: { id: profile.id },
         data: {
-          active_package: finalPackage,
+          active_package: finalActivePackage,
           package_expires_at: finalExpiresAt,
+          queued_packages: finalQueuedPackages as unknown as Prisma.InputJsonValue,
           points: nextXin,
-          exam_points: Math.max(Number(profile.exam_points ?? 0), dailyFreeAllowance),
+          exam_points: isQueuedOnly
+            ? Number(profile.exam_points ?? 0)
+            : Math.max(Number(profile.exam_points ?? 0), dailyFreeAllowance),
         },
       });
 
@@ -660,7 +657,9 @@ export class CatalogService {
           points_before: currentXin,
           points_delta: awardedXin,
           points_after: nextXin,
-          note: `Kích hoạt gói ${finalPackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? ` và +${awardedXin} Ngọc Tri Thức ngày đầu` : ''} (tích lũy +${dailyXinAllowance} Ngọc/ngày, giới hạn trên ${dailyXinCap} Ngọc)`,
+          note: isQueuedOnly
+            ? `Bảo lưu ${displayName} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote})`
+            : `Kích hoạt gói ${finalActivePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? ` và +${awardedXin} Ngọc Tri Thức ngày đầu` : ''} (tích lũy +${dailyXinAllowance} Ngọc/ngày, giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
     }
@@ -673,23 +672,39 @@ export class CatalogService {
         .catch(() => undefined);
     }
 
+    const purchasedTitle =
+      activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP' : 'Gói Bứt Phá';
+    let notiTitle = `Kích hoạt ${purchasedTitle} thành công!`;
+    let notiMessage = `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, cộng ngay +${awardedXin} Ngọc Tri Thức` : ''} và tự động tích lũy +${dailyXinAllowance} Ngọc/ngày (tối đa ${dailyXinCap} Ngọc)!`;
+
+    if (appliedMode === 'UPGRADED_AND_PAUSED_PREV') {
+      notiTitle = `Nâng cấp ${purchasedTitle} thành công!`;
+      notiMessage = `Bạn đã chuyển sang ${purchasedTitle} ngay lập tức (${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, +${awardedXin} Ngọc ngày đầu` : ''}). ${pausedPrevDays ? `${pausedPrevDays} ngày còn lại của Gói Bứt Phá đã được bảo lưu` : 'Thời gian còn lại của Gói Bứt Phá đã được bảo lưu'} và sẽ tự động chạy tiếp ngay khi VIP hết hạn!`;
+    } else if (appliedMode === 'QUEUED') {
+      notiTitle = `Đã lưu ${purchasedTitle} vào hàng chờ bảo lưu!`;
+      notiMessage = `Đơn hàng ${purchasedTitle} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}) đã được thanh toán thành công và bảo lưu riêng. Vì bạn đang dùng Gói Thủ Khoa VIP, gói này sẽ tự động kích hoạt ngay khi gói VIP hết hạn!`;
+    }
+
     await this.prisma.notification.create({
       data: {
         user_id: order.user_id,
-        title: `Kích hoạt ${activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP (100k)' : 'Gói Bứt Phá (50k)'} thành công!`,
-        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, cộng ngay +${awardedXin} Ngọc Tri Thức` : ''} và tự động tích lũy +${dailyXinAllowance} Ngọc/ngày (tối đa ${dailyXinCap} Ngọc)!`,
+        title: notiTitle,
+        message: notiMessage,
       },
     });
 
     return {
       order: this.normalizeOrderRecord(updatedOrder),
-      activePackage,
+      activePackage: finalActivePackage,
+      purchasedPackage: activePackage,
+      applyMode: appliedMode,
+      queuedPackages: finalQueuedPackages,
       bonusPointsAwarded: awardedXin,
       dailyFreeAllowance,
       dailyXinAllowance,
       dailyXinCap,
       durationDays,
-      packageExpiresAt: expiresAt,
+      packageExpiresAt: finalExpiresAt,
     };
   }
 
@@ -843,24 +858,8 @@ export class CatalogService {
     const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
       this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
 
-    // Chặn hạ cấp khi học sinh đang dùng gói Thủ Khoa VIP còn hiệu lực
-    const targetNameLower = String(displayPackageName || pkg.name || '').toLowerCase();
-    const targetIsVip =
-      targetNameLower.includes('vip') ||
-      targetNameLower.includes('thủ khoa') ||
-      Number(pkg.price || 0) >= 100000;
-    const targetIsPro = !targetIsVip && Number(pkg.price || 0) > 0;
-    const currentProfile = (user as any).student_profile;
-    if (targetIsPro && currentProfile?.active_package === 'STUDENT_100K') {
-      const exp = currentProfile.package_expires_at
-        ? new Date(currentProfile.package_expires_at).getTime()
-        : null;
-      if (exp === null || exp > Date.now()) {
-        throw new BadRequestException(
-          'Bạn đang sử dụng gói Thủ Khoa VIP (đã bao gồm toàn bộ quyền lợi gói Bứt Phá), không thể mua gói thấp hơn khi VIP còn hiệu lực.',
-        );
-      }
-    }
+    // Cơ chế tách gói & bảo lưu (Pause & Resume):
+    // Cho phép mua bất kỳ gói nào; hệ thống luôn ưu tiên chạy gói cao hơn và bảo lưu gói thấp hơn để tự chạy tiếp khi gói cao hết hạn.
 
     // 2.5. Tái sử dụng đơn PENDING còn hạn (<= 15 phút) nếu trùng gói/chu kỳ/số tiền/voucher,
     // hoặc tự động hủy các đơn PENDING cũ khác của cùng user để tránh rác đơn trùng.
