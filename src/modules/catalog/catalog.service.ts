@@ -1008,28 +1008,41 @@ export class CatalogService {
   }
 
   /**
-   * Xử lý Webhook từ PayOS khi có giao dịch thành công
+   * Xử lý Webhook từ PayOS khi có giao dịch thành công.
+   * BẮT BUỘC xác thực chữ ký HMAC qua PayOS SDK — tuyệt đối không fallback dữ liệu chưa xác thực.
    */
   async handlePayosWebhook(webhookBody: any) {
-    let verifiedData: any;
-    try {
-      verifiedData = await this.payosService.verifyWebhook(webhookBody);
-    } catch (err: any) {
-      this.logger.warn(`Lỗi verify PayOS webhook: ${err?.message}`);
-      // Fallback lấy data trực tiếp nếu signature chưa khớp
-      verifiedData = webhookBody?.data || webhookBody;
-    }
+    const rawOrderCode = Number(webhookBody?.data?.orderCode ?? webhookBody?.orderCode ?? 0);
 
-    const orderCode = verifiedData?.orderCode;
-    if (!orderCode) {
-      this.logger.log(`📩 Nhận PayOS webhook ping/test xác thực URL: ${JSON.stringify(webhookBody)}`);
+    // 1. PayOS gửi ping/test khi Admin bấm lưu Webhook URL trên my.payos.vn (không có orderCode hoặc mã test 123)
+    if (!rawOrderCode || rawOrderCode === 123) {
+      this.logger.log(`📩 Nhận PayOS webhook ping/test xác thực URL`);
       return {
         success: true,
         message: 'PayOS webhook endpoint is active and verified',
       };
     }
 
-    this.logger.log(`📩 Nhận Webhook PayOS cho orderCode=${orderCode}`);
+    // 2. Xác thực chữ ký bắt buộc bằng PayOS SDK (Checksum Key)
+    let verifiedData: any;
+    try {
+      verifiedData = await this.payosService.verifyWebhook(webhookBody);
+    } catch (err: any) {
+      this.logger.warn(
+        `🚫 Từ chối PayOS webhook giả mạo / sai chữ ký cho orderCode=${rawOrderCode}: ${err?.message}`,
+      );
+      throw new BadRequestException('Chữ ký PayOS webhook không hợp lệ');
+    }
+
+    const orderCode = Number(verifiedData?.orderCode || 0);
+    if (!orderCode || orderCode === 123) {
+      return {
+        success: true,
+        message: 'PayOS webhook verified (test payload)',
+      };
+    }
+
+    this.logger.log(`📩 Nhận Webhook PayOS hợp lệ cho orderCode=${orderCode}`);
 
     // Tìm order trong DB
     const pendingOrders = await this.prisma.order.findMany({
