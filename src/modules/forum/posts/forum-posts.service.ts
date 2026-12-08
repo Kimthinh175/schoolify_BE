@@ -37,6 +37,7 @@ import {
 } from '../../achievements/achievements.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { ForumModerationService } from '../moderation/forum-moderation.service';
+import { ForumService } from '../forum.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../../database/prisma.service';
@@ -319,6 +320,9 @@ export class ForumPostsService {
     @Optional()
     @Inject(forwardRef(() => ForumModerationService))
     private readonly moderationService?: ForumModerationService,
+    @Optional()
+    @Inject(forwardRef(() => ForumService))
+    private readonly forumService?: ForumService,
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {
     this.loadOfflinePostsFromDisk();
@@ -2676,248 +2680,333 @@ export class ForumPostsService {
    * - Phân bố câu hỏi theo môn học (`subject_breakdown`)
    * - Top thành viên tích cực giải bài (`top_contributors`)
    */
-  async getCommunityStats() {
-    const publishedWhere: Prisma.ForumPostWhereInput = {
-      status: ForumPostStatus.PUBLISHED,
+  private buildTopContributorsFromComments(comments: any[]) {
+    type ContributorAgg = {
+      user_id: string;
+      name: string;
+      avatar_url: string | null;
+      role: string;
+      comments_count: number;
+      answers_count: number;
+      accepted_answers_count: number;
+      likes_received: number;
+      reward_diamonds: number;
     };
 
-    const [
-      totalPosts,
-      solvedPosts,
-      mathPosts,
-      totalComments,
-      acceptedCommentsCount,
-      totalReactions,
-      totalBookmarks,
-      aggregates,
-      allPublishedPosts,
-      topPostsRaw,
-      activeCommentsWithAuthors,
-    ] = await Promise.all([
-      this.prisma.forumPost.count({ where: publishedWhere }),
-      this.prisma.forumPost.count({
-        where: { ...publishedWhere, is_solved: true },
-      }),
-      this.prisma.forumPost.count({
-        where: { ...publishedWhere, has_math: true },
-      }),
-      this.prisma.forumComment.count({
-        where: { status: 'ACTIVE' },
-      }),
-      this.prisma.forumComment.count({
-        where: { status: 'ACTIVE', is_accepted: true },
-      }),
-      this.prisma.forumReaction.count(),
-      this.prisma.forumBookmark.count(),
-      this.prisma.forumPost.aggregate({
-        where: publishedWhere,
-        _sum: {
-          views_count: true,
-          likes_count: true,
-          comments_count: true,
-          bookmarks_count: true,
-        },
-      }),
-      this.prisma.forumPost.findMany({
-        where: publishedWhere,
-        select: {
-          subject: true,
-          grade: true,
-          is_solved: true,
-          tags: true,
-          likes_count: true,
-          views_count: true,
-        },
-      }),
-      this.prisma.forumPost.findMany({
-        where: {
-          ...publishedWhere,
-          is_pinned: false,
-        },
-        orderBy: [
-          { likes_count: 'desc' },
-          { views_count: 'desc' },
-          { comments_count: 'desc' },
-        ],
-        take: 5,
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-          subject: true,
-          grade: true,
-          chapter_id: true,
-          chapter_name: true,
-          views_count: true,
-          likes_count: true,
-          comments_count: true,
-          bookmarks_count: true,
-          is_solved: true,
-          tags: true,
-          created_at: true,
-        },
-      }),
-      this.prisma.forumComment.findMany({
-        where: { status: 'ACTIVE' },
-        select: {
-          author_id: true,
-          is_accepted: true,
-          likes_count: true,
-          author: {
-            select: {
-              id: true,
-              fullname: true,
-              avatar_url: true,
-              role: true,
-              student_profile: { select: { grade_level: true, points: true } },
+    const oneWeekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const aggregate = (list: any[]) => {
+      const contributorMap = new Map<string, ContributorAgg>();
+      for (const c of list) {
+        if (!c || c.status === 'DELETED') continue;
+        const authorId = String(c.author?.id || c.author_id || '').trim();
+        const authorName = String(c.author?.fullname || '').trim();
+        if (!authorId || !authorName) continue;
+
+        const roleLabel =
+          c.author?.role === SystemRole.SUPER_ADMIN
+            ? 'Ban Quản Trị Schoolify'
+            : c.author?.student_profile?.grade_level || 'Thành viên Diễn đàn';
+
+        const item = contributorMap.get(authorId) || {
+          user_id: authorId,
+          name: authorName,
+          avatar_url: c.author?.avatar_url || null,
+          role: roleLabel,
+          comments_count: 0,
+          answers_count: 0,
+          accepted_answers_count: 0,
+          likes_received: 0,
+          reward_diamonds: 0,
+        };
+
+        item.comments_count += 1;
+        item.answers_count += 1;
+        if (c.is_accepted) item.accepted_answers_count += 1;
+        item.likes_received += Number(c.likes_count || 0);
+        item.reward_diamonds =
+          item.comments_count * 10 +
+          item.accepted_answers_count * 25 +
+          item.likes_received * 2;
+
+        contributorMap.set(authorId, item);
+      }
+
+      return Array.from(contributorMap.values()).sort(
+        (a, b) =>
+          b.comments_count - a.comments_count ||
+          b.likes_received - a.likes_received ||
+          b.accepted_answers_count - a.accepted_answers_count,
+      );
+    };
+
+    const weeklyComments = comments.filter((c) => {
+      if (!c?.created_at) return false;
+      const ts = new Date(c.created_at).getTime();
+      return !Number.isNaN(ts) && ts >= oneWeekAgoMs;
+    });
+
+    const weeklySorted = aggregate(weeklyComments);
+    const merged = [...weeklySorted];
+    if (merged.length < 3) {
+      const seenIds = new Set(merged.map((m) => m.user_id));
+      for (const fallbackMember of aggregate(comments)) {
+        if (!seenIds.has(fallbackMember.user_id)) {
+          merged.push(fallbackMember);
+          seenIds.add(fallbackMember.user_id);
+        }
+        if (merged.length >= 5) break;
+      }
+    }
+
+    return merged.slice(0, 5).map((member, index) => ({
+      rank: index + 1,
+      ...member,
+      comments_label: `${member.comments_count} bình luận`,
+      solves_label: `${member.comments_count} bình luận`,
+      diamonds_label: `+${member.reward_diamonds} 💎`,
+    }));
+  }
+
+  async getCommunityStats() {
+    try {
+      const publishedWhere: Prisma.ForumPostWhereInput = {
+        status: ForumPostStatus.PUBLISHED,
+      };
+
+      const [
+        totalPosts,
+        solvedPosts,
+        mathPosts,
+        totalComments,
+        acceptedCommentsCount,
+        totalReactions,
+        totalBookmarks,
+        aggregates,
+        allPublishedPosts,
+        topPostsRaw,
+        activeCommentsWithAuthors,
+      ] = await Promise.all([
+        this.prisma.forumPost.count({ where: publishedWhere }),
+        this.prisma.forumPost.count({
+          where: { ...publishedWhere, is_solved: true },
+        }),
+        this.prisma.forumPost.count({
+          where: { ...publishedWhere, has_math: true },
+        }),
+        this.prisma.forumComment.count({
+          where: { status: 'ACTIVE' },
+        }),
+        this.prisma.forumComment.count({
+          where: { status: 'ACTIVE', is_accepted: true },
+        }),
+        this.prisma.forumReaction.count(),
+        this.prisma.forumBookmark.count(),
+        this.prisma.forumPost.aggregate({
+          where: publishedWhere,
+          _sum: {
+            views_count: true,
+            likes_count: true,
+            comments_count: true,
+            bookmarks_count: true,
+          },
+        }),
+        this.prisma.forumPost.findMany({
+          where: publishedWhere,
+          select: {
+            subject: true,
+            grade: true,
+            is_solved: true,
+            tags: true,
+            likes_count: true,
+            views_count: true,
+          },
+        }),
+        this.prisma.forumPost.findMany({
+          where: {
+            ...publishedWhere,
+            is_pinned: false,
+          },
+          orderBy: [
+            { likes_count: 'desc' },
+            { views_count: 'desc' },
+            { comments_count: 'desc' },
+          ],
+          take: 5,
+          select: {
+            id: true,
+            slug: true,
+            title: true,
+            subject: true,
+            grade: true,
+            chapter_id: true,
+            chapter_name: true,
+            views_count: true,
+            likes_count: true,
+            comments_count: true,
+            bookmarks_count: true,
+            is_solved: true,
+            tags: true,
+            created_at: true,
+          },
+        }),
+        this.prisma.forumComment.findMany({
+          where: { status: 'ACTIVE' },
+          select: {
+            author_id: true,
+            is_accepted: true,
+            likes_count: true,
+            created_at: true,
+            author: {
+              select: {
+                id: true,
+                fullname: true,
+                avatar_url: true,
+                role: true,
+                student_profile: { select: { grade_level: true, points: true } },
+              },
             },
           },
-        },
-      }),
-    ]);
+        }),
+      ]);
 
-    const unsolvedPosts = Math.max(0, totalPosts - solvedPosts);
-    const solvedRatePercent =
-      totalPosts > 0
-        ? Number(((solvedPosts / totalPosts) * 100).toFixed(1))
-        : 0;
+      const unsolvedPosts = Math.max(0, totalPosts - solvedPosts);
+      const solvedRatePercent =
+        totalPosts > 0
+          ? Number(((solvedPosts / totalPosts) * 100).toFixed(1))
+          : 0;
 
-    // 1. Thống kê phân bố theo Môn học & Top Tag chủ đề nóng
-    const subjectStatsMap = new Map<
-      string,
-      { subject: string; slug: string; count: number; solved_count: number }
-    >();
-    const tagCountMap = new Map<
-      string,
-      { tag: string; count: number; total_likes: number; total_views: number }
-    >();
+      // 1. Thống kê phân bố theo Môn học & Top Tag chủ đề nóng
+      const subjectStatsMap = new Map<
+        string,
+        { subject: string; slug: string; count: number; solved_count: number }
+      >();
+      const tagCountMap = new Map<
+        string,
+        { tag: string; count: number; total_likes: number; total_views: number }
+      >();
 
-    for (const p of allPublishedPosts) {
-      const subj = this.normalizeSubjectDisplay(p.subject || 'Toán Học');
-      const subjEntry = subjectStatsMap.get(subj) || {
-        subject: subj,
-        slug: CANONICAL_SUBJECT_SLUG[subj] || this.slugifyVietnamese(subj),
-        count: 0,
-        solved_count: 0,
-      };
-      subjEntry.count += 1;
-      if (p.is_solved) subjEntry.solved_count += 1;
-      subjectStatsMap.set(subj, subjEntry);
+      for (const p of allPublishedPosts) {
+        const subj = this.normalizeSubjectDisplay(p.subject || 'Toán Học');
+        const subjEntry = subjectStatsMap.get(subj) || {
+          subject: subj,
+          slug: CANONICAL_SUBJECT_SLUG[subj] || this.slugifyVietnamese(subj),
+          count: 0,
+          solved_count: 0,
+        };
+        subjEntry.count += 1;
+        if (p.is_solved) subjEntry.solved_count += 1;
+        subjectStatsMap.set(subj, subjEntry);
 
-      if (Array.isArray(p.tags)) {
-        for (const rawTag of p.tags) {
-          const tagStr = String(rawTag).trim();
-          if (
-            !tagStr ||
-            tagStr.startsWith('Lớp ') ||
-            tagStr === 'GDPT 2018' ||
-            tagStr === 'Nội quy' ||
-            tagStr === 'Hướng dẫn'
-          ) {
-            continue;
+        if (Array.isArray(p.tags)) {
+          for (const rawTag of p.tags) {
+            const tagStr = String(rawTag).trim();
+            if (
+              !tagStr ||
+              tagStr.startsWith('Lớp ') ||
+              tagStr === 'GDPT 2018' ||
+              tagStr === 'Nội quy' ||
+              tagStr === 'Hướng dẫn'
+            ) {
+              continue;
+            }
+            const currentTag = tagCountMap.get(tagStr) || {
+              tag: tagStr,
+              count: 0,
+              total_likes: 0,
+              total_views: 0,
+            };
+            currentTag.count += 1;
+            currentTag.total_likes += p.likes_count || 0;
+            currentTag.total_views += p.views_count || 0;
+            tagCountMap.set(tagStr, currentTag);
           }
-          const currentTag = tagCountMap.get(tagStr) || {
-            tag: tagStr,
-            count: 0,
-            total_likes: 0,
-            total_views: 0,
-          };
-          currentTag.count += 1;
-          currentTag.total_likes += p.likes_count || 0;
-          currentTag.total_views += p.views_count || 0;
-          tagCountMap.set(tagStr, currentTag);
         }
       }
-    }
 
-    const subjectBreakdown = Array.from(subjectStatsMap.values()).sort(
-      (a, b) => b.count - a.count,
-    );
+      const subjectBreakdown = Array.from(subjectStatsMap.values()).sort(
+        (a, b) => b.count - a.count,
+      );
 
-    const hotTags = Array.from(tagCountMap.values())
-      .sort(
-        (a, b) =>
-          b.count - a.count ||
-          b.total_likes - a.total_likes ||
-          b.total_views - a.total_views,
-      )
-      .slice(0, 8);
+      const hotTags = Array.from(tagCountMap.values())
+        .sort(
+          (a, b) =>
+            b.count - a.count ||
+            b.total_likes - a.total_likes ||
+            b.total_views - a.total_views,
+        )
+        .slice(0, 8);
 
-    // 2. Xếp hạng Top Thành Viên Tích Cực (Top Helpers cột phải trang Diễn đàn)
-    const contributorMap = new Map<
-      string,
-      {
-        user_id: string;
-        name: string;
-        avatar_url: string | null;
-        role: string;
-        answers_count: number;
-        accepted_answers_count: number;
-        likes_received: number;
-        reward_diamonds: number;
-      }
-    >();
+      // 2. Xếp hạng Top Thành Viên Tích Cực bình luận trong Diễn đàn
+      const topContributors = this.buildTopContributorsFromComments(
+        activeCommentsWithAuthors,
+      );
 
-    for (const c of activeCommentsWithAuthors) {
-      if (!c.author) continue;
-      const roleLabel =
-        c.author.role === SystemRole.SUPER_ADMIN
-          ? 'Ban Quản Trị Schoolify'
-          : c.author.student_profile?.grade_level || 'Học sinh THPT';
-
-      const item = contributorMap.get(c.author_id) || {
-        user_id: c.author.id,
-        name: c.author.fullname,
-        avatar_url: c.author.avatar_url,
-        role: roleLabel,
-        answers_count: 0,
-        accepted_answers_count: 0,
-        likes_received: 0,
-        reward_diamonds: 0,
+      return {
+        overview: {
+          total_questions: totalPosts,
+          solved_questions: solvedPosts,
+          unsolved_questions: unsolvedPosts,
+          solved_rate_percent: solvedRatePercent,
+          math_katex_questions: mathPosts,
+          total_comments: totalComments,
+          accepted_solutions: acceptedCommentsCount,
+          total_views: aggregates._sum.views_count || 0,
+          total_likes: aggregates._sum.likes_count || 0,
+          total_reactions: totalReactions,
+          total_bookmarks: totalBookmarks,
+        },
+        hot_topics: topPostsRaw,
+        hot_tags: hotTags,
+        subject_breakdown: subjectBreakdown,
+        top_contributors: topContributors,
+        source: 'database' as const,
       };
+    } catch (error) {
+      this.logger.warn(
+        `[ForumPostsService] DB offline fallback cho getCommunityStats: ${error}`,
+      );
+      const uniquePosts = new Map<string, any>();
+      for (const p of this.mockPostsStore.values()) {
+        if (!p || p.status === ForumPostStatus.DELETED) continue;
+        uniquePosts.set(String(p.id || p.slug), p);
+      }
+      const posts = Array.from(uniquePosts.values());
+      const offlineComments = this.forumService?.getOfflineActiveComments() || [];
+      const topContributors =
+        this.buildTopContributorsFromComments(offlineComments);
 
-      item.answers_count += 1;
-      if (c.is_accepted) item.accepted_answers_count += 1;
-      item.likes_received += c.likes_count || 0;
-      item.reward_diamonds =
-        item.accepted_answers_count * 25 + item.answers_count * 10;
-
-      contributorMap.set(c.author_id, item);
+      const solvedPosts = posts.filter((p) => Boolean(p.is_solved)).length;
+      const totalPosts = posts.length;
+      return {
+        overview: {
+          total_questions: totalPosts,
+          solved_questions: solvedPosts,
+          unsolved_questions: Math.max(0, totalPosts - solvedPosts),
+          solved_rate_percent:
+            totalPosts > 0
+              ? Number(((solvedPosts / totalPosts) * 100).toFixed(1))
+              : 0,
+          math_katex_questions: posts.filter((p) => Boolean(p.has_math)).length,
+          total_comments: offlineComments.length,
+          accepted_solutions: offlineComments.filter((c) => c.is_accepted).length,
+          total_views: posts.reduce((acc, p) => acc + Number(p.views_count || 0), 0),
+          total_likes: posts.reduce((acc, p) => acc + Number(p.likes_count || 0), 0),
+          total_reactions: 0,
+          total_bookmarks: 0,
+        },
+        hot_topics: posts
+          .filter((p) => !p.is_pinned)
+          .sort(
+            (a, b) =>
+              Number(b.likes_count || 0) - Number(a.likes_count || 0) ||
+              Number(b.views_count || 0) - Number(a.views_count || 0),
+          )
+          .slice(0, 5),
+        hot_tags: [],
+        subject_breakdown: [],
+        top_contributors: topContributors,
+        source: 'offline' as const,
+      };
     }
-
-    const topContributors = Array.from(contributorMap.values())
-      .sort(
-        (a, b) =>
-          b.accepted_answers_count - a.accepted_answers_count ||
-          b.answers_count - a.answers_count ||
-          b.likes_received - a.likes_received,
-      )
-      .slice(0, 5)
-      .map((member, index) => ({
-        rank: index + 1,
-        ...member,
-        solves_label: `${member.accepted_answers_count || member.answers_count} bài giải`,
-        diamonds_label: `+${member.reward_diamonds} 💎`,
-      }));
-
-    return {
-      overview: {
-        total_questions: totalPosts,
-        solved_questions: solvedPosts,
-        unsolved_questions: unsolvedPosts,
-        solved_rate_percent: solvedRatePercent,
-        math_katex_questions: mathPosts,
-        total_comments: totalComments,
-        accepted_solutions: acceptedCommentsCount,
-        total_views: aggregates._sum.views_count || 0,
-        total_likes: aggregates._sum.likes_count || 0,
-        total_reactions: totalReactions,
-        total_bookmarks: totalBookmarks,
-      },
-      hot_topics: topPostsRaw,
-      hot_tags: hotTags,
-      subject_breakdown: subjectBreakdown,
-      top_contributors: topContributors,
-    };
   }
 }
