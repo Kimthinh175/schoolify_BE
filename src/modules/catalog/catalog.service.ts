@@ -1272,6 +1272,7 @@ export class CatalogService {
       search?: string;
       fromDate?: string;
       toDate?: string;
+      packageType?: string;
     },
   ) {
     const safeLimit = Math.min(50, Math.max(1, Number(options?.limit) || 10));
@@ -1280,6 +1281,7 @@ export class CatalogService {
     const rawSearch = String(options?.search || '').trim();
     const rawFromDate = String(options?.fromDate || '').trim();
     const rawToDate = String(options?.toDate || '').trim();
+    const packageTypeFilter = String(options?.packageType || 'ALL').trim().toUpperCase();
 
     if (!userId) {
       return {
@@ -1383,9 +1385,18 @@ export class CatalogService {
 
     const searchNeedle = normalizeText(rawSearch);
 
-    // Lọc theo từ khóa tìm kiếm trước để badge đếm từng tab phản ánh đúng kết quả tìm kiếm
+    // Lọc theo loại gói (VIP / PRO) + từ khóa tìm kiếm trước để badge đếm từng tab phản ánh đúng kết quả
+    const packageMatched =
+      packageTypeFilter === 'VIP' || packageTypeFilter === 'PRO'
+        ? normalized.filter((item: any) => {
+            const nameNorm = normalizeText(item.item_name_snapshot);
+            const isVip = nameNorm.includes('vip') || nameNorm.includes('thu khoa');
+            return packageTypeFilter === 'VIP' ? isVip : !isVip;
+          })
+        : normalized;
+
     const searchMatched = searchNeedle
-      ? normalized.filter((item: any) => {
+      ? packageMatched.filter((item: any) => {
           const haystack = normalizeText(
             [
               item.code,

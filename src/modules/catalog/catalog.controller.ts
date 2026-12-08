@@ -193,6 +193,7 @@ export class CatalogController {
     @Query('search') search?: string,
     @Query('fromDate') fromDate?: string,
     @Query('toDate') toDate?: string,
+    @Query('packageType') packageType?: string,
   ) {
     const data = await this.catalogService.listMyOrders(req?.user?.id, {
       page: page ? Number(page) : 1,
@@ -201,6 +202,7 @@ export class CatalogController {
       search,
       fromDate,
       toDate,
+      packageType,
     });
     return {
       success: true,
