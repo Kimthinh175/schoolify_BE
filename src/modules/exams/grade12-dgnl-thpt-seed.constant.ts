@@ -1,4 +1,4 @@
-import { BloomLevel, PrismaClient, QuestionFormat, QuestionType } from '@prisma/client';
+import { BloomLevel, PrismaClient, QuestionFormat } from '@prisma/client';
 
 export interface Grade12ExamSeedItem {
   id: string;
@@ -849,22 +849,6 @@ export async function ensureGrade12DgnlThptBankSeeded(prisma: PrismaClient): Pro
 
   let upserted = 0;
   for (const item of GRADE12_DGNL_THPT_SEED_ITEMS) {
-    const qType =
-      item.questionFormat === QuestionFormat.TRUE_FALSE
-        ? QuestionType.TRUE_FALSE
-        : item.questionFormat === QuestionFormat.SHORT_ANSWER
-          ? QuestionType.SINGLE_CHOICE
-          : QuestionType.MULTIPLE_CHOICE;
-
-    const cognitiveTag =
-      item.bloomLevel === BloomLevel.NHAN_BIET
-        ? 'Nhận biết'
-        : item.bloomLevel === BloomLevel.VAN_DUNG
-          ? 'Vận dụng'
-          : item.bloomLevel === BloomLevel.VAN_DUNG_CAO
-            ? 'Vận dụng cao'
-            : 'Thông hiểu';
-
     await prisma.question.upsert({
       where: { id: item.id },
       update: {
@@ -873,9 +857,7 @@ export async function ensureGrade12DgnlThptBankSeeded(prisma: PrismaClient): Pro
         chapter_id: item.chapterId,
         bloom_level: item.bloomLevel,
         question_format: item.questionFormat,
-        type: qType,
         topic_tag: item.topicTag,
-        cognitive_tag: cognitiveTag,
         trap_tag: item.trapTag,
         title: item.title,
         question: item.question,
@@ -890,9 +872,7 @@ export async function ensureGrade12DgnlThptBankSeeded(prisma: PrismaClient): Pro
         chapter_id: item.chapterId,
         bloom_level: item.bloomLevel,
         question_format: item.questionFormat,
-        type: qType,
         topic_tag: item.topicTag,
-        cognitive_tag: cognitiveTag,
         trap_tag: item.trapTag,
         title: item.title,
         question: item.question,

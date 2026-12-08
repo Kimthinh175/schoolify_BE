@@ -66,6 +66,7 @@ export class NotificationsController {
     const data = await this.notificationsService.listForUser(
       user.id,
       limit ? parseInt(limit, 10) : 40,
+      user?.role,
     );
     return {
       success: true,

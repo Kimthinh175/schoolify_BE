@@ -6,12 +6,23 @@ import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
+import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
+import { OtpRateLimiter } from './otp-rate-limiter';
 
 describe('AuthModule (Unit Tests)', () => {
   let controller: AuthController;
   let service: AuthService;
-  let usersService: jest.Mocked<Partial<UsersService>>;
-  let jwtService: jest.Mocked<Partial<JwtService>>;
+  let usersService: {
+    findByEmail: jest.Mock;
+    findById: jest.Mock;
+    create: jest.Mock;
+    updateLastLogin: jest.Mock;
+    loginWithOtp: jest.Mock;
+  };
+  let jwtService: {
+    signAsync: jest.Mock;
+  };
 
   const mockUser = {
     id: 'user-uuid-123',
@@ -36,6 +47,7 @@ describe('AuthModule (Unit Tests)', () => {
       findById: jest.fn(),
       create: jest.fn(),
       updateLastLogin: jest.fn(),
+      loginWithOtp: jest.fn(),
     };
 
     jwtService = {
@@ -181,6 +193,136 @@ describe('AuthModule (Unit Tests)', () => {
 
       expect(result.user.email).toBe(mockUser.email);
       expect((result.user as any).password_hash).toBeUndefined();
+    });
+  });
+
+  describe('Firebase Phone OTP Flow (POST /auth/firebase-phone)', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    const b64url = (obj: any) =>
+      Buffer.from(JSON.stringify(obj), 'utf8')
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/g, '');
+
+    const signFirebaseJwt = (payloadOverrides: Record<string, any> = {}, kid = 'kid-test-1') => {
+      const now = Math.floor(Date.now() / 1000);
+      const header = b64url({ alg: 'RS256', kid });
+      const payload = b64url({
+        aud: 'schoolify-firebase-proj',
+        iss: 'https://securetoken.google.com/schoolify-firebase-proj',
+        sub: 'firebase-uid-999',
+        iat: now - 10,
+        auth_time: now - 10,
+        exp: now + 3600,
+        phone_number: '+84987654321',
+        firebase: { sign_in_provider: 'phone' },
+        ...payloadOverrides,
+      });
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${payload}`);
+      signer.end();
+      const sig = signer
+        .sign(privateKey)
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/g, '');
+      return `${header}.${payload}.${sig}`;
+    };
+
+    const getCerts = async () => ({ 'kid-test-1': publicKey });
+
+    it('verifies a valid RS256 Firebase Phone ID token and logs in normalized VN phone', async () => {
+      const prevProj = process.env.FIREBASE_PROJECT_ID;
+      process.env.FIREBASE_PROJECT_ID = 'schoolify-firebase-proj';
+      try {
+        usersService.loginWithOtp.mockResolvedValueOnce(mockUser as any);
+        const token = signFirebaseJwt();
+
+        const res = await service.firebasePhoneLogin({ idToken: token }, { getCerts });
+
+        expect(usersService.loginWithOtp).toHaveBeenCalledWith('0987654321');
+        expect(res.phone).toBe('0987654321');
+        expect(res.accessToken).toBe('mock-jwt-token-12345');
+        expect(res.user.id).toBe(mockUser.id);
+      } finally {
+        process.env.FIREBASE_PROJECT_ID = prevProj;
+      }
+    });
+
+    it('rejects expired, tampered, wrong-project, or non-phone Firebase tokens', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const expired = signFirebaseJwt({ exp: now - 120 });
+      const wrongAud = signFirebaseJwt({ aud: 'other-project' });
+      const nonPhone = signFirebaseJwt({ firebase: { sign_in_provider: 'google.com' } });
+      const valid = signFirebaseJwt();
+      const tampered = valid.slice(0, -4) + 'AAAA';
+
+      await expect(
+        verifyFirebasePhoneIdToken(expired, 'schoolify-firebase-proj', { getCerts }),
+      ).rejects.toThrow(UnauthorizedException);
+      await expect(
+        verifyFirebasePhoneIdToken(wrongAud, 'schoolify-firebase-proj', { getCerts }),
+      ).rejects.toThrow(UnauthorizedException);
+      await expect(
+        verifyFirebasePhoneIdToken(nonPhone, 'schoolify-firebase-proj', { getCerts }),
+      ).rejects.toThrow(UnauthorizedException);
+      await expect(
+        verifyFirebasePhoneIdToken(tampered, 'schoolify-firebase-proj', { getCerts }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('OTP Rate Limiter (30s cooldown, >2 sends -> 10m lockout)', () => {
+    it('enforces 30s after 1st send, 10-minute lockout after 2nd send, and resets after 10 minutes', () => {
+      const limiter = new OtpRateLimiter();
+      const t0 = 1_700_000_000_000;
+
+      // Attempt 1 -> allowed, must wait 30s
+      const r1 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0);
+      expect(r1.allowed).toBe(true);
+      expect(r1.attempt).toBe(1);
+      expect(r1.nextCooldownSeconds).toBe(30);
+      expect(r1.lockedForTenMinutes).toBe(false);
+
+      // Retry after 15s -> blocked (429, 15s remaining)
+      try {
+        limiter.checkAndConsume('+84987654321', '1.2.3.4', t0 + 15_000);
+        fail('Expected 429 Too Many Requests');
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse().retryAfterSeconds).toBe(15);
+        expect(err.getResponse().locked).toBe(false);
+      }
+
+      // Attempt 2 after 31s -> allowed, now triggers 10-minute (600s) lockout
+      const r2 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 31_000);
+      expect(r2.allowed).toBe(true);
+      expect(r2.attempt).toBe(2);
+      expect(r2.nextCooldownSeconds).toBe(600);
+      expect(r2.lockedForTenMinutes).toBe(true);
+
+      // Attempt 3 after 2 minutes (t0 + 151s) -> blocked for remaining 8 minutes (480s)
+      try {
+        limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 151_000);
+        fail('Expected 429 lockout');
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(429);
+        expect(err.getResponse().locked).toBe(true);
+        expect(err.getResponse().retryAfterSeconds).toBe(480);
+      }
+
+      // After 10 minutes from attempt 2 (t0 + 632s) -> fresh cycle allowed
+      const r3 = limiter.checkAndConsume('0987654321', '1.2.3.4', t0 + 632_000);
+      expect(r3.allowed).toBe(true);
+      expect(r3.attempt).toBe(1);
+      expect(r3.nextCooldownSeconds).toBe(30);
     });
   });
 });

@@ -41,21 +41,6 @@ enum BillingCycle {
   LIFETIME
 }
 
-enum SubscriptionStatus {
-  TRIALING
-  ACTIVE
-  EXPIRED
-  CANCELED
-  UPGRADED
-}
-
-enum QuestionType {
-  MULTIPLE_CHOICE
-  SINGLE_CHOICE
-  ESSAY
-  TRUE_FALSE
-}
-
 enum QuestionFormat {
   SINGLE_CHOICE  // Trắc nghiệm 4 chọn 1 (0.25đ/câu)
   MULTI_CHOICE   // Chọn nhiều đáp án đúng
@@ -76,6 +61,7 @@ enum StoreItemType {
   BADGE
   THEME
   OTHER
+  FRAME
 }
 
 enum SubmissionStatus {
@@ -165,24 +151,20 @@ model User {
   updated_at    DateTime   @updatedAt
 
   student_profile            StudentProfile?
-  orders_purchased           Order[]                @relation("OrderBuyer")
-  orders_sold                Order[]                @relation("OrderSeller")
-  created_packages           SubscriptionPackage[]
-  question_banks             QuestionBank[]
-  store_items                StoreItem[]
-  question_reports_submitted QuestionBugReport[]   @relation("QuestionReportReporter")
-  question_reports_resolved  QuestionBugReport[]   @relation("QuestionReportResolver")
-  forum_posts             ForumPost[]            @relation("ForumPostAuthor")
-  forum_comments          ForumComment[]         @relation("ForumCommentAuthor")
-  forum_replies_received  ForumComment[]         @relation("ForumCommentReplyToUser")
-  forum_reactions         ForumReaction[]
-  forum_reports_submitted ForumReport[]          @relation("ForumReportReporter")
-  forum_reports_resolved  ForumReport[]          @relation("ForumReportResolver")
-  forum_bookmarks         ForumBookmark[]
-  user_achievements       UserAchievement[]
-  notification_preference UserNotificationPreference?
+  orders_purchased           Order[]                     @relation("OrderBuyer")
+  question_reports_submitted QuestionBugReport[]         @relation("QuestionReportReporter")
+  question_reports_resolved  QuestionBugReport[]         @relation("QuestionReportResolver")
+  forum_posts                ForumPost[]                 @relation("ForumPostAuthor")
+  forum_comments             ForumComment[]              @relation("ForumCommentAuthor")
+  forum_replies_received     ForumComment[]              @relation("ForumCommentReplyToUser")
+  forum_reactions            ForumReaction[]
+  forum_reports_submitted    ForumReport[]               @relation("ForumReportReporter")
+  forum_reports_resolved     ForumReport[]               @relation("ForumReportResolver")
+  forum_bookmarks            ForumBookmark[]
+  user_achievements          UserAchievement[]
+  user_review                UserReview?
+  notification_preference    UserNotificationPreference?
   notification_issue_reports NotificationIssueReport[]
-  user_review             UserReview?
 
   @@index([google_id])
   @@map("users")
@@ -197,6 +179,7 @@ model StudentProfile {
   province              String?   @db.VarChar(120)
   bio                   String?   @db.Text
   equipped_frame        String?   @db.VarChar(120)
+  equipped_avatar_frame String?   @db.VarChar(60)
   points                Float     @default(0)
   exam_points           Int       @default(9)
   last_daily_grant_date String?   @db.VarChar(20)
@@ -222,84 +205,34 @@ model StudentProfile {
 // ----------------------------------------------------
 
 model SubscriptionPackage {
-  id                     String       @id @default(uuid())
-  creator_id             String?
-  name                   String
-  description            String?
-  price                  Decimal      @db.Decimal(10, 2)
-  billing_cycle          BillingCycle @default(MONTHLY)
-  duration_days          Int?
-  max_teachers           Int          @default(0)
-  max_students_total     Int          @default(0)
-  max_classes            Int          @default(0)
-  max_students_per_class Int          @default(0)
-  storage_limit_gb       Int          @default(0)
-  can_sell_courses       Boolean      @default(false)
-  is_active              Boolean      @default(true)
-  features               Json?
-  custom_features        Json?
-  created_at             DateTime     @default(now())
-  updated_at             DateTime     @updatedAt
+  id            String       @id @default(uuid())
+  name          String
+  description   String?
+  price         Decimal      @db.Decimal(10, 2)
+  billing_cycle BillingCycle @default(MONTHLY)
+  duration_days Int?
+  is_active     Boolean      @default(true)
+  features      Json?
+  created_at    DateTime     @default(now())
+  updated_at    DateTime     @updatedAt
 
-  creator User?   @relation(fields: [creator_id], references: [id], onDelete: SetNull)
-  orders  Order[]
+  orders Order[]
 
   @@map("subscription_packages")
-}
-
-// ----------------------------------------------------
-// CATEGORIES
-// ----------------------------------------------------
-
-model Category {
-  id         String   @id @default(uuid())
-  name       String
-  slug       String   @unique
-  parent_id  String?
-  status     String?  @default("ACTIVE")
-  sort_order Int      @default(0)
-  created_at DateTime @default(now())
-  updated_at DateTime @updatedAt
-
-  parent      Category?   @relation("CategoryHierarchy", fields: [parent_id], references: [id], onDelete: SetNull)
-  children    Category[]  @relation("CategoryHierarchy")
-  forum_posts ForumPost[]
-
-  @@index([parent_id])
-  @@map("categories")
 }
 
 // ----------------------------------------------------
 // QUESTIONS & EXAMS
 // ----------------------------------------------------
 
-model QuestionBank {
-  id         String   @id @default(uuid())
-  title      String
-  owner_id   String?
-  is_premium Boolean  @default(false)
-  created_at DateTime @default(now())
-  updated_at DateTime @updatedAt
-
-  owner            User?            @relation(fields: [owner_id], references: [id], onDelete: SetNull)
-  questions        Question[]
-  exam_submissions ExamSubmission[]
-
-  @@index([owner_id])
-  @@map("question_banks")
-}
-
 model Question {
   id              String          @id @default(uuid())
-  bank_id         String?
   chapter_id      Int? // Chương SGK
-  subject         String? // "toan-hoc", "vat-ly"...
+  subject         String? // "toan-hoc", "tin-hoc"...
   grade           Int? // Khối 1 - 12
   bloom_level     BloomLevel?     @default(THONG_HIEU)
   question_format QuestionFormat? @default(SINGLE_CHOICE)
-  type            QuestionType?   @default(MULTIPLE_CHOICE)
   topic_tag       String? // Chuyên đề / Dạng bài cụ thể (GDPT 2018)
-  cognitive_tag   String? // Nhận biết | Thông hiểu | Vận dụng | Vận dụng cao
   trap_tag        String? // Bẫy sai lầm phổ biến (Trap Tag)
   title           String?
   question        String          @db.Text
@@ -308,11 +241,8 @@ model Question {
   default_points  Decimal?        @default(0.25) @db.Decimal(4, 2)
   created_at      DateTime        @default(now())
 
-  bank               QuestionBank?      @relation(fields: [bank_id], references: [id], onDelete: SetNull)
-  answers            Answer[]
-  submission_answers SubmissionAnswer[]
+  answers Answer[]
 
-  @@index([bank_id])
   @@index([subject, grade, bloom_level])
   @@index([subject, grade, chapter_id, bloom_level, topic_tag, id])
   @@index([topic_tag])
@@ -324,12 +254,10 @@ model Answer {
   question_id String
   content     String  @db.Text
   explain     String? @db.Text
-  img_url     String? @db.Text
   is_answer   Boolean @default(false)
   sub_label   String? // 'a', 'b', 'c', 'd' (dành cho Đúng/Sai 4 ý con)
 
-  question           Question           @relation(fields: [question_id], references: [id], onDelete: Cascade)
-  submission_answers SubmissionAnswer[]
+  question Question @relation(fields: [question_id], references: [id], onDelete: Cascade)
 
   @@index([question_id])
   @@map("answers")
@@ -343,48 +271,21 @@ model ExamSubmission {
   id                 String           @id @default(uuid())
   attempt_token      String?          @unique @db.VarChar(64)
   student_id         String
-  bank_id            String?
   exam_title         String?          @db.VarChar(255)
-  exam_type          String?          @default("STANDARD") // 'STANDARD' | 'OLYMPIAD'
+  exam_type          String?          @default("STANDARD") // 'STANDARD' | 'OLYMPIAD' | 'DIAGNOSTIC'
   status             SubmissionStatus @default(IN_PROGRESS)
   score              Decimal?         @db.Decimal(5, 2)
   total_points       Decimal?         @default(10.00) @db.Decimal(5, 2)
   time_spent_seconds Int?             @default(0)
   started_at         DateTime         @default(now())
   submitted_at       DateTime?
-  graded_at          DateTime?
   snapshot_data      Json? // JSONB: Lưu trọn vẹn toàn bộ bài thi + lời giải để FE mở modal tức thì
 
-  student StudentProfile     @relation(fields: [student_id], references: [id], onDelete: Cascade)
-  bank    QuestionBank?      @relation(fields: [bank_id], references: [id], onDelete: SetNull)
-  answers SubmissionAnswer[]
+  student StudentProfile @relation(fields: [student_id], references: [id], onDelete: Cascade)
 
   @@index([student_id])
-  @@index([bank_id])
   @@index([submitted_at])
   @@map("exam_submissions")
-}
-
-model SubmissionAnswer {
-  id                  String   @id @default(uuid())
-  submission_id       String
-  question_id         String
-  selected_answer_id  String?
-  student_text_answer String?  @db.Text // Điền số / Trả lời ngắn / Tự luận
-  sub_answers_json    Json? // JSONB: Lưu lựa chọn a: true, b: false... của câu Đúng/Sai 4 ý
-  text_answer         String?  @db.Text
-  is_correct          Boolean?
-  points_earned       Decimal? @db.Decimal(5, 2)
-  teacher_feedback    String?  @db.Text
-
-  submission      ExamSubmission @relation(fields: [submission_id], references: [id], onDelete: Cascade)
-  question        Question       @relation(fields: [question_id], references: [id], onDelete: Cascade)
-  selected_answer Answer?        @relation(fields: [selected_answer_id], references: [id], onDelete: SetNull)
-
-  @@index([submission_id])
-  @@index([question_id])
-  @@index([selected_answer_id])
-  @@map("submission_answers")
 }
 
 // ----------------------------------------------------
@@ -393,7 +294,7 @@ model SubmissionAnswer {
 
 model StoreItem {
   id          String         @id @default(uuid())
-  user_id     String?
+  slug        String?
   type        StoreItemType? @default(OTHER)
   name        String
   description String?
@@ -401,14 +302,13 @@ model StoreItem {
   stock       Int            @default(0)
   image_url   String?
   status      ItemStatus     @default(ACTIVE)
-  expired     DateTime?
+  meta        Json?
   created_at  DateTime       @default(now())
   updated_at  DateTime       @updatedAt
 
-  user      User?              @relation(fields: [user_id], references: [id], onDelete: SetNull)
   inventory StudentInventory[]
 
-  @@index([user_id])
+  @@index([slug])
   @@map("store_items")
 }
 
@@ -442,16 +342,13 @@ model Order {
   item_price_snapshot Decimal            @db.Decimal(10, 2)
   status              OrderStatus        @default(PENDING)
   payment_method      PaymentMethod      @default(BANK)
-  seller_id           String?
   created_at          DateTime           @default(now())
   updated_at          DateTime           @updatedAt
 
   user         User                 @relation("OrderBuyer", fields: [user_id], references: [id], onDelete: Cascade)
-  seller       User?                @relation("OrderSeller", fields: [seller_id], references: [id], onDelete: SetNull)
   subscription SubscriptionPackage? @relation(fields: [subscription_id], references: [id], onDelete: SetNull)
 
   @@index([user_id])
-  @@index([seller_id])
   @@map("orders")
 }
 
@@ -473,35 +370,6 @@ model Notification {
   @@index([user_id])
   @@index([is_read])
   @@map("notifications")
-}
-
-model UserNotificationPreference {
-  user_id          String   @id
-  muted_categories String[] @default([])
-  updated_at       DateTime @updatedAt
-
-  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-
-  @@map("user_notification_preferences")
-}
-
-model NotificationIssueReport {
-  id                    String   @id @default(uuid())
-  user_id               String
-  notification_id       String   @db.VarChar(128)
-  notification_title    String   @db.Text
-  notification_message  String?  @db.Text
-  notification_category String   @db.VarChar(32)
-  issue_type            String   @db.VarChar(255)
-  details               String?  @db.Text
-  status                String   @default("OPEN") @db.VarChar(32)
-  created_at            DateTime @default(now())
-
-  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
-
-  @@index([user_id])
-  @@index([status])
-  @@map("notification_issue_reports")
 }
 
 // ----------------------------------------------------
@@ -546,21 +414,6 @@ model ChatSession {
   @@index([sessionKey])
   @@index([expiresAt])
   @@map("chat_sessions")
-}
-
-model SemanticCheckpointLog {
-  id                String   @id @default(uuid())
-  question_id       String?
-  student_answer    String   @db.Text
-  rubric_checkpoint String   @db.Text
-  matched_sentence  String?  @db.Text
-  vector_similarity Float?
-  is_correct        Boolean
-  explanation       String?  @db.Text
-  created_at        DateTime @default(now())
-
-  @@index([question_id])
-  @@map("semantic_checkpoint_logs")
 }
 
 model ExamPointLog {
@@ -764,7 +617,6 @@ model StudentChapterProgress {
   medium_best_score   Float    @default(0)
   advanced_completed         Boolean  @default(false)
   advanced_best_score        Float    @default(0)
-  unlocked_manually          Boolean  @default(false)                // Tương thích ngược (Cơ bản)
   basic_unlocked_manually    Boolean  @default(false)                // Nhảy cóc chương ở lộ trình Cơ bản
   medium_unlocked_manually   Boolean  @default(false)                // Nhảy cóc chương ở lộ trình Trung bình
   advanced_unlocked_manually Boolean  @default(false)                // Nhảy cóc chương ở lộ trình Nâng cao
@@ -854,11 +706,9 @@ model StudentPoolCursor {
 model ForumPost {
   id                  String          @id @default(uuid())
   author_id           String
-  category_id         String?
   title               String          @db.VarChar(500)
   slug                String?         @unique @db.VarChar(550)
   content             String          @db.Text // Nội dung gốc Markdown + LaTeX ($...$ inline, $$...$$ block)
-  content_format      String          @default("MARKDOWN_LATEX") @db.VarChar(30) // MARKDOWN_LATEX | PLAIN_TEXT | HTML
   content_plain       String?         @db.Text // Bản text đã lược bỏ công thức -> phục vụ tìm kiếm / preview / SEO
   has_math            Boolean         @default(false) // true nếu content chứa công thức LaTeX -> FE bật KaTeX/MathJax
   subject             String?         @db.VarChar(120) // e.g. "Toán Học", "Vật Lý", "toan-hoc"...
@@ -881,14 +731,12 @@ model ForumPost {
   updated_at          DateTime        @updatedAt
 
   author    User            @relation("ForumPostAuthor", fields: [author_id], references: [id], onDelete: Cascade)
-  category  Category?       @relation(fields: [category_id], references: [id], onDelete: SetNull)
   comments  ForumComment[]
   reactions ForumReaction[]
   reports   ForumReport[]
   bookmarks ForumBookmark[]
 
   @@index([author_id])
-  @@index([category_id])
   @@index([subject, grade])
   @@index([subject, grade, chapter_id])
   @@index([status, is_pinned, created_at])
@@ -1012,34 +860,29 @@ enum NewsStatus {
   ARCHIVED
 }
 
-model NewsCategory {
-  id              String   @id @default(uuid())
-  parent_id       String?
-  name            String
-  slug            String   @unique
-  description     String?  @db.Text
-  icon            String?
-  color           String?
-  cover_image_url String?
-  order_index     Int      @default(0)
-  is_active       Boolean  @default(true)
-  is_featured     Boolean  @default(false)
-  meta_title      String?
-  meta_description String? @db.Text
-  meta_keywords   String[] @default([])
-  canonical_url   String?
-  og_image_url    String?
-  is_indexable    Boolean  @default(true)
-  created_at      DateTime @default(now())
-  updated_at      DateTime @updatedAt
+model Category {
+  id               String   @id @default(uuid())
+  name             String
+  slug             String   @unique
+  description      String?  @db.Text
+  icon             String?
+  color            String?
+  cover_image_url  String?
+  order_index      Int      @default(0)
+  is_active        Boolean  @default(true)
+  is_featured      Boolean  @default(false)
+  meta_title       String?
+  meta_description String?  @db.Text
+  canonical_url    String?
+  og_image_url     String?
+  is_indexable     Boolean  @default(true)
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
 
-  parent   NewsCategory?  @relation("NewsCategoryHierarchy", fields: [parent_id], references: [id], onDelete: SetNull)
-  children NewsCategory[] @relation("NewsCategoryHierarchy")
   articles NewsArticle[]
 
-  @@index([parent_id])
   @@index([is_active, order_index])
-  @@map("news_categories")
+  @@map("categories")
 }
 
 model NewsArticle {
@@ -1059,27 +902,17 @@ model NewsArticle {
   word_count           Int        @default(0)
   view_count           Int        @default(0)
   like_count           Int        @default(0)
-  share_count          Int        @default(0)
-  bookmark_count       Int        @default(0)
   tags                 String[]   @default([])
   grade_levels         Int[]      @default([])
-  subject_slugs        String[]   @default([])
-  target_roles         String[]   @default([])
   search_text          String?    @db.Text
-  related_article_ids  String[]   @default([])
   meta_title           String?
   meta_description     String?    @db.Text
-  meta_keywords        String[]   @default([])
   focus_keyword        String?
   canonical_url        String?
-  og_title             String?
-  og_description       String?    @db.Text
   og_image_url         String?
-  structured_data      Json?
   is_indexable         Boolean    @default(true)
   author_id            String?
   author_name          String     @default("Ban Biên Tập Schoolify")
-  author_avatar        String?
   author_role          String?
   author_bio           String?    @db.Text
   source_name          String?
@@ -1088,17 +921,13 @@ model NewsArticle {
   is_featured          Boolean    @default(false)
   is_pinned            Boolean    @default(false)
   is_breaking          Boolean    @default(false)
-  allow_comments       Boolean    @default(true)
-  reviewer_id          String?
-  rejected_reason      String?    @db.Text
   published_at         DateTime?
   scheduled_at         DateTime?
-  last_edited_by       String?
   created_at           DateTime   @default(now())
   updated_at           DateTime   @updatedAt
   deleted_at           DateTime?
 
-  category NewsCategory @relation(fields: [category_id], references: [id], onDelete: Restrict)
+  category Category @relation(fields: [category_id], references: [id], onDelete: Restrict)
 
   @@index([category_id, status])
   @@index([status, is_pinned, published_at])
@@ -1170,17 +999,18 @@ model SeasonDistributionLog {
 // ----------------------------------------------------
 
 model Achievement {
-  id              String   @id @default(uuid())
-  code            String   @unique
-  title           String
-  description     String
-  icon            String   @default("🏆")
-  category        String   @default("EXAM") // EXAM | SCORE | STREAK | FORUM
-  rule_type       String   // EXAM_COUNT | PERFECT_SCORE | HIGH_SCORE_COUNT | FORUM_COMMENT_COUNT | DAILY_CLAIM
-  threshold       Int      @default(1)
-  reward_diamonds Int      @default(10)
-  is_active       Boolean  @default(true)
-  created_at      DateTime @default(now())
+  id           String   @id @default(uuid())
+  code         String   @unique
+  title        String
+  description  String
+  icon         String   @default("🏆")
+  category     String   @default("EXAM") // TIER | EXAM | SCORE | STREAK | FORUM | LEARNING | LEADERBOARD | SPECIAL
+  rule_type    String   // TIER_BRONZE..TIER_LEGENDARY | EXAM_COUNT | PERFECT_SCORE | HIGH_SCORE_COUNT | FORUM_COMMENT_COUNT | DAILY_CLAIM | CUSTOM
+  threshold    Int      @default(1)
+  reward_type  String   @default("GEM") // LIGHTNING | GEM
+  reward_value Int      @default(1)
+  is_active    Boolean  @default(true)
+  created_at   DateTime @default(now())
 
   user_achievements UserAchievement[]
 
@@ -1229,4 +1059,37 @@ model UserReview {
   @@index([is_published, created_at(sort: Desc)])
   @@index([rating])
   @@map("user_reviews")
+}
+
+// ----------------------------------------------------
+// SMART NOTIFICATIONS: PREFERENCES & ISSUE REPORTS
+// ----------------------------------------------------
+
+model UserNotificationPreference {
+  user_id          String   @id
+  muted_categories String[] @default([])
+  updated_at       DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_notification_preferences")
+}
+
+model NotificationIssueReport {
+  id                    String   @id @default(uuid())
+  user_id               String
+  notification_id       String   @db.VarChar(128)
+  notification_title    String   @db.Text
+  notification_message  String?  @db.Text
+  notification_category String   @db.VarChar(32)
+  issue_type            String   @db.VarChar(255)
+  details               String?  @db.Text
+  status                String   @default("OPEN") @db.VarChar(32)
+  created_at            DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@index([status])
+  @@map("notification_issue_reports")
 }

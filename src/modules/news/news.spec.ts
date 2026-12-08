@@ -10,7 +10,7 @@ describe('NewsModule (Unit Tests)', () => {
 
   beforeEach(async () => {
     prisma = {
-      newsCategory: {
+      category: {
         findMany: jest.fn().mockResolvedValue([
           { id: 'cat-1', name: 'Tuyển sinh', slug: 'tuyen-sinh', _count: { articles: 1 } },
         ]),
@@ -68,8 +68,8 @@ describe('NewsModule (Unit Tests)', () => {
 
   it('auto-creates default category when saving article with unseeded preset category_id', async () => {
     prisma.newsArticle.findUnique.mockResolvedValue(null);
-    prisma.newsCategory.findUnique.mockResolvedValue(null);
-    prisma.newsCategory.create.mockResolvedValue({
+    prisma.category.findUnique.mockResolvedValue(null);
+    prisma.category.create.mockResolvedValue({
       id: 'cat-thpt',
       name: 'Thi Tốt Nghiệp THPT',
       slug: 'thi-tot-nghiep-thpt',
@@ -91,7 +91,7 @@ describe('NewsModule (Unit Tests)', () => {
     );
 
     expect(res.success).toBe(true);
-    expect(prisma.newsCategory.create).toHaveBeenCalledTimes(1);
+    expect(prisma.category.create).toHaveBeenCalledTimes(1);
     expect(prisma.newsArticle.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({

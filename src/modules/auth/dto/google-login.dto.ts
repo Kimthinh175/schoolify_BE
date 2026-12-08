@@ -86,3 +86,13 @@ export class VerifyOtpDto {
   @IsString()
   otp: string;
 }
+
+export class FirebasePhoneLoginDto {
+  @ApiProperty({
+    description: 'Firebase Auth ID Token nhận được sau khi xác thực SMS OTP thật từ Google Firebase',
+    example: 'eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...',
+  })
+  @IsNotEmpty({ message: 'Thiếu Firebase ID Token' })
+  @IsString()
+  idToken: string;
+}

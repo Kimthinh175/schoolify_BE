@@ -4,7 +4,6 @@ import { Reflector } from '@nestjs/core';
 import { SystemRole } from '@prisma/client';
 import { SemanticCacheService } from './services/semantic-cache.service';
 import { AgentController } from './agent.controller';
-import { SemanticCheckpointService } from './services/semantic-checkpoint.service';
 import { AntigravityIpcBridgeService } from './services/antigravity-ipc-bridge.service';
 import { DocxExamGeneratorService } from './services/docx-exam-generator.service';
 import { ChatMemoryService } from './services/chat-memory.service';
@@ -138,7 +137,6 @@ describe('AgentModule & SemanticCache (Unit Tests)', () => {
       const module: TestingModule = await Test.createTestingModule({
         controllers: [AgentController],
         providers: [
-          { provide: SemanticCheckpointService, useValue: { evaluate: jest.fn() } },
           { provide: SemanticCacheService, useValue: cacheService },
           { provide: AntigravityIpcBridgeService, useValue: ipcBridgeService },
           {
@@ -322,6 +320,78 @@ describe('AgentModule & SemanticCache (Unit Tests)', () => {
       );
 
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ChatMemoryService Session Turn Pagination', () => {
+    it('loads only the last 5 user turns first and paginates older turns with before cursor', async () => {
+      const allMessages = Array.from({ length: 12 }, (_, idx) => [
+        { id: `u-${idx}`, role: 'user' as const, content: `Câu hỏi ${idx}` },
+        { id: `a-${idx}`, role: 'assistant' as const, content: `Trả lời ${idx}` },
+      ]).flat();
+
+      const mockPrisma: any = {
+        chatSession: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cs-1',
+            sessionKey: 'sess-test-1',
+            userId: 'u-1',
+            title: 'Phiên test',
+            isPinned: false,
+            messages: allMessages,
+            summaryText: null,
+            expiresAt: new Date(Date.now() + 86400000),
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }),
+        },
+      };
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          ChatMemoryService,
+          { provide: PrismaService, useValue: mockPrisma },
+        ],
+      }).compile();
+
+      const memoryService = module.get<ChatMemoryService>(ChatMemoryService);
+
+      const page1 = await memoryService.getSessionDetail('sess-test-1', { turns: 5 });
+      expect(page1.messages).toHaveLength(10);
+      expect(page1.messages[0].id).toBe('u-7');
+      expect(page1.messages[9].id).toBe('a-11');
+      expect(page1.pagination).toEqual({
+        totalMessages: 24,
+        returnedCount: 10,
+        returnedFromIndex: 14,
+        hasMore: true,
+        nextBefore: 14,
+      });
+
+      const page2 = await memoryService.getSessionDetail('sess-test-1', {
+        turns: 5,
+        before: page1.pagination.nextBefore!,
+      });
+      expect(page2.messages).toHaveLength(10);
+      expect(page2.messages[0].id).toBe('u-2');
+      expect(page2.messages[9].id).toBe('a-6');
+      expect(page2.pagination).toEqual({
+        totalMessages: 24,
+        returnedCount: 10,
+        returnedFromIndex: 4,
+        hasMore: true,
+        nextBefore: 4,
+      });
+
+      const page3 = await memoryService.getSessionDetail('sess-test-1', {
+        turns: 5,
+        before: page2.pagination.nextBefore!,
+      });
+      expect(page3.messages).toHaveLength(4);
+      expect(page3.messages[0].id).toBe('u-0');
+      expect(page3.messages[3].id).toBe('a-1');
+      expect(page3.pagination.hasMore).toBe(false);
+      expect(page3.pagination.nextBefore).toBeNull();
     });
   });
 });

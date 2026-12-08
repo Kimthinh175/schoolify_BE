@@ -3,10 +3,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { randomBytes, createHmac } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { AchievementsService } from '../achievements/achievements.service';
+import { getJwtSecret } from '../auth/jwt-secret.util';
 import {
   AdminAdjustPointsDto,
   CreateQuestionBugReportDto,
@@ -30,6 +33,7 @@ import {
 } from '@prisma/client';
 import { OnModuleInit } from '@nestjs/common';
 import { ensureGrade12DgnlThptBankSeeded } from './grade12-dgnl-thpt-seed.constant';
+import { ensureGrade1011BloomBankSeeded } from './grade10-11-bloom-seed.constant';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import {
   CurriculumChapterDef,
@@ -41,6 +45,11 @@ import {
 } from './curriculum-chapters.constant';
 
 export const DAILY_EXAM_POINT_ALLOWANCE = 9;
+export const PACKAGE_DAILY_XIN_CAP = {
+  FREE: 0,
+  STUDENT_50K: 50,
+  STUDENT_100K: 100,
+} as const;
 export const EXAM_LEVEL_COSTS = {
   BASIC: 3,    // Cơ bản: 3đ/bài -> 9đ làm được 3 bài
   MEDIUM: 4,   // Trung bình: 4đ/bài -> 9đ làm được 2 bài
@@ -89,7 +98,7 @@ interface CachedQuestionPoolMeta {
 
 @Injectable()
 export class ExamsService implements OnModuleInit {
-  private static seededGrade12Bank = false;
+  private static seededCurriculumBanks = false;
 
   private readonly questionPoolCache = new Map<
     string,
@@ -109,21 +118,36 @@ export class ExamsService implements OnModuleInit {
     }
   >();
 
+  private readonly offlineDailyClaimDates = new Map<string, Set<string>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly knowledgeRoadmapService: KnowledgeRoadmapService,
+    @Optional() private readonly achievementsService?: AchievementsService,
   ) {}
 
   async onModuleInit() {
-    if (ExamsService.seededGrade12Bank) return;
-    ExamsService.seededGrade12Bank = true;
+    if (ExamsService.seededCurriculumBanks) return;
+    ExamsService.seededCurriculumBanks = true;
+    let totalInserted = 0;
     try {
-      const inserted = await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
-      if (inserted > 0) {
-        this.invalidateQuestionPoolCache();
-      }
+      totalInserted += await ensureGrade12DgnlThptBankSeeded(this.prisma as any);
     } catch {
       // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    try {
+      const inserted1011 = await ensureGrade1011BloomBankSeeded(this.prisma as any);
+      if (inserted1011 > 0) {
+        console.log(
+          `[ExamsService] Auto-seeded ${inserted1011} Grade 10 & 11 Bloom questions (Toán & Tin).`,
+        );
+      }
+      totalInserted += inserted1011;
+    } catch {
+      // Bỏ qua trong môi trường unit test hoặc khi DB chưa khởi động
+    }
+    if (totalInserted > 0) {
+      this.invalidateQuestionPoolCache();
     }
   }
 
@@ -591,7 +615,7 @@ export class ExamsService implements OnModuleInit {
       if (parts.length !== 3) return null;
 
       const [headerB64, payloadB64, signatureB64] = parts;
-      const secret = process.env.JWT_SECRET || 'schoolify_super_secret_key_2026_local';
+      const secret = getJwtSecret();
 
       const expectedSig = createHmac('sha256', secret)
         .update(`${headerB64}.${payloadB64}`)
@@ -622,12 +646,17 @@ export class ExamsService implements OnModuleInit {
     fallbackRole = 'STUDENT',
     jwtLinkedStudentIds?: string[],
   ): Promise<AuthenticatedExamUser> {
-    const dbUser = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        student_profile: true,
-      },
-    });
+    let dbUser: any = null;
+    try {
+      dbUser = await this.prisma.user.findUnique({
+        where: { id: userId },
+        include: {
+          student_profile: true,
+        },
+      });
+    } catch {
+      dbUser = null;
+    }
 
     if (!dbUser) {
       const normalizedRole = fallbackRole.toUpperCase();
@@ -662,26 +691,33 @@ export class ExamsService implements OnModuleInit {
     const isValidFormat =
       typeof preferredToken === 'string' && /^att_[a-f0-9]{32}$/i.test(preferredToken.trim());
 
-    if (isValidFormat) {
-      const candidate = preferredToken!.trim().toLowerCase();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: candidate },
-        select: { id: true },
-      });
-      if (!exists) {
-        return candidate;
+    try {
+      if (isValidFormat) {
+        const candidate = preferredToken!.trim().toLowerCase();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: candidate },
+          select: { id: true },
+        });
+        if (!exists) {
+          return candidate;
+        }
       }
-    }
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const token = generateSecureAttemptToken();
-      const exists = await this.prisma.examSubmission.findUnique({
-        where: { attempt_token: token },
-        select: { id: true },
-      });
-      if (!exists) {
-        return token;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const token = generateSecureAttemptToken();
+        const exists = await this.prisma.examSubmission.findUnique({
+          where: { attempt_token: token },
+          select: { id: true },
+        });
+        if (!exists) {
+          return token;
+        }
       }
+    } catch {
+      if (isValidFormat) {
+        return preferredToken!.trim().toLowerCase();
+      }
+      return generateSecureAttemptToken();
     }
 
     return generateSecureAttemptToken();
@@ -1037,6 +1073,8 @@ export class ExamsService implements OnModuleInit {
       { partIndex: number; partTitle: string; pointsPerQuestion: number }
     >();
 
+    let diagnosticSections: StructuredPartSpec[] | null = null;
+
     if (isAssessmentMode) {
       const diagSample = await this.sampleDiagnosticAssessmentPool({
         subjectGradePool,
@@ -1049,6 +1087,10 @@ export class ExamsService implements OnModuleInit {
       });
       primaryCandidatePool = diagSample.eligiblePool;
       sampledMeta = diagSample.sampledMeta;
+      diagnosticSections = diagSample.sections;
+      for (const [qid, secMeta] of diagSample.sectionMetaByQuestionId.entries()) {
+        sectionMetaByQuestionId.set(qid, secMeta);
+      }
     } else if (structuredPartSpecs && structuredPartSpecs.length > 0) {
       const structured = await this.sampleStructuredExamParts({
         subjectGradePool: formatFilteredSubjectPool,
@@ -1125,7 +1167,7 @@ export class ExamsService implements OnModuleInit {
 
     const sessionId = `SES-${Date.now()}`;
     const resolvedDuration = isAssessmentMode
-      ? 15
+      ? 25
       : durationMinutes !== undefined
         ? Number(durationMinutes)
         : normalizedExamTrack === 'GRADUATION_EXAM'
@@ -1162,8 +1204,14 @@ export class ExamsService implements OnModuleInit {
       grade: resolvedGrade,
       durationMinutes: resolvedDuration,
       totalQuestions: selectedQuestions.length,
-      sections: structuredPartSpecs
-        ? structuredPartSpecs.map((part, pIdx) => ({
+      sections: (diagnosticSections && diagnosticSections.length > 0
+        ? diagnosticSections
+        : structuredPartSpecs
+      )
+        ? (diagnosticSections && diagnosticSections.length > 0
+            ? diagnosticSections
+            : structuredPartSpecs!
+          ).map((part, pIdx) => ({
             partIndex: pIdx + 1,
             partTitle: part.partTitle,
             format: part.format,
@@ -1177,7 +1225,7 @@ export class ExamsService implements OnModuleInit {
         servedEpochs: sampledMeta.map((m) => m.servedEpoch),
       },
       questions: selectedQuestions.map((q, idx) => {
-        const cognitiveTag = q.cognitive_tag || this.mapBloomToCognitive(q.bloom_level);
+        const cognitiveTag = this.mapBloomToCognitive(q.bloom_level);
         const topic = q.topic_tag || this.mapChapterToTopic(q.chapter_id, q.subject);
         const trapTag = q.trap_tag || this.getTrapTagByContext(q.bloom_level, q.subject);
         const qFormat = q.question_format || QuestionFormat.SINGLE_CHOICE;
@@ -1921,7 +1969,56 @@ export class ExamsService implements OnModuleInit {
     const resolvedSessionId = sessionId || `SES-${Date.now()}`;
     const safeTimeSpent = Math.max(0, Number(timeSpentSeconds ?? 0));
     const effectiveUserId = userId || null;
-    const studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+
+    let studentProfile: any;
+    try {
+      studentProfile = await this.getOrInitStudentProfile(effectiveUserId, grade);
+    } catch {
+      const fallbackScore = Number(
+        Math.max(
+          0,
+          Math.min(10, Number(scoreOverride ?? snapshotData?.score ?? 0)),
+        ).toFixed(2),
+      );
+      const fallbackToken =
+        typeof clientAttemptToken === 'string' && clientAttemptToken.trim()
+          ? clientAttemptToken.trim()
+          : `att_${randomBytes(16).toString('hex')}`;
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, {
+            event: 'EXAM_SUBMIT',
+            score: fallbackScore,
+          })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      const totalQ = Number(snapshotData?.totalQuestions ?? 0);
+      const correctQ = Number(snapshotData?.correctCount ?? 0);
+      return {
+        attemptToken: fallbackToken,
+        submissionId: `offline-sub-${Date.now()}`,
+        isGuestTrial: !effectiveUserId || effectiveUserId === 'guest',
+        examId: examId || `offline-exam-${Date.now()}`,
+        examTitle: examTitle || snapshotData?.examTitle || 'Bài luyện thi Schoolify',
+        userId: effectiveUserId,
+        score: fallbackScore,
+        maxScore: 10.0,
+        correctCount: correctQ,
+        wrongCount: Math.max(0, totalQ - correctQ),
+        totalQuestions: totalQ,
+        timeSpentSeconds: safeTimeSpent,
+        submittedAt: new Date(),
+        details: [],
+        pointSettlement: null,
+        knowledgeUpdate: null,
+        chapterProgressUpdate: null,
+        diagnosticUpdate: null,
+        unlockedAchievements,
+      };
+    }
+
     const studentProfileId = studentProfile.id;
     const ownerUserId = studentProfile.user_id;
 
@@ -2325,15 +2422,25 @@ export class ExamsService implements OnModuleInit {
       diagnosticUpdate,
     };
 
-    // Khách chưa đăng nhập (Guest Trial): Trả kết quả chấm điểm từ PostgreSQL mà TUYỆT ĐỐI KHÔNG tạo user/submission rác trong DB
+    // Khách chưa đăng nhập (Guest Trial) HOẶC user thật khi PostgreSQL đang offline
     if (isVirtualGuest) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      let unlockedAchievements: any[] = [];
+      if (isRealOfflineUser) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
       return {
         attemptToken,
-        submissionId: `guest-trial-${Date.now()}`,
-        isGuestTrial: true,
+        submissionId: isRealOfflineUser
+          ? `offline-sub-${Date.now()}`
+          : `guest-trial-${Date.now()}`,
+        isGuestTrial: !isRealOfflineUser,
         examId: resolvedExamId,
         examTitle: resolvedTitle,
-        userId: null,
+        userId: isRealOfflineUser ? effectiveUserId : null,
         score,
         maxScore: 10.0,
         correctCount,
@@ -2346,6 +2453,7 @@ export class ExamsService implements OnModuleInit {
         knowledgeUpdate,
         chapterProgressUpdate,
         diagnosticUpdate,
+        unlockedAchievements,
       };
     }
 
@@ -2386,6 +2494,15 @@ export class ExamsService implements OnModuleInit {
         })
       : null;
 
+    // Đánh giá & tự động mở khóa thành tựu SAU KHI đã lưu bài luyện thi (Toán / Tin) vào DB
+    let unlockedAchievements: any[] = [];
+    if (ownerUserId && ownerUserId !== 'guest') {
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(ownerUserId, { event: 'EXAM_SUBMIT', score })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
+    }
+
     return {
       attemptToken,
       submissionId: submission.id,
@@ -2405,6 +2522,7 @@ export class ExamsService implements OnModuleInit {
       knowledgeUpdate,
       chapterProgressUpdate,
       diagnosticUpdate,
+      unlockedAchievements,
     };
   }
 
@@ -2435,14 +2553,6 @@ export class ExamsService implements OnModuleInit {
             user: true,
           },
         },
-        answers: {
-          include: {
-            question: {
-              include: { answers: true },
-            },
-            selected_answer: true,
-          },
-        },
       },
     });
 
@@ -2454,14 +2564,6 @@ export class ExamsService implements OnModuleInit {
           student: {
             include: {
               user: true,
-            },
-          },
-          answers: {
-            include: {
-              question: {
-                include: { answers: true },
-              },
-              selected_answer: true,
             },
           },
         },
@@ -2531,7 +2633,7 @@ export class ExamsService implements OnModuleInit {
       userId: submissionOwnerUserId,
       studentId: submission.student_id,
       studentName: submission.student?.user?.fullname || snap.userFullName || 'Học sinh',
-      examId: snap.examId || submission.bank_id || 'exam-practice',
+      examId: snap.examId || 'exam-practice',
       examTitle: submission.exam_title,
       subjectSlug: snap.subjectSlug || 'toan-hoc',
       grade: snap.grade || 12,
@@ -2728,7 +2830,6 @@ export class ExamsService implements OnModuleInit {
         where,
         include: {
           answers: true,
-          bank: true,
         },
         orderBy: { created_at: 'desc' },
         skip,
@@ -2765,21 +2866,8 @@ export class ExamsService implements OnModuleInit {
     const grade = Number(payload.grade || payload.gradeLevel || 12);
     const questionText = payload.question || payload.content || 'Câu hỏi luyện tập mới';
 
-    let bank = await this.prisma.questionBank.findFirst({
-      where: { title: { contains: subject, mode: 'insensitive' } },
-    });
-    if (!bank) {
-      bank = await this.prisma.questionBank.create({
-        data: {
-          title: `Ngân hàng đề ${subject} - Khối ${grade}`,
-          is_premium: false,
-        },
-      });
-    }
-
     const created = await this.prisma.question.create({
       data: {
-        bank_id: bank.id,
         subject,
         grade,
         chapter_id: 1,
@@ -2788,7 +2876,6 @@ export class ExamsService implements OnModuleInit {
         explanation: payload.explanation || 'Lời giải chi tiết theo chuẩn GDPT 2018.',
         bloom_level: (payload.bloomLevel as any) || 'THONG_HIEU',
         question_format: this.normalizeQuestionFormat(payload.questionFormat),
-        type: 'SINGLE_CHOICE',
         answers: {
           create: (
             payload.answers && payload.answers.length > 0
@@ -2806,7 +2893,7 @@ export class ExamsService implements OnModuleInit {
           })),
         },
       },
-      include: { answers: true, bank: true },
+      include: { answers: true },
     });
 
     this.invalidateQuestionPoolCache();
@@ -2936,27 +3023,10 @@ export class ExamsService implements OnModuleInit {
     const subjectSlug = payload.subject || existing?.subject || 'toan-hoc';
     const gradeNum = Number(payload.grade || existing?.grade || 12);
 
-    let bankId = existing?.bank_id || null;
-    if (!bankId) {
-      let bank = await this.prisma.questionBank.findFirst({
-        where: { title: { contains: subjectSlug, mode: 'insensitive' } },
-      });
-      if (!bank) {
-        bank = await this.prisma.questionBank.create({
-          data: {
-            title: `Ngân hàng đề ${subjectSlug} - Khối ${gradeNum}`,
-            is_premium: false,
-          },
-        });
-      }
-      bankId = bank.id;
-    }
-
     await this.prisma.question.upsert({
       where: { id },
       create: {
         id,
-        bank_id: bankId,
         subject: subjectSlug,
         grade: gradeNum,
         chapter_id: Number(payload.chapterId || 1),
@@ -2968,10 +3038,6 @@ export class ExamsService implements OnModuleInit {
         trap_tag: payload.trapTag || null,
         bloom_level: ((payload.bloomLevel as any) || 'THONG_HIEU') as BloomLevel,
         question_format: resolvedFormat,
-        type:
-          resolvedFormat === QuestionFormat.TRUE_FALSE
-            ? 'TRUE_FALSE'
-            : 'MULTIPLE_CHOICE',
       },
       update: {
         ...(qText ? { question: qText } : {}),
@@ -3050,7 +3116,6 @@ export class ExamsService implements OnModuleInit {
     }
 
     await this.prisma.answer.deleteMany({ where: { question_id: id } });
-    await this.prisma.submissionAnswer.deleteMany({ where: { question_id: id } });
     await this.prisma.question.delete({ where: { id } });
 
     this.invalidateQuestionPoolCache();
@@ -3058,41 +3123,21 @@ export class ExamsService implements OnModuleInit {
   }
 
   /**
-   * Danh sách mẫu bộ đề thi (Question Banks)
+   * Danh sách tổng hợp kho câu hỏi theo môn học (sinh động từ bảng questions)
    */
   async listTemplates() {
-    const banks = await this.prisma.questionBank.findMany({
-      include: {
-        _count: { select: { questions: true, exam_submissions: true } },
-      },
-      orderBy: { created_at: 'desc' },
+    const grouped = await this.prisma.question.groupBy({
+      by: ['subject'],
+      _count: { id: true },
     });
-    if (banks.length === 0) {
-      const grouped = await this.prisma.question.groupBy({
-        by: ['subject'],
-        _count: { id: true },
-      });
-      for (const g of grouped) {
-        if (!g.subject) continue;
-        const createdBank = await this.prisma.questionBank.create({
-          data: {
-            title: `Kho đề chuẩn GDPT 2018 - Môn ${g.subject.toUpperCase()}`,
-            is_premium: false,
-          },
-        });
-        await this.prisma.question.updateMany({
-          where: { subject: g.subject, bank_id: null },
-          data: { bank_id: createdBank.id },
-        });
-      }
-      return this.prisma.questionBank.findMany({
-        include: {
-          _count: { select: { questions: true, exam_submissions: true } },
-        },
-        orderBy: { created_at: 'desc' },
-      });
-    }
-    return banks;
+    return grouped
+      .filter((g) => Boolean(g.subject))
+      .map((g) => ({
+        id: `subject-${g.subject}`,
+        title: `Kho đề chuẩn GDPT 2018 - Môn ${String(g.subject).toUpperCase()}`,
+        subject: g.subject,
+        _count: { questions: g._count.id, exam_submissions: 0 },
+      }));
   }
 
   // ==========================================================================
@@ -3391,14 +3436,16 @@ export class ExamsService implements OnModuleInit {
   }
 
   /**
-   * Xác định hạn mức Điểm Free và Điểm Xịn hàng ngày dựa trên Gói học sinh
-   * - FREE: 9đ Free / ngày, 0đ Xịn / ngày
-   * - STUDENT_50K: 18đ Free / ngày (9 free + 9 gói), +5đ Xịn / ngày (tích lũy)
-   * - STUDENT_100K: 29đ Free / ngày (9 free + 20 gói), +10đ Xịn / ngày (tích lũy), giảm 50% Điểm AI
+   * Xác định hạn mức Tia Sáng (Điểm Free) và Ngọc Tri Thức (Điểm Xịn) hàng ngày dựa trên Gói học sinh
+   * - FREE: 9 Tia Sáng / ngày, 0 Ngọc / ngày (không có trần tích lũy gói)
+   * - STUDENT_50K: 18 Tia Sáng / ngày (9 free + 9 gói), +5 Ngọc / ngày (tích lũy có giới hạn trên 50 Ngọc)
+   * - STUDENT_100K: 29 Tia Sáng / ngày (9 free + 20 gói), +10 Ngọc / ngày (tích lũy có giới hạn trên 100 Ngọc), giảm 50% Điểm AI
+   * Lưu ý: Giới hạn trên (maxXinCap) CHỈ áp dụng cho nguồn +Ngọc hàng ngày của gói, KHÔNG ảnh hưởng các nguồn thưởng khác (đề Khó >= 8.5đ, điểm danh, thành tựu, BXH...).
    */
   getPackageQuota(profile: any): {
     dailyFreeAllowance: number;
     dailyXinPoints: number;
+    maxXinCap: number;
     activePackage: string;
     hasAi50PercentDiscount: boolean;
   } {
@@ -3407,12 +3454,30 @@ export class ExamsService implements OnModuleInit {
       pkg = 'FREE';
     }
     if (pkg === 'STUDENT_100K') {
-      return { dailyFreeAllowance: 29, dailyXinPoints: 10, activePackage: 'STUDENT_100K', hasAi50PercentDiscount: true };
+      return {
+        dailyFreeAllowance: 29,
+        dailyXinPoints: 10,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_100K,
+        activePackage: 'STUDENT_100K',
+        hasAi50PercentDiscount: true,
+      };
     }
     if (pkg === 'STUDENT_50K') {
-      return { dailyFreeAllowance: 18, dailyXinPoints: 5, activePackage: 'STUDENT_50K', hasAi50PercentDiscount: false };
+      return {
+        dailyFreeAllowance: 18,
+        dailyXinPoints: 5,
+        maxXinCap: PACKAGE_DAILY_XIN_CAP.STUDENT_50K,
+        activePackage: 'STUDENT_50K',
+        hasAi50PercentDiscount: false,
+      };
     }
-    return { dailyFreeAllowance: 9, dailyXinPoints: 0, activePackage: 'FREE', hasAi50PercentDiscount: false };
+    return {
+      dailyFreeAllowance: 9,
+      dailyXinPoints: 0,
+      maxXinCap: PACKAGE_DAILY_XIN_CAP.FREE,
+      activePackage: 'FREE',
+      hasAi50PercentDiscount: false,
+    };
   }
 
   /**
@@ -3423,39 +3488,44 @@ export class ExamsService implements OnModuleInit {
     let profile: any = null;
 
     if (userId && userId !== 'guest') {
-      profile = await this.prisma.studentProfile.findUnique({
-        where: { user_id: userId },
-      });
-
-      if (!profile) {
-        const userExists = await this.prisma.user.findUnique({
-          where: { id: userId },
+      try {
+        profile = await this.prisma.studentProfile.findUnique({
+          where: { user_id: userId },
         });
-        // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
-        if (userExists && userExists.role !== 'SUPER_ADMIN') {
-          const pkgInfo = this.getPackageQuota(null);
-          profile = await this.prisma.studentProfile.create({
-            data: {
-              user_id: userId,
-              grade_level: grade ? `Lớp ${grade}` : null,
-              points: 0,
-              exam_points: pkgInfo.dailyFreeAllowance,
-              active_package: 'FREE',
-              last_daily_grant_date: today,
-            },
+
+        if (!profile) {
+          const userExists = await this.prisma.user.findUnique({
+            where: { id: userId },
           });
-          await this.prisma.examPointLog.create({
-            data: {
-              student_id: profile.id,
-              action_type: 'DAILY_GRANT_FREE',
-              points_before: 0,
-              points_delta: pkgInfo.dailyFreeAllowance,
-              points_after: pkgInfo.dailyFreeAllowance,
-              note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
-            },
-          });
-          return profile;
+          // Chỉ tạo student_profile cho tài khoản học sinh thực tế (không tạo cho SUPER_ADMIN hoặc ID ảo)
+          if (userExists && userExists.role !== 'SUPER_ADMIN') {
+            const pkgInfo = this.getPackageQuota(null);
+            profile = await this.prisma.studentProfile.create({
+              data: {
+                user_id: userId,
+                grade_level: grade ? `Lớp ${grade}` : null,
+                points: 0,
+                exam_points: pkgInfo.dailyFreeAllowance,
+                active_package: 'FREE',
+                last_daily_grant_date: today,
+              },
+            });
+            await this.prisma.examPointLog.create({
+              data: {
+                student_id: profile.id,
+                action_type: 'DAILY_GRANT_FREE',
+                points_before: 0,
+                points_delta: pkgInfo.dailyFreeAllowance,
+                points_after: pkgInfo.dailyFreeAllowance,
+                note: `Phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today})`,
+              },
+            });
+            return profile;
+          }
         }
+      } catch {
+        // Fallback sang virtual profile khi PostgreSQL offline
+        profile = null;
       }
     }
 
@@ -3473,27 +3543,53 @@ export class ExamsService implements OnModuleInit {
       };
     }
 
-    // Tia Sáng (exam_points) tích lũy vô hạn — KHÔNG reset về 9 lúc 00:00 mỗi ngày.
-    // Chỉ cấp thêm Điểm Xịn hàng ngày nếu tài khoản đang có gói trả phí.
-    if (profile && !(profile as any).isVirtual && profile.last_daily_grant_date !== today) {
+    // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)
+    if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
-      if (pkgInfo.dailyXinPoints > 0) {
-        const xinBefore = Number(profile.points ?? 0);
-        const newXinPoints = Number((xinBefore + pkgInfo.dailyXinPoints).toFixed(2));
-        profile = await this.prisma.studentProfile.update({
-          where: { id: profile.id },
-          data: {
-            points: newXinPoints,
-          },
-        });
+      const freeBefore = Number(profile.exam_points ?? 0);
+      const xinBefore = Number(profile.points ?? 0);
+      const remainingCapRoom =
+        pkgInfo.dailyXinPoints > 0 && pkgInfo.maxXinCap > 0
+          ? Math.max(0, Number((pkgInfo.maxXinCap - xinBefore).toFixed(2)))
+          : 0;
+      const grantedXinPoints = Number(
+        Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
+      );
+      const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
+
+      profile = await this.prisma.studentProfile.update({
+        where: { id: profile.id },
+        data: {
+          exam_points: pkgInfo.dailyFreeAllowance,
+          points: newXinPoints,
+          last_daily_grant_date: today,
+        },
+      });
+
+      await this.prisma.examPointLog.create({
+        data: {
+          student_id: profile.id,
+          action_type: 'DAILY_GRANT_FREE',
+          points_before: freeBefore,
+          points_delta: pkgInfo.dailyFreeAllowance - freeBefore,
+          points_after: pkgInfo.dailyFreeAllowance,
+          note: `Reset & phát ${pkgInfo.dailyFreeAllowance} điểm làm đề Free hàng ngày (${today}) cho gói ${pkgInfo.activePackage}`,
+        },
+      });
+
+      if (grantedXinPoints > 0) {
+        const cappedSuffix =
+          grantedXinPoints < pkgInfo.dailyXinPoints
+            ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
+            : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
         await this.prisma.examPointLog.create({
           data: {
             student_id: profile.id,
             action_type: 'DAILY_GRANT_XIN',
             points_before: xinBefore,
-            points_delta: pkgInfo.dailyXinPoints,
+            points_delta: grantedXinPoints,
             points_after: newXinPoints,
-            note: `Cấp +${pkgInfo.dailyXinPoints} Ngọc Tri Thức (💎) tích lũy từ gói ${pkgInfo.activePackage} (${today})`,
+            note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
           },
         });
       }
@@ -3509,8 +3605,26 @@ export class ExamsService implements OnModuleInit {
     const today = this.getTodayDateStringVN();
     const profile = await this.getOrInitStudentProfile(userId);
     const pkgInfo = this.getPackageQuota(profile);
-    const currentPoints = Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance);
-    const currentDiamonds = Number(profile.points ?? 0);
+    const offlineBonus = profile.isVirtual
+      ? this.achievementsService?.getOfflineRewardBonus(userId) || {
+          lightning: 0,
+          diamonds: 0,
+          highestTitle: null,
+          logs: [],
+        }
+      : { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+    const offlineClaimDates =
+      profile.isVirtual && userId
+        ? this.offlineDailyClaimDates.get(userId)
+        : undefined;
+    const offlineDailyDiamonds = offlineClaimDates ? offlineClaimDates.size : 0;
+    const currentPoints =
+      Number(profile.exam_points ?? pkgInfo.dailyFreeAllowance) +
+      Number(offlineBonus.lightning || 0);
+    const currentDiamonds =
+      Number(profile.points ?? 0) +
+      Number(offlineBonus.diamonds || 0) +
+      offlineDailyDiamonds;
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
     const todayLogs = profile.isVirtual
@@ -3600,7 +3714,9 @@ export class ExamsService implements OnModuleInit {
       .filter((l) => l.action_type === 'SCORE_PENALTY_UNDER_5')
       .reduce((sum, l) => sum + Math.abs(l.points_delta), 0);
 
-    const alreadyClaimedToday = todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN');
+    const alreadyClaimedToday =
+      todayLogs.some((l) => l.action_type === 'DAILY_CHECKIN') ||
+      Boolean(offlineClaimDates?.has(today));
 
     return {
       studentProfileId: profile.id,
@@ -3609,6 +3725,7 @@ export class ExamsService implements OnModuleInit {
       activePackage: pkgInfo.activePackage,
       dailyAllowance: pkgInfo.dailyFreeAllowance,
       dailyXinAllowance: pkgInfo.dailyXinPoints,
+      dailyXinCap: pkgInfo.maxXinCap,
       hasAi50PercentDiscount: pkgInfo.hasAi50PercentDiscount,
       lastDailyGrantDate: profile.last_daily_grant_date || today,
       alreadyClaimedToday,
@@ -3624,18 +3741,21 @@ export class ExamsService implements OnModuleInit {
         pointsRewardedToday,
         pointsPenalizedToday,
       },
-      recentLogs: todayLogs.slice(0, 10).map((l) => ({
-        id: l.id,
-        actionType: l.action_type,
-        examLevel: l.exam_level,
-        examTitle: l.exam_title,
-        examScore: l.exam_score !== null ? Number(l.exam_score) : null,
-        pointsBefore: l.points_before,
-        pointsDelta: l.points_delta,
-        pointsAfter: l.points_after,
-        note: l.note,
-        createdAt: l.created_at,
-      })),
+      recentLogs: [
+        ...(offlineBonus.logs || []),
+        ...todayLogs.slice(0, 10).map((l) => ({
+          id: l.id,
+          actionType: l.action_type,
+          examLevel: l.exam_level,
+          examTitle: l.exam_title,
+          examScore: l.exam_score !== null ? Number(l.exam_score) : null,
+          pointsBefore: l.points_before,
+          pointsDelta: l.points_delta,
+          pointsAfter: l.points_after,
+          note: l.note,
+          createdAt: l.created_at,
+        })),
+      ].slice(0, 10),
       rules: this.getExamPointsRules(),
     };
   }
@@ -3647,41 +3767,101 @@ export class ExamsService implements OnModuleInit {
     const today = this.getTodayDateStringVN();
     const effectiveUserId = userId || dto?.userId || null;
     const profile = await this.getOrInitStudentProfile(effectiveUserId);
-    const before = Number(profile.exam_points ?? 0);
-    const allowance = DAILY_EXAM_POINT_ALLOWANCE;
+    const before = Number(profile.exam_points ?? DAILY_EXAM_POINT_ALLOWANCE);
+
+    if (profile.isVirtual) {
+      const claimKey = effectiveUserId || 'guest';
+      let dates = this.offlineDailyClaimDates.get(claimKey);
+      if (!dates) {
+        dates = new Set<string>();
+        this.offlineDailyClaimDates.set(claimKey, dates);
+      }
+
+      const bonusBefore = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+
+      if (dates.has(today)) {
+        const curPoints = before + Number(bonusBefore.lightning || 0);
+        const curDiamonds =
+          Number(profile.points ?? 0) +
+          Number(bonusBefore.diamonds || 0) +
+          dates.size;
+        return {
+          claimed: false,
+          alreadyClaimedToday: true,
+          grantDate: today,
+          dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+          previousPoints: curPoints,
+          currentPoints: curPoints,
+          diamonds: curDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+          unlockedAchievements: [],
+          message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
+        };
+      }
+
+      dates.add(today);
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const bonusAfter = this.achievementsService?.getOfflineRewardBonus(
+        effectiveUserId,
+      ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
+      const curPoints = before + Number(bonusAfter.lightning || 0);
+      const curDiamonds =
+        Number(profile.points ?? 0) +
+        Number(bonusAfter.diamonds || 0) +
+        dates.size;
+
+      return {
+        claimed: true,
+        alreadyClaimedToday: true,
+        grantDate: today,
+        dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+        pointsDelta: 1,
+        previousPoints: before + Number(bonusBefore.lightning || 0),
+        currentPoints: curPoints,
+        diamonds: curDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
+        unlockedAchievements,
+        message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
+      };
+    }
 
     const startOfToday = new Date(`${today}T00:00:00+07:00`);
-    const existingCheckinToday =
-      profile.last_daily_grant_date === today ||
-      Boolean(
-        await this.prisma.examPointLog.findFirst({
-          where: {
-            student_id: profile.id,
-            action_type: 'DAILY_CHECKIN',
-            created_at: { gte: startOfToday },
-          },
-          select: { id: true },
-        }),
-      );
+    const existingCheckinToday = await this.prisma.examPointLog.findFirst({
+      where: {
+        student_id: profile.id,
+        action_type: 'DAILY_CHECKIN',
+        created_at: { gte: startOfToday },
+      },
+    });
 
     if (existingCheckinToday) {
       return {
         claimed: false,
         alreadyClaimedToday: true,
         grantDate: today,
-        dailyAllowance: allowance,
+        dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
         previousPoints: before,
         currentPoints: before,
         diamonds: Number(profile.points ?? 0),
         quotaByLevel: this.computeQuotaByLevel(before, Number(profile.points ?? 0)),
-        message: `Hôm nay (${today}) bạn đã điểm danh nhận Tia Sáng rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
+        unlockedAchievements: [],
+        message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
       };
     }
 
     const updated = await this.prisma.studentProfile.update({
       where: { id: profile.id },
       data: {
-        exam_points: { increment: allowance },
+        points: { increment: 1 },
         last_daily_grant_date: today,
       },
     });
@@ -3690,36 +3870,44 @@ export class ExamsService implements OnModuleInit {
       data: {
         student_id: profile.id,
         action_type: 'DAILY_CHECKIN',
-        points_before: before,
-        points_delta: allowance,
-        points_after: Number(updated.exam_points ?? before + allowance),
-        note: `Điểm danh hàng ngày (${today}): Cộng dồn +${allowance} Tia Sáng (⚡)`,
+        points_before: Number(profile.points ?? 0),
+        points_delta: 1,
+        points_after: Number(updated.points ?? 0),
+        note: `Điểm danh chuyên cần (${today}): Nhận +1 Kim Cương (💎)`,
       },
     });
 
+    let unlockedAchievements: any[] = [];
+    let finalPoints = updated.exam_points;
+    let finalDiamonds = Number(updated.points ?? 0);
     if (effectiveUserId && effectiveUserId !== 'guest') {
-      await this.prisma.notification
-        .deleteMany({
-          where: {
-            user_id: effectiveUserId,
-            link: '/student/rewards',
-            created_at: { gte: startOfToday },
-          },
-        })
-        .catch(() => {});
+      const evalRes = await this.achievementsService
+        ?.evaluateForUser(effectiveUserId, { event: 'DAILY_CLAIM' })
+        .catch(() => null);
+      unlockedAchievements = evalRes?.newlyUnlocked || [];
+      if (unlockedAchievements.length > 0) {
+        const refreshed = await this.prisma.studentProfile
+          .findUnique({ where: { id: profile.id } })
+          .catch(() => null);
+        if (refreshed) {
+          finalPoints = refreshed.exam_points;
+          finalDiamonds = Number(refreshed.points ?? 0);
+        }
+      }
     }
 
     return {
       claimed: true,
       alreadyClaimedToday: true,
       grantDate: today,
-      dailyAllowance: allowance,
-      pointsDelta: allowance,
+      dailyAllowance: 9,
+      pointsDelta: 1,
       previousPoints: before,
-      currentPoints: updated.exam_points,
-      diamonds: Number(updated.points ?? 0),
-      quotaByLevel: this.computeQuotaByLevel(updated.exam_points, Number(updated.points ?? 0)),
-      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận thêm +${allowance} Tia Sáng (⚡), tổng hiện có ${updated.exam_points} ⚡.`,
+      currentPoints: finalPoints,
+      diamonds: finalDiamonds,
+      quotaByLevel: this.computeQuotaByLevel(finalPoints, finalDiamonds),
+      unlockedAchievements,
+      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Kim Cương (💎) hôm nay.`,
     };
   }
 
@@ -3882,14 +4070,174 @@ export class ExamsService implements OnModuleInit {
    *   + Cấp Tỉnh / ĐGNL: +10 💎
    *   + Cấp Quốc Gia / HSG: +20 💎
    */
-  async settleExamSubmissionPoints(userId: string | null, dto: SettleExamPointsDto) {
+  async settleExamSubmissionPoints(
+    userId: string | null,
+    dto: SettleExamPointsDto,
+    options?: { evaluateAchievements?: boolean },
+  ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId);
     const rawScore = Math.max(0, Math.min(10, Number(dto.score ?? 0)));
     const score = Number(rawScore.toFixed(2));
     const levelInfo = this.normalizeExamLevel(dto.level);
 
+    let profile: any;
+    try {
+      profile = await this.getOrInitStudentProfile(effectiveUserId);
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (
+        options?.evaluateAchievements &&
+        effectiveUserId &&
+        effectiveUserId !== 'guest'
+      ) {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+
+      const offlineBonus =
+        effectiveUserId && effectiveUserId !== 'guest'
+          ? this.achievementsService?.getOfflineRewardBonus(effectiveUserId) || {
+              lightning: 0,
+              diamonds: 0,
+              logs: [],
+            }
+          : { lightning: 0, diamonds: 0, logs: [] };
+
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
+      const scoreFreeDelta = isAssessmentLevel
+        ? 0
+        : score < 5
+          ? dto.isRemediation
+            ? 0
+            : -1
+          : !isHardLevel && score >= 10
+            ? 2
+            : !isHardLevel && score >= 8.5
+              ? 1
+              : 0;
+      const rewardXinPoints =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
+      const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+      const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+      const message =
+        rewardXinPoints > 0
+          ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+          : scoreFreeDelta > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+            : scoreFreeDelta < 0
+              ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
+              : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+      return {
+        logId: dto.submissionId || null,
+        submissionId: dto.submissionId || null,
+        examLevel: levelInfo.code,
+        examLevelLabel: levelInfo.label,
+        score,
+        tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+        tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+        pointsBefore: 9 + offlineBonus.lightning,
+        entryCostDeducted: 0,
+        scorePointDelta: scoreFreeDelta,
+        rewardXinPoints,
+        netPointDelta: scoreFreeDelta,
+        currentPoints,
+        diamonds: currentDiamonds,
+        currentXinPoints: currentDiamonds,
+        quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
+        unlockedAchievements,
+        message,
+      };
+    }
+
     if ((profile as any).isVirtual) {
+      const isRealOfflineUser = Boolean(effectiveUserId && effectiveUserId !== 'guest');
+      const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+      const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
+      if (isRealOfflineUser) {
+        let unlockedAchievements: any[] = [];
+        if (options?.evaluateAchievements) {
+          const evalRes = await this.achievementsService
+            ?.evaluateForUser(effectiveUserId!, { event: 'EXAM_SUBMIT', score })
+            .catch(() => null);
+          unlockedAchievements = evalRes?.newlyUnlocked || [];
+        }
+        const offlineBonus =
+          this.achievementsService?.getOfflineRewardBonus(effectiveUserId!) || {
+            lightning: 0,
+            diamonds: 0,
+            logs: [],
+          };
+        const scoreFreeDelta = isAssessmentLevel
+          ? 0
+          : score < 5
+            ? dto.isRemediation
+              ? 0
+              : -1
+            : !isHardLevel && score >= 10
+              ? 2
+              : !isHardLevel && score >= 8.5
+                ? 1
+                : 0;
+        const rewardXinPoints =
+          !isAssessmentLevel && isHardLevel
+            ? score >= 10
+              ? 2
+              : score >= 8.5
+                ? 1
+                : 0
+            : 0;
+        const currentPoints = Math.max(0, 9 + offlineBonus.lightning + scoreFreeDelta);
+        const currentDiamonds = Math.max(0, offlineBonus.diamonds + rewardXinPoints);
+        const message =
+          rewardXinPoints > 0
+            ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${rewardXinPoints} Ngọc Tri Thức.`
+            : scoreFreeDelta > 0
+              ? `Xuất sắc đạt ${score}/10 cấp ${levelInfo.label}! Bạn được thưởng +${scoreFreeDelta} Tia Sáng.`
+              : scoreFreeDelta < 0
+                ? `Bài thi đạt ${score}/10 (< 5.0đ) nên bị trừ 1 Tia Sáng. Hãy ôn lại các câu sai để gỡ điểm nhé!`
+                : `Hoàn thành bài thi với ${score}/10 điểm!`;
+
+        return {
+          logId: dto.submissionId || null,
+          submissionId: dto.submissionId || null,
+          isGuestTrial: false,
+          examLevel: levelInfo.code,
+          examLevelLabel: levelInfo.label,
+          score,
+          tierCode: score >= 8.5 ? 'EXAM_REWARD' : 'EXAM_SETTLE',
+          tierLabel: score >= 8.5 ? 'Đạt thành tích tốt' : 'Hoàn thành bài thi',
+          pointsBefore: 9 + offlineBonus.lightning,
+          entryCostDeducted: 0,
+          scorePointDelta: scoreFreeDelta,
+          rewardXinPoints,
+          netPointDelta: scoreFreeDelta,
+          currentPoints,
+          diamonds: currentDiamonds,
+          currentXinPoints: currentDiamonds,
+          quotaByLevel: this.computeQuotaByLevel(currentPoints, currentDiamonds),
+          unlockedAchievements,
+          message,
+        };
+      }
+
+      const guestPreviewDiamonds =
+        !isAssessmentLevel && isHardLevel
+          ? score >= 10
+            ? 2
+            : score >= 8.5
+              ? 1
+              : 0
+          : 0;
       return {
         logId: null,
         submissionId: dto.submissionId || null,
@@ -3902,13 +4250,13 @@ export class ExamsService implements OnModuleInit {
         pointsBefore: 9,
         entryCostDeducted: 0,
         scorePointDelta: 0,
-        rewardXinPoints: score >= 8.5 ? levelInfo.rewardPoints : 0,
+        rewardXinPoints: guestPreviewDiamonds,
         netPointDelta: 0,
         currentPoints: 9,
         diamonds: 0,
         currentXinPoints: 0,
         quotaByLevel: this.computeQuotaByLevel(9, 0),
-        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Điểm Xịn.',
+        message: 'Hoàn thành bài làm thử! Đăng nhập để lưu kết quả và nhận thưởng Tia Sáng / Ngọc Tri Thức.',
       };
     }
 
@@ -3955,61 +4303,53 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
-    // Quy tắc thưởng/phạt theo cấp độ đề:
-    // - Cơ bản / Trung bình: >= 8.5..9.9đ: +1 Tia Sáng | 10đ: +2 Tia Sáng
-    // - Cấp khó (ADVANCED / PROVINCIAL / NATIONAL): >= 8.5..9.9đ: +1 Ngọc Tri Thức | 10đ: +2 Ngọc Tri Thức
-    // - Dưới 5.0đ: -1 Tia Sáng (trừ bài luyện khắc phục deductEntryCost === false)
-    const isHardLevel =
-      levelInfo.code === 'ADVANCED' ||
-      levelInfo.code === 'PROVINCIAL' ||
-      levelInfo.code === 'NATIONAL';
+    // Quy tắc cộng/trừ điểm chuẩn đồng bộ Pricing & Phòng thi:
+    // - Cơ bản (-3) & Trung bình (-4): 8.5–9.9đ -> +1 Tia Sáng; 10đ -> +2 Tia Sáng; < 5.0đ -> -1 Tia Sáng (miễn phạt nếu là bài luyện bù isRemediation)
+    // - Cấp Khó (-9: ADVANCED / PROVINCIAL / NATIONAL): 8.5–9.9đ -> +1 Ngọc Tri Thức; 10đ -> +2 Ngọc Tri Thức; < 5.0đ -> -1 Tia Sáng
+    // - Bài đánh giá năng lực (ASSESSMENT): miễn phí, không cộng/trừ
+    const isHardLevel = ['ADVANCED', 'PROVINCIAL', 'NATIONAL'].includes(levelInfo.code);
+    const isAssessmentLevel = levelInfo.code === 'ASSESSMENT';
 
-    let scoreSparkDelta = 0;
-    let rewardDiamonds = 0;
+    let rewardXinPoints = 0;
+    let scoreFreeDelta = 0;
     let actionType = 'SCORE_NEUTRAL_5_TO_8_5';
-    let tierLabel = 'Từ 5.0 - 8.5 điểm (Không đổi)';
-    let explanation = `Bạn đạt ${score}/10 điểm. Số dư Tia Sáng và Ngọc Tri Thức giữ nguyên.`;
+    let tierLabel = 'Từ 5.0 - dưới 8.5 điểm (Giữ nguyên)';
+    let explanation = `Bạn đạt ${score}/10 điểm. Số dư Tia Sáng & Ngọc Tri Thức giữ nguyên.`;
 
-    if (score >= 10.0) {
-      if (isHardLevel) {
-        rewardDiamonds = 2;
-        actionType = 'SCORE_REWARD_10_DIAMONDS';
-        tierLabel = 'Đạt 10/10đ cấp Khó (+2 Ngọc Tri Thức)';
-        explanation = `Xuất sắc! Bạn đạt 10/10 điểm đề cấp ${levelInfo.label} và được thưởng +2 Ngọc Tri Thức (💎)!`;
-      } else {
-        scoreSparkDelta = 2;
-        actionType = 'SCORE_REWARD_10';
-        tierLabel = 'Đạt 10/10đ (+2 Tia Sáng)';
-        explanation = `Xuất sắc! Bạn đạt 10/10 điểm và được thưởng +2 Tia Sáng (⚡)!`;
-      }
-    } else if (score >= 8.5) {
-      if (isHardLevel) {
-        rewardDiamonds = 1;
-        actionType = 'SCORE_REWARD_8_5_TO_9_9_DIAMONDS';
-        tierLabel = `Đạt ${score}/10đ cấp Khó (+1 Ngọc Tri Thức)`;
-        explanation = `Tuyệt vời! Bạn đạt ${score}/10 điểm đề cấp ${levelInfo.label} và được thưởng +1 Ngọc Tri Thức (💎)!`;
-      } else {
-        scoreSparkDelta = 1;
-        actionType = 'SCORE_REWARD_8_5_TO_9_9';
-        tierLabel = `Đạt ${score}/10đ (+1 Tia Sáng)`;
-        explanation = `Tuyệt vời! Bạn đạt ${score}/10 điểm và được thưởng +1 Tia Sáng (⚡)!`;
-      }
+    if (isAssessmentLevel) {
+      actionType = 'ASSESSMENT_COMPLETE';
+      tierLabel = 'Đánh giá năng lực (Miễn phí)';
+      explanation = `Bạn đã hoàn thành bài đánh giá năng lực với ${score}/10 điểm!`;
     } else if (score < 5.0) {
-      if (dto.deductEntryCost === false) {
-        scoreSparkDelta = 0;
-        actionType = 'SCORE_REMEDIATION_UNDER_5';
-        tierLabel = 'Bài luyện khắc phục dưới 5.0đ (0 Tia Sáng)';
-        explanation = `Bài luyện khắc phục đạt ${score}/10 điểm. Không bị trừ Tia Sáng, hãy thử lại nhé!`;
+      if (dto.isRemediation) {
+        scoreFreeDelta = 0;
+        actionType = 'REMEDIATION_NEUTRAL';
+        tierLabel = 'Bài luyện bù (Không trừ Tia Sáng)';
+        explanation = `Bài luyện bù đạt ${score}/10 điểm. Miễn trừ phạt Tia Sáng để bạn tiếp tục củng cố kiến thức.`;
       } else {
-        scoreSparkDelta = -1;
+        scoreFreeDelta = -1;
         actionType = 'SCORE_PENALTY_UNDER_5';
         tierLabel = 'Dưới 5.0 điểm (-1 Tia Sáng)';
-        explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 Tia Sáng (-1 Tia Sáng). Hãy ôn kỹ lại lời giải để gỡ lại ở bài sau nhé!`;
+        explanation = `Bài thi đạt ${score}/10 điểm (dưới 5.0đ) nên bị trừ 1 Tia Sáng (-1⚡). Hãy ôn kỹ lại lời giải để gỡ điểm ở bài sau nhé!`;
+      }
+    } else if (score >= 8.5) {
+      const rewardAmt = score >= 10.0 ? 2 : 1;
+      if (isHardLevel) {
+        rewardXinPoints = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_XIN' : 'SCORE_REWARD_8_5_XIN';
+        tierLabel = `Đạt ${score}/10đ (+${rewardXinPoints} Ngọc Tri Thức)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${rewardXinPoints} Ngọc Tri Thức (💎 tích lũy vĩnh viễn)!`;
+      } else {
+        scoreFreeDelta = rewardAmt;
+        actionType = score >= 10.0 ? 'SCORE_REWARD_10_SPARK' : 'SCORE_REWARD_8_5_SPARK';
+        tierLabel = `Đạt ${score}/10đ (+${scoreFreeDelta} Tia Sáng)`;
+        explanation = `Xuất sắc! Bạn đạt ${score}/10 điểm cấp độ ${levelInfo.label} và được thưởng nóng +${scoreFreeDelta} Tia Sáng (⚡)!`;
       }
     }
 
-    const finalFreePoints = Math.max(0, workingFreePoints + scoreSparkDelta);
-    const finalXinPoints = Number((workingDiamonds + rewardDiamonds).toFixed(2));
+    const finalFreePoints = Math.max(0, workingFreePoints + scoreFreeDelta);
+    const xinBefore = workingDiamonds;
+    const finalXinPoints = Number((xinBefore + rewardXinPoints).toFixed(2));
 
     const updatedProfile = await this.prisma.studentProfile.update({
       where: { id: profile.id },
@@ -4019,22 +4359,22 @@ export class ExamsService implements OnModuleInit {
       },
     });
 
-    if (rewardDiamonds > 0) {
+    if (rewardXinPoints > 0) {
       await this.prisma.examPointLog.create({
         data: {
           student_id: profile.id,
           action_type: actionType,
           exam_level: levelInfo.code,
-          exam_title: dto.examTitle || `Thưởng Ngọc Tri Thức (${score}/10)`,
+          exam_title: dto.examTitle || `Thưởng Điểm Xịn bài thi (${score}/10)`,
           submission_id: dto.submissionId || null,
           exam_score: score,
-          points_before: workingDiamonds,
-          points_delta: rewardDiamonds,
+          points_before: xinBefore,
+          points_delta: rewardXinPoints,
           points_after: finalXinPoints,
           note: explanation,
         },
       });
-    } else if (scoreSparkDelta !== 0) {
+    } else if (scoreFreeDelta !== 0) {
       await this.prisma.examPointLog.create({
         data: {
           student_id: profile.id,
@@ -4044,11 +4384,21 @@ export class ExamsService implements OnModuleInit {
           submission_id: dto.submissionId || null,
           exam_score: score,
           points_before: workingFreePoints,
-          points_delta: scoreSparkDelta,
+          points_delta: scoreFreeDelta,
           points_after: finalFreePoints,
           note: explanation,
         },
       });
+    }
+
+    if (
+      options?.evaluateAchievements &&
+      profile.user_id &&
+      profile.user_id !== 'guest'
+    ) {
+      await this.achievementsService
+        ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+        .catch(() => {});
     }
 
     return {
@@ -4061,13 +4411,16 @@ export class ExamsService implements OnModuleInit {
       tierLabel,
       pointsBefore: initialFreePoints,
       entryCostDeducted,
-      scorePointDelta: scoreSparkDelta,
-      rewardXinPoints: rewardDiamonds,
+      scorePointDelta: scoreFreeDelta,
+      rewardXinPoints,
       netPointDelta: finalFreePoints - initialFreePoints,
       currentPoints: updatedProfile.exam_points,
       diamonds: updatedProfile.points,
       currentXinPoints: updatedProfile.points,
-      quotaByLevel: this.computeQuotaByLevel(updatedProfile.exam_points, Number(updatedProfile.points ?? 0)),
+      quotaByLevel: this.computeQuotaByLevel(
+        updatedProfile.exam_points,
+        Number(updatedProfile.points ?? 0),
+      ),
       message: explanation,
     };
   }
@@ -4205,7 +4558,7 @@ export class ExamsService implements OnModuleInit {
     return this.knowledgeRoadmapService.getKnowledgeProfile({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }
@@ -4222,7 +4575,7 @@ export class ExamsService implements OnModuleInit {
     return this.knowledgeRoadmapService.getPersonalizedRoadmap({
       studentProfileId: profile.id,
       userId: profile.user_id,
-      subjectSlug: subjectSlug || 'toan-hoc',
+      subjectSlug: subjectSlug || undefined,
       grade: grade || 12,
     });
   }
@@ -4235,12 +4588,41 @@ export class ExamsService implements OnModuleInit {
     dto: SubmitRemediationDto,
   ) {
     const effectiveUserId = userId || dto.userId || null;
-    const profile = await this.getOrInitStudentProfile(effectiveUserId, dto.grade);
-    return this.knowledgeRoadmapService.submitRemediationResult(
-      profile.id,
-      profile.user_id,
-      dto,
-    );
+    const score =
+      typeof dto.finalScore === 'number' ? dto.finalScore : undefined;
+
+    try {
+      const profile = await this.getOrInitStudentProfile(
+        effectiveUserId,
+        dto.grade,
+      );
+      const result = await this.knowledgeRoadmapService.submitRemediationResult(
+        profile.id,
+        profile.user_id,
+        dto,
+      );
+
+      if (profile.user_id && profile.user_id !== 'guest') {
+        await this.achievementsService
+          ?.evaluateForUser(profile.user_id, { event: 'EXAM_SUBMIT', score })
+          .catch(() => {});
+      }
+
+      return result;
+    } catch {
+      let unlockedAchievements: any[] = [];
+      if (effectiveUserId && effectiveUserId !== 'guest') {
+        const evalRes = await this.achievementsService
+          ?.evaluateForUser(effectiveUserId, { event: 'EXAM_SUBMIT', score })
+          .catch(() => null);
+        unlockedAchievements = evalRes?.newlyUnlocked || [];
+      }
+      return {
+        remediationSaved: true,
+        offlineMode: true,
+        unlockedAchievements,
+      };
+    }
   }
 
   /**
@@ -4609,6 +4991,14 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
+    // Gọi getDiagnosticStatus TRƯỚC khi tải progressRows để nếu học sinh đã làm đánh giá ở khối cao hơn
+    // (VD: Lớp 12 -> chuyển sang ôn Lớp 11/10) thì hệ thống tự động kế thừa & mở khóa lộ trình ngay lập tức.
+    const diagnosticStatus = await this.getDiagnosticStatus(
+      userId,
+      normalizedSubject,
+      effectiveGrade,
+    );
+
     const progressRows = studentProfileId
       ? await this.prisma.studentChapterProgress.findMany({
           where: {
@@ -4648,9 +5038,7 @@ export class ExamsService implements OnModuleInit {
         const mediumCompleted = Boolean(row?.medium_completed);
         const advancedCompleted = Boolean(row?.advanced_completed);
 
-        const basicManual = Boolean(
-          row?.basic_unlocked_manually || row?.unlocked_manually,
-        );
+        const basicManual = Boolean(row?.basic_unlocked_manually);
         const mediumManual = Boolean(row?.medium_unlocked_manually);
         const advancedManual = Boolean(row?.advanced_unlocked_manually);
 
@@ -4805,11 +5193,6 @@ export class ExamsService implements OnModuleInit {
 
     const totalCrownsAll = tracks.reduce((acc, t) => acc + t.totalCrowns, 0);
     const maxCrownsAll = tracks.reduce((acc, t) => acc + t.maxCrowns, 0);
-    const diagnosticStatus = await this.getDiagnosticStatus(
-      userId,
-      normalizedSubject,
-      effectiveGrade,
-    );
 
     return {
       subject: normalizedSubject,
@@ -4931,7 +5314,7 @@ export class ExamsService implements OnModuleInit {
     const levelManualPatch =
       targetLevel === 'MEDIUM'
         ? { medium_unlocked_manually: true }
-        : { unlocked_manually: true, basic_unlocked_manually: true };
+        : { basic_unlocked_manually: true };
 
     const record = await this.prisma.studentChapterProgress.upsert({
       where: {
@@ -5146,6 +5529,7 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: true,
         diagnosticCompleted: false,
         diagnosticRequired: false,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -5158,6 +5542,7 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
     }
@@ -5172,7 +5557,40 @@ export class ExamsService implements OnModuleInit {
       },
     });
 
-    if (!record) {
+    if (record) {
+      return {
+        subject: normalizedSubject,
+        grade: safeGrade,
+        isAuthenticated: true,
+        isPrivileged: false,
+        diagnosticCompleted: true,
+        diagnosticRequired: false,
+        inheritedFromGrade: null,
+        diagnosticResult: {
+          assignedLevel: record.assigned_level,
+          overallScore: record.overall_score,
+          trackScores: record.track_scores,
+          bloomBreakdown: record.bloom_breakdown,
+          completedAt: record.completed_at,
+        },
+      };
+    }
+
+    // Chỉ yêu cầu làm bài đánh giá mở đầu 1 lần cho mỗi môn học:
+    // Nếu đã hoàn thành ở bất kỳ khối lớp nào khác của cùng môn đó:
+    // - Khối cao hơn (VD: đã làm Lớp 12 -> chuyển xuống Lớp 11/10): tự động kế thừa cấp độ & mở khóa sẵn lộ trình
+    // - Khối thấp hơn (VD: đã làm Lớp 10 -> xem Lớp 11/12): không bật Gate chặn, cho phép tự chọn làm bài test riêng
+    const otherRecords = this.prisma.studentSubjectDiagnostic.findMany
+      ? await this.prisma.studentSubjectDiagnostic.findMany({
+          where: {
+            student_id: studentProfileId,
+            subject: normalizedSubject,
+          },
+          orderBy: [{ grade: 'desc' }, { completed_at: 'desc' }],
+        })
+      : [];
+
+    if (otherRecords.length === 0) {
       return {
         subject: normalizedSubject,
         grade: safeGrade,
@@ -5180,8 +5598,29 @@ export class ExamsService implements OnModuleInit {
         isPrivileged: false,
         diagnosticCompleted: false,
         diagnosticRequired: true,
+        inheritedFromGrade: null,
         diagnosticResult: null,
       };
+    }
+
+    const higherRecord = otherRecords.find((r) => Number(r.grade) > safeGrade) || null;
+    const sourceRecord = higherRecord || otherRecords[0];
+
+    if (higherRecord) {
+      const inheritedTrackScores =
+        higherRecord.track_scores && typeof higherRecord.track_scores === 'object'
+          ? (higherRecord.track_scores as Record<string, number>)
+          : { DEFAULT: Number(higherRecord.overall_score ?? 0) };
+      try {
+        await this.unlockChaptersFromTrackLevels(
+          studentProfileId,
+          normalizedSubject,
+          safeGrade,
+          inheritedTrackScores,
+        );
+      } catch {
+        // Không làm gián đoạn trả trạng thái nếu upsert lộ trình gặp lỗi tạm thời
+      }
     }
 
     return {
@@ -5189,32 +5628,28 @@ export class ExamsService implements OnModuleInit {
       grade: safeGrade,
       isAuthenticated: true,
       isPrivileged: false,
-      diagnosticCompleted: true,
+      diagnosticCompleted: Boolean(higherRecord),
       diagnosticRequired: false,
+      inheritedFromGrade: Number(sourceRecord.grade),
       diagnosticResult: {
-        assignedLevel: record.assigned_level,
-        overallScore: record.overall_score,
-        trackScores: record.track_scores,
-        bloomBreakdown: record.bloom_breakdown,
-        completedAt: record.completed_at,
+        assignedLevel: sourceRecord.assigned_level,
+        overallScore: sourceRecord.overall_score,
+        trackScores: sourceRecord.track_scores,
+        bloomBreakdown: sourceRecord.bloom_breakdown,
+        completedAt: sourceRecord.completed_at,
       },
     };
   }
 
   /**
-   * Bốc ma trận chuẩn 12 câu Đánh giá năng lực theo Học kỳ thực tế & Mạch kiến thức:
-   * - HK1 (hoặc Ôn hè HK1): chỉ lấy chương thuộc Học kỳ 1
-   * - HK2: bao phủ cả Học kỳ 1 & Học kỳ 2
-   * - Toán học: 6 câu Toán Số + 6 câu Toán Hình (mỗi nhánh 2 Nhận biết + 2 Thông hiểu + 2 Vận dụng)
-   * - Tin học / môn đơn nhánh: 4 Nhận biết + 4 Thông hiểu + 4 Vận dụng
+   * Bốc ma trận chuẩn 20 câu / 25 phút Đánh giá năng lực theo Học kỳ thực tế, Mạch kiến thức,
+   * đủ 4 mức Bloom (4 Nhận biết · 6 Thông hiểu · 6 Vận dụng · 4 Vận dụng cao)
+   * và pha đủ 3 định dạng GDPT 2018 (12 Trắc nghiệm · 4 Đúng/Sai 4 ý · 4 Trả lời ngắn):
+   * - Toán học: 10 Toán Số (2 NB + 3 TH + 3 VD + 2 VDC) + 10 Toán Hình (2 NB + 3 TH + 3 VD + 2 VDC)
+   * - Tin học / môn đơn nhánh: 4 NB + 6 TH + 6 VD + 4 VDC
    */
   private async sampleDiagnosticAssessmentPool(params: {
-    subjectGradePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    subjectGradePool: CachedQuestionPoolMeta[];
     resolvedSubject: string;
     resolvedGrade: number;
     studentProfileId: string | null;
@@ -5222,13 +5657,13 @@ export class ExamsService implements OnModuleInit {
     wrongQuestionIdSet: Set<string>;
     weakTopicSet: Set<string>;
   }): Promise<{
-    eligiblePool: Array<{
-      id: string;
-      chapter_id: number | null;
-      bloom_level: BloomLevel | null;
-      topic_tag: string | null;
-    }>;
+    eligiblePool: CachedQuestionPoolMeta[];
     sampledMeta: Array<{ id: string; servedEpoch: number }>;
+    sections: StructuredPartSpec[];
+    sectionMetaByQuestionId: Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >;
   }> {
     const {
       subjectGradePool,
@@ -5257,28 +5692,60 @@ export class ExamsService implements OnModuleInit {
     );
     const fallbackPool = eligiblePool.length > 0 ? eligiblePool : subjectGradePool;
 
+    // 20 câu = 12 SINGLE_CHOICE + 4 TRUE_FALSE + 4 SHORT_ANSWER | 4 NB + 6 TH + 6 VD + 4 VDC
     const buckets: Array<{
       track: CurriculumTrackCode;
       bloom: BloomLevel;
+      format: QuestionFormat;
       count: number;
     }> =
       resolvedSubject === 'toan-hoc'
         ? [
-            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, count: 2 },
-            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, count: 2 },
+            // Toán Số (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_SO', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_SO', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_SO', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            // Toán Hình (10 câu: 2 NB, 3 TH, 3 VD, 2 VDC | 6 SC, 2 TF, 2 SA)
+            { track: 'TOAN_HINH', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 1 },
+            { track: 'TOAN_HINH', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 1 },
           ]
         : [
-            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, count: 4 },
-            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, count: 4 },
+            // Môn đơn nhánh / Tin học (20 câu: 4 NB, 6 TH, 6 VD, 4 VDC | 12 SC, 4 TF, 4 SA)
+            { track: 'DEFAULT', bloom: BloomLevel.NHAN_BIET, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.SINGLE_CHOICE, count: 4 },
+            { track: 'DEFAULT', bloom: BloomLevel.THONG_HIEU, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.TRUE_FALSE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG, format: QuestionFormat.SHORT_ANSWER, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SINGLE_CHOICE, count: 2 },
+            { track: 'DEFAULT', bloom: BloomLevel.VAN_DUNG_CAO, format: QuestionFormat.SHORT_ANSWER, count: 2 },
           ];
 
+    const adjacentBlooms: Record<BloomLevel, BloomLevel[]> = {
+      [BloomLevel.NHAN_BIET]: [BloomLevel.THONG_HIEU, BloomLevel.VAN_DUNG, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.THONG_HIEU]: [BloomLevel.VAN_DUNG, BloomLevel.NHAN_BIET, BloomLevel.VAN_DUNG_CAO],
+      [BloomLevel.VAN_DUNG]: [BloomLevel.VAN_DUNG_CAO, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+      [BloomLevel.VAN_DUNG_CAO]: [BloomLevel.VAN_DUNG, BloomLevel.THONG_HIEU, BloomLevel.NHAN_BIET],
+    };
+
+    const metaById = new Map<string, CachedQuestionPoolMeta>();
+    for (const item of subjectGradePool) {
+      metaById.set(item.id, item);
+    }
+
     const pickedIdSet = new Set<string>();
-    const sampledMeta: Array<{ id: string; servedEpoch: number }> = [];
+    const rawSampledMeta: Array<{ id: string; servedEpoch: number }> = [];
 
     for (const bucket of buckets) {
       const matchTrack = (chId: number | null) => {
@@ -5286,32 +5753,72 @@ export class ExamsService implements OnModuleInit {
         const ch = chId !== null ? chapterById.get(Number(chId)) : undefined;
         return ch?.track === bucket.track;
       };
+      const matchFmt = (q: CachedQuestionPoolMeta) =>
+        (q.question_format || QuestionFormat.SINGLE_CHOICE) === bucket.format;
 
-      const tierExact = fallbackPool.filter(
+      const tier1ExactSemFmtBloom = fallbackPool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier2AllChFmtBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          q.bloom_level === bucket.bloom &&
+          matchFmt(q),
+      );
+      const tier3TrackFmtAdjacentBloom = subjectGradePool.filter(
+        (q) =>
+          !pickedIdSet.has(q.id) &&
+          matchTrack(q.chapter_id) &&
+          matchFmt(q) &&
+          q.bloom_level !== null &&
+          adjacentBlooms[bucket.bloom].slice(0, 1).includes(q.bloom_level),
+      );
+      const tier4TrackAnyBloomFmt = subjectGradePool.filter(
+        (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id) && matchFmt(q),
+      );
+      // Nếu kho của khối/môn chưa đủ định dạng TF/SA thì vẫn ưu tiên giữ đúng mức độ khó Bloom trước!
+      const tier5ExactBloomAnyFmt = fallbackPool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAllChapters = subjectGradePool.filter(
+      const tier6AllChExactBloomAnyFmt = subjectGradePool.filter(
         (q) =>
           !pickedIdSet.has(q.id) &&
           matchTrack(q.chapter_id) &&
           q.bloom_level === bucket.bloom,
       );
-      const tierTrackAnyBloom = fallbackPool.filter(
+      const tier7TrackAny = fallbackPool.filter(
         (q) => !pickedIdSet.has(q.id) && matchTrack(q.chapter_id),
       );
-      const tierRemaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
+      const tier8Remaining = subjectGradePool.filter((q) => !pickedIdSet.has(q.id));
 
       const bucketPool =
-        tierExact.length >= bucket.count
-          ? tierExact
-          : tierTrackAllChapters.length >= bucket.count
-            ? tierTrackAllChapters
-            : tierTrackAnyBloom.length >= bucket.count
-              ? tierTrackAnyBloom
-              : [...tierExact, ...tierTrackAnyBloom, ...tierRemaining];
+        tier1ExactSemFmtBloom.length >= bucket.count
+          ? tier1ExactSemFmtBloom
+          : tier2AllChFmtBloom.length >= bucket.count
+            ? tier2AllChFmtBloom
+            : tier3TrackFmtAdjacentBloom.length >= bucket.count
+              ? [...tier2AllChFmtBloom, ...tier3TrackFmtAdjacentBloom]
+              : tier4TrackAnyBloomFmt.length >= bucket.count
+                ? [...tier2AllChFmtBloom, ...tier4TrackAnyBloomFmt]
+                : tier5ExactBloomAnyFmt.length >= bucket.count
+                  ? [...tier4TrackAnyBloomFmt, ...tier5ExactBloomAnyFmt]
+                  : tier6AllChExactBloomAnyFmt.length >= bucket.count
+                    ? [...tier4TrackAnyBloomFmt, ...tier6AllChExactBloomAnyFmt]
+                    : [
+                        ...tier1ExactSemFmtBloom,
+                        ...tier4TrackAnyBloomFmt,
+                        ...tier5ExactBloomAnyFmt,
+                        ...tier7TrackAny,
+                        ...tier8Remaining,
+                      ];
 
       const dedupedPool = Array.from(
         new Map(bucketPool.map((item) => [item.id, item])).values(),
@@ -5322,7 +5829,7 @@ export class ExamsService implements OnModuleInit {
         targetCount: bucket.count,
         studentProfileId,
         identitySeed,
-        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG:${bucket.track}:${bucket.bloom}`,
+        poolKey: `${resolvedSubject}:g${resolvedGrade}:DIAG20:${bucket.track}:${bucket.bloom}:${bucket.format}`,
         wrongQuestionIdSet,
         weakTopicSet,
       });
@@ -5330,14 +5837,93 @@ export class ExamsService implements OnModuleInit {
       for (const item of sampled) {
         if (!pickedIdSet.has(item.id)) {
           pickedIdSet.add(item.id);
-          sampledMeta.push(item);
+          rawSampledMeta.push(item);
         }
+      }
+    }
+
+    // Sắp xếp lại thành 3 Phần chuẩn GDPT 2018 (Trắc nghiệm -> Đúng/Sai -> Trả lời ngắn),
+    // trong mỗi phần tăng dần độ khó Bloom (NB -> TH -> VD -> VDC)
+    const bloomRank: Record<string, number> = {
+      NHAN_BIET: 1,
+      THONG_HIEU: 2,
+      VAN_DUNG: 3,
+      VAN_DUNG_CAO: 4,
+    };
+    const sortByBloom = (a: { id: string }, b: { id: string }) =>
+      (bloomRank[String(metaById.get(a.id)?.bloom_level || 'THONG_HIEU')] || 2) -
+      (bloomRank[String(metaById.get(b.id)?.bloom_level || 'THONG_HIEU')] || 2);
+
+    const part1Items = rawSampledMeta
+      .filter((m) => {
+        const f = metaById.get(m.id)?.question_format || QuestionFormat.SINGLE_CHOICE;
+        return f !== QuestionFormat.TRUE_FALSE && f !== QuestionFormat.SHORT_ANSWER;
+      })
+      .sort(sortByBloom);
+    const part2Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.TRUE_FALSE)
+      .sort(sortByBloom);
+    const part3Items = rawSampledMeta
+      .filter((m) => metaById.get(m.id)?.question_format === QuestionFormat.SHORT_ANSWER)
+      .sort(sortByBloom);
+
+    const sampledMeta = [...part1Items, ...part2Items, ...part3Items];
+
+    // Chuẩn hóa điểm mỗi phần sao cho tổng đúng 10.0 điểm (12×0.25 + 4×1.0 + 4×0.75 = 10.0)
+    const rawWeight = (fmt: QuestionFormat) =>
+      fmt === QuestionFormat.TRUE_FALSE
+        ? 1.0
+        : fmt === QuestionFormat.SHORT_ANSWER
+          ? 0.75
+          : 0.25;
+    const rawTotalWeight =
+      part1Items.length * rawWeight(QuestionFormat.SINGLE_CHOICE) +
+      part2Items.length * rawWeight(QuestionFormat.TRUE_FALSE) +
+      part3Items.length * rawWeight(QuestionFormat.SHORT_ANSWER);
+    const scaleFactor = rawTotalWeight > 0 ? 10 / rawTotalWeight : 1;
+
+    const sections: StructuredPartSpec[] = [];
+    const sectionMetaByQuestionId = new Map<
+      string,
+      { partIndex: number; partTitle: string; pointsPerQuestion: number }
+    >();
+
+    const roman = ['I', 'II', 'III'];
+    const partGroups: Array<{
+      format: QuestionFormat;
+      label: string;
+      items: Array<{ id: string; servedEpoch: number }>;
+    }> = [
+      { format: QuestionFormat.SINGLE_CHOICE, label: 'Trắc nghiệm nhiều phương án lựa chọn', items: part1Items },
+      { format: QuestionFormat.TRUE_FALSE, label: 'Trắc nghiệm Đúng / Sai (4 ý a-b-c-d)', items: part2Items },
+      { format: QuestionFormat.SHORT_ANSWER, label: 'Trả lời ngắn', items: part3Items },
+    ];
+
+    for (const grp of partGroups) {
+      if (grp.items.length === 0) continue;
+      const pIdx = sections.length + 1;
+      const pts = Number((rawWeight(grp.format) * scaleFactor).toFixed(4));
+      const partTitle = `Phần ${roman[pIdx - 1] || pIdx}. ${grp.label} (${grp.items.length} câu)`;
+      sections.push({
+        format: grp.format,
+        count: grp.items.length,
+        pointsPerQuestion: pts,
+        partTitle,
+      });
+      for (const item of grp.items) {
+        sectionMetaByQuestionId.set(item.id, {
+          partIndex: pIdx,
+          partTitle,
+          pointsPerQuestion: pts,
+        });
       }
     }
 
     return {
       eligiblePool: fallbackPool,
       sampledMeta,
+      sections,
+      sectionMetaByQuestionId,
     };
   }
 
@@ -5380,6 +5966,7 @@ export class ExamsService implements OnModuleInit {
       NHAN_BIET: { correct: 0, total: 0 },
       THONG_HIEU: { correct: 0, total: 0 },
       VAN_DUNG: { correct: 0, total: 0 },
+      VAN_DUNG_CAO: { correct: 0, total: 0 },
     };
 
     const sourceList = origQuestions.length > 0 ? origQuestions : details || [];
@@ -5405,12 +5992,19 @@ export class ExamsService implements OnModuleInit {
           matchedDetail?.bloomLevel ||
           (q?.difficulty === 'EASY'
             ? 'NHAN_BIET'
-            : q?.difficulty === 'HARD' || q?.difficulty === 'VERY_HARD'
-              ? 'VAN_DUNG'
-              : 'THONG_HIEU'),
+            : q?.difficulty === 'VERY_HARD'
+              ? 'VAN_DUNG_CAO'
+              : q?.difficulty === 'HARD'
+                ? 'VAN_DUNG'
+                : 'THONG_HIEU'),
       ).toUpperCase();
       const bloomKey =
-        rawBloom === 'NHAN_BIET' || rawBloom === 'THONG_HIEU' ? rawBloom : 'VAN_DUNG';
+        rawBloom === 'NHAN_BIET' ||
+        rawBloom === 'THONG_HIEU' ||
+        rawBloom === 'VAN_DUNG' ||
+        rawBloom === 'VAN_DUNG_CAO'
+          ? rawBloom
+          : 'VAN_DUNG';
       bloomStats[bloomKey].total += 1;
       if (isCorrect) bloomStats[bloomKey].correct += 1;
     }

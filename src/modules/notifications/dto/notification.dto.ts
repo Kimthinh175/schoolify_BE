@@ -42,7 +42,7 @@ export class CreateNotificationDto {
   type?: string;
 
   @ApiPropertyOptional({
-    description: 'Danh mục thông báo (LEARNING | REWARD | COMMUNITY | SYSTEM)',
+    description: 'Danh mục thông báo (SYSTEM | LEARNING | REWARD | COMMUNITY)',
     example: 'SYSTEM',
   })
   @IsOptional()
@@ -69,7 +69,7 @@ export class CreateNotificationDto {
 
   @ApiPropertyOptional({
     description: 'Đường dẫn liên kết khi bấm vào thông báo',
-    example: '/student/exams',
+    example: '/student/practice',
   })
   @IsOptional()
   @IsString()
@@ -104,6 +104,7 @@ export class CreateNotificationReportDto {
   })
   @IsString()
   @MinLength(1)
+  @MaxLength(255)
   notificationTitle!: string;
 
   @ApiPropertyOptional({ description: 'Nội dung thông báo' })
