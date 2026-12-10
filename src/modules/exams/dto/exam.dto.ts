@@ -384,7 +384,7 @@ export class AdminAdjustPointsDto {
   @IsNumber()
   examPoints?: number;
 
-  @ApiPropertyOptional({ example: 100, description: 'Số điểm Ngọc Tri Thức / Kim Cương (points)' })
+  @ApiPropertyOptional({ example: 100, description: 'Số điểm Ngọc Tri Thức (points)' })
   @IsOptional()
   @IsNumber()
   diamonds?: number;

@@ -1602,8 +1602,9 @@ export class KnowledgeRoadmapService {
     const seedSubjects = isAllSubjects
       ? Array.from(
           new Set([
+            'toan-hoc',
+            'tin-hoc',
             ...masteries.map((m) => m.subject),
-            ...(masteries.length === 0 ? ['toan-hoc'] : []),
           ]),
         )
       : [subject];
@@ -1782,20 +1783,27 @@ export class KnowledgeRoadmapService {
       orderBy: [{ phase: 'asc' }, { step_order: 'asc' }],
     });
 
-    if (steps.length === 0) {
-      if (isAllSubjects) {
-        const activeSubjects = await this.prisma.studentTopicMastery.findMany({
-          where: { student_id: params.studentProfileId, grade },
-          distinct: ['subject'],
-          select: { subject: true },
-        });
-        const targets =
-          activeSubjects.length > 0
-            ? activeSubjects.map((s) => s.subject)
-            : ['toan-hoc'];
-        const rebuilt: typeof steps = [];
-        for (const s of targets) {
-          rebuilt.push(
+    if (isAllSubjects) {
+      const activeSubjects = await this.prisma.studentTopicMastery.findMany({
+        where: { student_id: params.studentProfileId, grade },
+        distinct: ['subject'],
+        select: { subject: true },
+      });
+      const requiredSubjects = Array.from(
+        new Set([
+          'toan-hoc',
+          'tin-hoc',
+          ...activeSubjects.map((s) => s.subject),
+        ]),
+      );
+      const existingSubjects = new Set(steps.map((s) => s.subject));
+      const missingSubjects = requiredSubjects.filter(
+        (s) => !existingSubjects.has(s),
+      );
+      if (missingSubjects.length > 0) {
+        const newlyBuilt: typeof steps = [];
+        for (const s of missingSubjects) {
+          newlyBuilt.push(
             ...(await this.rebuildPersonalizedRoadmap(
               params.studentProfileId,
               s,
@@ -1803,14 +1811,16 @@ export class KnowledgeRoadmapService {
             )),
           );
         }
-        steps = rebuilt;
-      } else {
-        steps = await this.rebuildPersonalizedRoadmap(
-          params.studentProfileId,
-          subject,
-          grade,
+        steps = [...steps, ...newlyBuilt].sort(
+          (a, b) => a.phase - b.phase || a.step_order - b.step_order,
         );
       }
+    } else if (steps.length === 0) {
+      steps = await this.rebuildPersonalizedRoadmap(
+        params.studentProfileId,
+        subject,
+        grade,
+      );
     }
 
     const profileData = await this.getKnowledgeProfile(params);

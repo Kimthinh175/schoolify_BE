@@ -551,19 +551,20 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     for (const sp of students) {
       const existingLinks = linksByUser.get(sp.user_id) || new Set<string>();
 
-      // 1. Nhắc điểm danh nhận +1 Ngọc Tri Thức nếu hôm nay chưa vào hệ thống
+      // 1. Nhắc điểm danh nhận +9 Tia Sáng nếu hôm nay chưa điểm danh
       if (
         !checkedInStudents.has(sp.id) &&
+        !existingLinks.has('/student/exams') &&
         !existingLinks.has('/student/rewards')
       ) {
         const res = (await this.createForUser({
           userId: sp.user_id,
           type: 'info',
           category: 'REWARD',
-          title: 'Đừng quên nhận +1 Ngọc Tri Thức điểm danh hôm nay!',
+          title: 'Đừng quên điểm danh nhận +9 Tia Sáng hôm nay!',
           message:
-            'Đăng nhập vào Schoolify mỗi ngày để nhận tự động +1 Ngọc Tri Thức và sử dụng Tia Sáng luyện đề.',
-          link: '/student/rewards',
+            'Bấm điểm danh mỗi ngày trên Schoolify để nhận cộng dồn +9 Tia Sáng luyện đề (Cơ bản 3⚡, Trung bình 4⚡, Khó 9⚡).',
+          link: '/student/exams',
         })) as { skipped?: boolean };
         if (!res?.skipped) sentCount++;
       }

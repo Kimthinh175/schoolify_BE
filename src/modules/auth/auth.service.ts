@@ -442,6 +442,12 @@ export class AuthService {
     };
   }
 
+  async getMeProfile(user: any) {
+    const fresh = user?.id ? (await this.usersService.findById(user.id)) || user : user;
+    const reconciled = await this.usersService.reconcileAndPersistSubscription(fresh);
+    return this.sanitizeUser(reconciled);
+  }
+
   sanitizeUser(user: any) {
     const { password_hash, ...sanitized } = user;
     const sp = user.student_profile || null;
@@ -449,6 +455,16 @@ export class AuthService {
     const subState = reconcileActiveSubscription(sp);
     return {
       ...sanitized,
+      ...(sp
+        ? {
+            student_profile: {
+              ...sp,
+              active_package: subState.active_package,
+              package_expires_at: subState.package_expires_at,
+              queued_packages: subState.queued_packages,
+            },
+          }
+        : {}),
       appRole,
       avatarUrl: user.avatar_url,
       avatar: user.avatar_url,

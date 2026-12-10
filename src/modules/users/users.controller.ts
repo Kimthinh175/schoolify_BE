@@ -94,6 +94,24 @@ export class UsersController {
     return this.usersService.formatUserItem(sanitized);
   }
 
+  @Patch('me/switch-package')
+  @UseGuards(JwtAuthGuard)
+  @ApiOperation({
+    summary:
+      'Chuyển đổi gói học tập đang kích hoạt sang một gói đang bảo lưu (queued_packages) trong hồ sơ',
+  })
+  async switchActivePackage(
+    @CurrentUser() currentUser: any,
+    @Body() body: { targetTier?: string; tier?: string },
+  ) {
+    const targetTier = body?.targetTier || body?.tier || '';
+    const result = await this.usersService.switchActivePackage(currentUser?.id, targetTier);
+    return {
+      success: true,
+      ...result,
+    };
+  }
+
   @Patch(':id')
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Cập nhật thông tin người dùng (Chính chủ sửa profile, SUPER_ADMIN sửa quyền/điểm)' })
