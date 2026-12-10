@@ -14,6 +14,7 @@ import {
 } from './dto/google-login.dto';
 import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
 import { OtpRateLimiter } from './otp-rate-limiter';
+import { reconcileActiveSubscription } from '../../common/utils/subscription-queue.util';
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
@@ -445,6 +446,7 @@ export class AuthService {
     const { password_hash, ...sanitized } = user;
     const sp = user.student_profile || null;
     const appRole = user.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STUDENT';
+    const subState = reconcileActiveSubscription(sp);
     return {
       ...sanitized,
       appRole,
@@ -466,10 +468,12 @@ export class AuthService {
       exam_points: sp?.exam_points ?? 9,
       examPoints: sp?.exam_points ?? 9,
       last_daily_grant_date: sp?.last_daily_grant_date || null,
-      active_package: sp?.active_package || 'FREE',
-      activePackage: sp?.active_package || 'FREE',
-      package_expires_at: sp?.package_expires_at ?? null,
-      packageExpiresAt: sp?.package_expires_at ?? null,
+      active_package: subState.active_package,
+      activePackage: subState.active_package,
+      package_expires_at: subState.package_expires_at,
+      packageExpiresAt: subState.package_expires_at,
+      queued_packages: subState.queued_packages,
+      queuedPackages: subState.queued_packages,
     };
   }
 }

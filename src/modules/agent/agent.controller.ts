@@ -13,6 +13,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { reconcileActiveSubscription } from '../../common/utils/subscription-queue.util';
 import { ApiTags, ApiOperation, ApiResponse, ApiConsumes, ApiCookieAuth, ApiBearerAuth } from '@nestjs/swagger';
 import {
   AgentChatDto,
@@ -191,10 +192,7 @@ export class AgentController {
       : null;
     const isGuest = !verifiedUserId || !profile;
 
-    const isPackageExpired =
-      profile?.package_expires_at &&
-      new Date(profile.package_expires_at).getTime() < Date.now();
-    const activePackage = isPackageExpired ? 'FREE' : profile?.active_package || 'FREE';
+    const activePackage = reconcileActiveSubscription(profile).active_package;
     const currentDiamonds = Number(profile?.points ?? 0);
 
     // 3. Nếu đã cạn sạch 0 Ngọc ngay từ trước khi suy luận -> Chặn và báo nạp/cày thêm Ngọc

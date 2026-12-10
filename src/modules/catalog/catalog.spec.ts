@@ -349,7 +349,7 @@ describe('CatalogService', () => {
     );
   });
 
-  it('should NOT grant lump-sum gems on confirmOrderPayment and should expose dailyXinCap (50 / 100)', async () => {
+  it('should grant only first-day gems (respecting dailyXinCap 50 / 100) on confirmOrderPayment', async () => {
     setupConfirmOrderMocks({
       id: 'ord-50k-nocap-bonus',
       user_id: 'u-1',
@@ -371,13 +371,13 @@ describe('CatalogService', () => {
 
     const res50 = await service.confirmOrderPayment('ord-50k-nocap-bonus');
     expect(res50.activePackage).toBe('STUDENT_50K');
-    expect(res50.bonusPointsAwarded).toBe(0);
+    expect(res50.bonusPointsAwarded).toBe(5);
     expect(res50.dailyFreeAllowance).toBe(18);
     expect(res50.dailyXinAllowance).toBe(5);
     expect(res50.dailyXinCap).toBe(50);
 
     const update50 = mockPrisma.studentProfile.update.mock.calls[0][0];
-    expect(update50.data.points).toBeUndefined();
+    expect(update50.data.points).toBe(17);
     expect(update50.data.exam_points).toBe(18);
 
     jest.clearAllMocks();
@@ -402,13 +402,13 @@ describe('CatalogService', () => {
 
     const res100 = await service.confirmOrderPayment('ord-100k-nocap-bonus');
     expect(res100.activePackage).toBe('STUDENT_100K');
-    expect(res100.bonusPointsAwarded).toBe(0);
+    expect(res100.bonusPointsAwarded).toBe(10);
     expect(res100.dailyFreeAllowance).toBe(29);
     expect(res100.dailyXinAllowance).toBe(10);
     expect(res100.dailyXinCap).toBe(100);
 
     const update100 = mockPrisma.studentProfile.update.mock.calls[0][0];
-    expect(update100.data.points).toBeUndefined();
+    expect(update100.data.points).toBe(50);
     expect(update100.data.exam_points).toBe(29);
   });
 

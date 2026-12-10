@@ -1,4 +1,11 @@
-import { Injectable, NotFoundException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { Prisma, SeasonStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { PayOSService } from './payos.service';
@@ -10,6 +17,11 @@ import {
   VALID_FRAME_SLUGS,
   VoucherConditionKey,
 } from './store-catalog';
+import {
+  applyPurchasedSubscription,
+  getPackageDisplayName,
+  PaidPackageTier,
+} from '../../common/utils/subscription-queue.util';
 
 @Injectable()
 export class CatalogService {
@@ -336,6 +348,22 @@ export class CatalogService {
     if (!existing) {
       throw new NotFoundException(`Không tìm thấy gói cước ID=${id}`);
     }
+
+    if (Number(existing.price || 0) === 0) {
+      throw new BadRequestException(
+        'Không thể xóa gói Miễn Phí mặc định của hệ thống.',
+      );
+    }
+
+    const linkedOrderCount = await this.prisma.order.count({
+      where: { subscription_id: id },
+    });
+    if (linkedOrderCount > 0) {
+      throw new BadRequestException(
+        `Gói "${existing.name}" đã có ${linkedOrderCount} hóa đơn phát sinh nên không thể xóa. Vui lòng chuyển sang trạng thái "Tạm dừng" để ngừng bán.`,
+      );
+    }
+
     await this.prisma.subscriptionPackage.delete({ where: { id } });
     return { deletedId: id };
   }
@@ -375,18 +403,33 @@ export class CatalogService {
   /** Kiểm tra voucher cho ô nhập mã ở trang gói đăng ký (không tiêu thụ voucher). */
   async validateVoucher(userId: string | undefined, code: string, packagePrice?: number) {
     const v = await this.resolveVoucher(userId, code);
-    if (packagePrice !== undefined && Number(packagePrice) !== v.packagePrice) {
-      throw new BadRequestException(
-        `Voucher này chỉ áp dụng cho gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`,
-      );
+    const packages = await this.listPackages();
+    const voucherIsVip = v.packagePrice >= 100000;
+    const targetPkg = packages.find((p) => {
+      const priceNum = Number(p.price || 0);
+      if (priceNum <= 0) return false;
+      const nameLower = String(p.name || '').toLowerCase();
+      const pkgIsVip = nameLower.includes('vip') || nameLower.includes('thủ khoa');
+      return voucherIsVip ? pkgIsVip : !pkgIsVip;
+    });
+
+    const effectiveOriginalPrice = targetPkg ? Number(targetPkg.price) : v.packagePrice;
+
+    if (packagePrice !== undefined && Number(packagePrice) !== effectiveOriginalPrice && Number(packagePrice) !== v.packagePrice) {
+      const targetLabel = targetPkg
+        ? `${targetPkg.name} (${effectiveOriginalPrice.toLocaleString('vi-VN')}đ/tháng)`
+        : `gói ${v.packagePrice.toLocaleString('vi-VN')}đ/tháng`;
+      throw new BadRequestException(`Voucher này chỉ áp dụng cho ${targetLabel}`);
     }
-    const finalPrice = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+
+    const basePrice = packagePrice !== undefined ? Number(packagePrice) : effectiveOriginalPrice;
+    const finalPrice = Math.max(0, Math.round((basePrice * (100 - v.discountPct)) / 100));
     return {
       valid: true,
       code: v.code,
       name: v.name,
       discountPct: v.discountPct,
-      originalPrice: v.packagePrice,
+      originalPrice: basePrice,
       finalPrice,
     };
   }
@@ -548,16 +591,62 @@ export class CatalogService {
       dailyXinCap = 50;
     }
 
+    let awardedXin = 0;
+    let appliedMode: 'ACTIVATED' | 'EXTENDED' | 'UPGRADED_AND_PAUSED_PREV' | 'QUEUED' = 'ACTIVATED';
+    let pausedPrevDays: number | null = null;
+    let finalActivePackage: string = activePackage;
+    let finalExpiresAt: Date | null = expiresAt;
+    let finalQueuedPackages: any[] = [];
+
     if (order.user?.student_profile) {
       const profile = order.user.student_profile;
       const currentXin = Number(profile.points ?? 0);
+      const purchasedTier: PaidPackageTier =
+        activePackage === 'STUDENT_100K' ? 'STUDENT_100K' : 'STUDENT_50K';
+      const displayName = getPackageDisplayName(purchasedTier);
+
+      const applied = applyPurchasedSubscription(
+        profile,
+        purchasedTier,
+        durationDays,
+        displayName,
+      );
+
+      appliedMode = applied.mode;
+      pausedPrevDays = applied.pausedPrevDays;
+      finalActivePackage = applied.active_package;
+      finalExpiresAt = applied.package_expires_at;
+      finalQueuedPackages = applied.queued_packages;
+
+      let extraNote = '';
+      if (applied.mode === 'EXTENDED') {
+        extraNote = ' • Cộng dồn thời hạn cùng gói';
+      } else if (applied.mode === 'UPGRADED_AND_PAUSED_PREV') {
+        extraNote =
+          applied.pausedPrevDays !== null
+            ? ` • Bảo lưu ${applied.pausedPrevDays} ngày Gói Bứt Phá (tự chạy lại sau khi VIP hết hạn)`
+            : ' • Bảo lưu gói thấp hơn (tự chạy lại sau khi VIP hết hạn)';
+      } else if (applied.mode === 'QUEUED') {
+        extraNote = ' • Xếp vào hàng chờ bảo lưu (tự kích hoạt ngay sau khi gói VIP hết hạn)';
+      }
+
+      // Khi mua gói thấp hơn lúc VIP đang chạy (QUEUED), giữ nguyên quyền lợi VIP hiện tại, chưa cấp Ngọc ngày đầu của Pro
+      const isQueuedOnly = applied.mode === 'QUEUED';
+      awardedXin = isQueuedOnly
+        ? 0
+        : Math.max(0, Math.min(dailyXinAllowance, dailyXinCap - currentXin));
+      const nextXin = currentXin + awardedXin;
 
       await this.prisma.studentProfile.update({
         where: { id: profile.id },
         data: {
-          active_package: activePackage,
-          package_expires_at: expiresAt,
-          exam_points: dailyFreeAllowance,
+          active_package: finalActivePackage,
+          package_expires_at: finalExpiresAt,
+          queued_packages: finalQueuedPackages as unknown as Prisma.InputJsonValue,
+          points: nextXin,
+          exam_points: isQueuedOnly
+            ? Number(profile.exam_points ?? 0)
+            : Math.max(Number(profile.exam_points ?? 0), dailyFreeAllowance),
         },
       });
 
@@ -566,9 +655,11 @@ export class CatalogService {
           student_id: profile.id,
           action_type: 'PACKAGE_ACTIVATED',
           points_before: currentXin,
-          points_delta: initialBonusXin,
-          points_after: currentXin,
-          note: `Kích hoạt gói ${activePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tích lũy tự động +${dailyXinAllowance} Ngọc Tri Thức/ngày (giới hạn trên ${dailyXinCap} Ngọc)`,
+          points_delta: awardedXin,
+          points_after: nextXin,
+          note: isQueuedOnly
+            ? `Bảo lưu ${displayName} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote})`
+            : `Kích hoạt gói ${finalActivePackage} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}${extraNote}): Cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? ` và +${awardedXin} Ngọc Tri Thức ngày đầu` : ''} (tích lũy +${dailyXinAllowance} Ngọc/ngày, giới hạn trên ${dailyXinCap} Ngọc)`,
         },
       });
     }
@@ -581,41 +672,68 @@ export class CatalogService {
         .catch(() => undefined);
     }
 
+    const purchasedTitle =
+      activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP' : 'Gói Bứt Phá';
+    let notiTitle = `Kích hoạt ${purchasedTitle} thành công!`;
+    let notiMessage = `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, cộng ngay +${awardedXin} Ngọc Tri Thức` : ''} và tự động tích lũy +${dailyXinAllowance} Ngọc/ngày (tối đa ${dailyXinCap} Ngọc)!`;
+
+    if (appliedMode === 'UPGRADED_AND_PAUSED_PREV') {
+      notiTitle = `Nâng cấp ${purchasedTitle} thành công!`;
+      notiMessage = `Bạn đã chuyển sang ${purchasedTitle} ngay lập tức (${dailyFreeAllowance} Tia Sáng/ngày${awardedXin > 0 ? `, +${awardedXin} Ngọc ngày đầu` : ''}). ${pausedPrevDays ? `${pausedPrevDays} ngày còn lại của Gói Bứt Phá đã được bảo lưu` : 'Thời gian còn lại của Gói Bứt Phá đã được bảo lưu'} và sẽ tự động chạy tiếp ngay khi VIP hết hạn!`;
+    } else if (appliedMode === 'QUEUED') {
+      notiTitle = `Đã lưu ${purchasedTitle} vào hàng chờ bảo lưu!`;
+      notiMessage = `Đơn hàng ${purchasedTitle} (${durationDays === null ? 'Vĩnh viễn' : `${durationDays} ngày`}) đã được thanh toán thành công và bảo lưu riêng. Vì bạn đang dùng Gói Thủ Khoa VIP, gói này sẽ tự động kích hoạt ngay khi gói VIP hết hạn!`;
+    }
+
     await this.prisma.notification.create({
       data: {
         user_id: order.user_id,
-        title: `Kích hoạt ${activePackage === 'STUDENT_100K' ? 'Gói Thủ Khoa VIP (100k)' : 'Gói Bứt Phá (50k)'} thành công!`,
-        message: `Đơn hàng đã được thanh toán thành công qua PayOS. Bạn được cấp ngay ${dailyFreeAllowance} Tia Sáng/ngày và tự động tích lũy +${dailyXinAllowance} Ngọc Tri Thức/ngày (tối đa ${dailyXinCap} Ngọc)!`,
+        title: notiTitle,
+        message: notiMessage,
       },
     });
 
     return {
       order: this.normalizeOrderRecord(updatedOrder),
-      activePackage,
-      bonusPointsAwarded: initialBonusXin,
+      activePackage: finalActivePackage,
+      purchasedPackage: activePackage,
+      applyMode: appliedMode,
+      queuedPackages: finalQueuedPackages,
+      bonusPointsAwarded: awardedXin,
       dailyFreeAllowance,
       dailyXinAllowance,
       dailyXinCap,
       durationDays,
-      packageExpiresAt: expiresAt,
+      packageExpiresAt: finalExpiresAt,
     };
   }
 
   /**
    * Hủy đơn hàng đang chờ thanh toán (PENDING -> CANCELLED).
+   * Chỉ SUPER_ADMIN hoặc đúng chủ sở hữu đơn mới được phép hủy (chống IDOR).
    * Đơn đã PAID được giữ nguyên làm chứng từ kế toán, không cho phép hủy.
    */
-  async cancelOrder(orderId: string, reason?: string) {
+  async cancelOrder(
+    orderId: string,
+    reason?: string,
+    actor?: { id?: string; role?: string },
+  ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
     });
 
     if (!order) {
       throw new NotFoundException(`Không tìm thấy đơn hàng ID=${orderId}`);
+    }
+
+    const isAdmin = actor?.role === 'SUPER_ADMIN';
+    const isOwner = Boolean(actor?.id && order.user_id === actor.id);
+    if (!isAdmin && !isOwner) {
+      throw new ForbiddenException('Bạn không có quyền hủy đơn hàng này.');
     }
 
     if (order.status === 'PAID') {
@@ -647,7 +765,7 @@ export class CatalogService {
           : prevSnapshot,
       },
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
     });
@@ -671,12 +789,21 @@ export class CatalogService {
     cancelUrl?: string;
     returnUrl?: string;
   }) {
-    // 1. Tìm hoặc lấy user
+    // 1. Tìm hoặc lấy user (kèm student_profile để kiểm tra gói đang dùng)
     let user = payload.userId
-      ? await this.prisma.user.findUnique({ where: { id: payload.userId } })
+      ? await this.prisma.user.findUnique({
+          where: { id: payload.userId },
+          include: { student_profile: true },
+        })
       : payload.email
-        ? await this.prisma.user.findUnique({ where: { email: payload.email } })
-        : await this.prisma.user.findFirst({ orderBy: { created_at: 'desc' } });
+        ? await this.prisma.user.findUnique({
+            where: { email: payload.email },
+            include: { student_profile: true },
+          })
+        : await this.prisma.user.findFirst({
+            orderBy: { created_at: 'desc' },
+            include: { student_profile: true },
+          });
 
     if (!user) {
       throw new BadRequestException('Không tìm thấy người dùng để khởi tạo đơn hàng PayOS');
@@ -707,20 +834,118 @@ export class CatalogService {
         throw new BadRequestException('Voucher chỉ áp dụng cho gói đăng ký theo tháng');
       }
       const v = await this.resolveVoucher(user.id, payload.voucherCode);
-      const voucherPkg = packages.find((p) => Number(p.price) === v.packagePrice);
+      const voucherIsVip = v.packagePrice >= 100000;
+      const voucherPkg =
+        packages.find((p) => {
+          const priceNum = Number(p.price || 0);
+          if (priceNum <= 0) return false;
+          const nameLower = String(p.name || '').toLowerCase();
+          const pkgIsVip = nameLower.includes('vip') || nameLower.includes('thủ khoa');
+          return voucherIsVip ? pkgIsVip : !pkgIsVip;
+        }) || packages.find((p) => Number(p.price) === v.packagePrice);
       if (!voucherPkg) throw new BadRequestException('Không tìm thấy gói áp dụng voucher');
+      const basePrice = Number(voucherPkg.price || v.packagePrice);
       pkg = voucherPkg;
       displayPackageName = voucherPkg.name;
-      price = Math.max(0, Math.round((v.packagePrice * (100 - v.discountPct)) / 100));
+      price = Math.max(0, Math.round((basePrice * (100 - v.discountPct)) / 100));
       voucherSnapshot = {
         inventoryId: v.inventoryId,
         code: v.code,
         discountPct: v.discountPct,
       };
-      originalPrice = v.packagePrice;
+      originalPrice = basePrice;
     }
     const { billingCycle: resolvedBillingCycle, durationDays: resolvedDurationDays } =
       this.resolveCheckoutTerm(pkg, payload.billingCycle, originalPrice, displayPackageName);
+
+    // Cơ chế tách gói & bảo lưu (Pause & Resume):
+    // Cho phép mua bất kỳ gói nào; hệ thống luôn ưu tiên chạy gói cao hơn và bảo lưu gói thấp hơn để tự chạy tiếp khi gói cao hết hạn.
+
+    // 2.5. Tái sử dụng đơn PENDING còn hạn (<= 15 phút) nếu trùng gói/chu kỳ/số tiền/voucher,
+    // hoặc tự động hủy các đơn PENDING cũ khác của cùng user để tránh rác đơn trùng.
+    if (price > 0) {
+      const ttlCutoff = new Date(Date.now() - 15 * 60 * 1000);
+      const userPendingOrders = await this.prisma.order.findMany({
+        where: { user_id: user.id, status: 'PENDING' },
+        orderBy: { created_at: 'desc' },
+        include: {
+          user: { select: { id: true, fullname: true, email: true, phone: true } },
+          subscription: true,
+        },
+      });
+
+      const targetVoucherCode = voucherSnapshot ? String(voucherSnapshot.code || '').toUpperCase() : '';
+      let reusableOrder: (typeof userPendingOrders)[number] | null = null;
+
+      for (const pOrder of userPendingOrders) {
+        const snap = (pOrder.item_name_snapshot && typeof pOrder.item_name_snapshot === 'object'
+          ? pOrder.item_name_snapshot
+          : {}) as Record<string, any>;
+        const isFresh = new Date(pOrder.created_at).getTime() >= ttlCutoff.getTime();
+        const samePkg =
+          (pOrder.subscription_id && pOrder.subscription_id === pkg.id) ||
+          String(snap.packageName || '').toLowerCase() === String(displayPackageName).toLowerCase();
+        const sameCycle =
+          String(snap.billingCycle || 'MONTHLY').toUpperCase() ===
+          String(resolvedBillingCycle || 'MONTHLY').toUpperCase();
+        const samePrice = Number(pOrder.item_price_snapshot || 0) === price;
+        const prevVoucherCode = snap.voucher?.code ? String(snap.voucher.code).toUpperCase() : '';
+        const sameVoucher = prevVoucherCode === targetVoucherCode;
+
+        if (
+          !reusableOrder &&
+          isFresh &&
+          samePkg &&
+          sameCycle &&
+          samePrice &&
+          sameVoucher &&
+          snap.qrCode &&
+          snap.orderCode
+        ) {
+          reusableOrder = pOrder;
+          continue;
+        }
+
+        // Hủy đơn PENDING cũ (quá hạn hoặc khác gói/giá/chu kỳ) để mỗi user chỉ có tối đa 1 đơn PENDING
+        await this.prisma.order.update({
+          where: { id: pOrder.id },
+          data: {
+            status: 'CANCELLED',
+            item_name_snapshot: {
+              ...snap,
+              cancelReason: isFresh
+                ? 'Thay thế bằng giao dịch mới'
+                : 'Quá hạn thanh toán QR (15 phút)',
+              expiredAuto: !isFresh,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      if (reusableOrder) {
+        const snap = (reusableOrder.item_name_snapshot || {}) as Record<string, any>;
+        this.logger.log(
+          `♻️ Tái sử dụng mã QR PayOS còn hạn cho user=${user.id}, orderCode=${snap.orderCode}`,
+        );
+        return {
+          order: this.normalizeOrderRecord(reusableOrder),
+          payos: {
+            isLivePayOS: Boolean(snap.isLivePayOS),
+            orderCode: Number(snap.orderCode),
+            amount: Number(reusableOrder.item_price_snapshot || price),
+            description: snap.payosDescription || `SCH ${snap.orderCode}`,
+            accountNumber: snap.accountNumber || '',
+            accountName: snap.accountName || '',
+            bin: snap.bin || '970422',
+            qrCode: snap.qrCode,
+            checkoutUrl: snap.checkoutUrl || null,
+            paymentLinkId: snap.payosPaymentLinkId || null,
+            status: 'PENDING',
+            reused: true,
+          },
+        };
+      }
+    }
 
     // Sinh orderCode duy nhất dạng số nguyên 8-9 chữ số theo yêu cầu PayOS
     const orderCode = Number(
@@ -799,7 +1024,7 @@ export class CatalogService {
       buyerEmail: user.email,
     });
 
-    // 5. Cập nhật PayOS link vào order snapshot
+    // 5. Cập nhật PayOS link vào order snapshot (lưu đủ thông tin để tái sử dụng QR trong 15 phút)
     await this.prisma.order.update({
       where: { id: order.id },
       data: {
@@ -808,6 +1033,10 @@ export class CatalogService {
           orderCode,
           vietQrCode,
           payosPaymentLinkId: payosResult.paymentLinkId,
+          payosDescription: payosResult.description,
+          accountNumber: payosResult.accountNumber,
+          accountName: payosResult.accountName,
+          bin: payosResult.bin,
           checkoutUrl: payosResult.checkoutUrl,
           qrCode: payosResult.qrCode,
           isLivePayOS: payosResult.isLivePayOS,
@@ -879,28 +1108,41 @@ export class CatalogService {
   }
 
   /**
-   * Xử lý Webhook từ PayOS khi có giao dịch thành công
+   * Xử lý Webhook từ PayOS khi có giao dịch thành công.
+   * BẮT BUỘC xác thực chữ ký HMAC qua PayOS SDK — tuyệt đối không fallback dữ liệu chưa xác thực.
    */
   async handlePayosWebhook(webhookBody: any) {
-    let verifiedData: any;
-    try {
-      verifiedData = await this.payosService.verifyWebhook(webhookBody);
-    } catch (err: any) {
-      this.logger.warn(`Lỗi verify PayOS webhook: ${err?.message}`);
-      // Fallback lấy data trực tiếp nếu signature chưa khớp
-      verifiedData = webhookBody?.data || webhookBody;
-    }
+    const rawOrderCode = Number(webhookBody?.data?.orderCode ?? webhookBody?.orderCode ?? 0);
 
-    const orderCode = verifiedData?.orderCode;
-    if (!orderCode) {
-      this.logger.log(`📩 Nhận PayOS webhook ping/test xác thực URL: ${JSON.stringify(webhookBody)}`);
+    // 1. PayOS gửi ping/test khi Admin bấm lưu Webhook URL trên my.payos.vn (không có orderCode hoặc mã test 123)
+    if (!rawOrderCode || rawOrderCode === 123) {
+      this.logger.log(`📩 Nhận PayOS webhook ping/test xác thực URL`);
       return {
         success: true,
         message: 'PayOS webhook endpoint is active and verified',
       };
     }
 
-    this.logger.log(`📩 Nhận Webhook PayOS cho orderCode=${orderCode}`);
+    // 2. Xác thực chữ ký bắt buộc bằng PayOS SDK (Checksum Key)
+    let verifiedData: any;
+    try {
+      verifiedData = await this.payosService.verifyWebhook(webhookBody);
+    } catch (err: any) {
+      this.logger.warn(
+        `🚫 Từ chối PayOS webhook giả mạo / sai chữ ký cho orderCode=${rawOrderCode}: ${err?.message}`,
+      );
+      throw new BadRequestException('Chữ ký PayOS webhook không hợp lệ');
+    }
+
+    const orderCode = Number(verifiedData?.orderCode || 0);
+    if (!orderCode || orderCode === 123) {
+      return {
+        success: true,
+        message: 'PayOS webhook verified (test payload)',
+      };
+    }
+
+    this.logger.log(`📩 Nhận Webhook PayOS hợp lệ cho orderCode=${orderCode}`);
 
     // Tìm order trong DB
     const pendingOrders = await this.prisma.order.findMany({
@@ -939,6 +1181,13 @@ export class CatalogService {
       typeof snap === 'object' && snap?.vietQrCode
         ? snap.vietQrCode
         : `ORD-${String(order.id).slice(0, 8).toUpperCase()}`;
+    const billingCycle =
+      (typeof snap === 'object' && snap?.billingCycle) ||
+      order.subscription?.billing_cycle ||
+      'MONTHLY';
+    const durationDays =
+      order.subscription?.duration_days ??
+      (billingCycle === 'YEARLY' ? 365 : billingCycle === 'LIFETIME' ? null : 30);
 
     return {
       id: order.id,
@@ -946,25 +1195,263 @@ export class CatalogService {
       user_id: order.user_id,
       buyer_name: order.user?.fullname || 'Học sinh Schoolify',
       buyer_email: order.user?.email || '',
+      buyer_phone: order.user?.phone || null,
       reference_type: order.reference_type || 'SUBSCRIPTION',
       subscription_id: order.subscription_id,
+      billing_cycle: billingCycle,
+      duration_days: durationDays,
       item_name_snapshot: itemName,
       item_price_snapshot: Number(order.item_price_snapshot || 0),
+      original_price:
+        typeof snap === 'object' && snap?.originalPrice != null ? Number(snap.originalPrice) : null,
+      voucher_code:
+        typeof snap === 'object' && snap?.voucherCode ? String(snap.voucherCode) : null,
+      discount_pct:
+        typeof snap === 'object' && snap?.discountPct != null ? Number(snap.discountPct) : null,
+      payos_order_code:
+        typeof snap === 'object' && snap?.payosOrderCode ? String(snap.payosOrderCode) : null,
       status: order.status || 'PAID',
       payment_method: order.payment_method || 'BANK',
       cancel_reason:
         typeof snap === 'object' && snap?.cancelReason ? String(snap.cancelReason) : null,
       created_at: order.created_at,
+      updated_at: order.updated_at || null,
     };
   }
 
   /**
-   * Danh sách đơn hàng (Tự động khởi tạo dữ liệu mẫu trên PostgreSQL nếu bảng Order đang trống)
+   * Tự động chuyển các đơn PENDING quá 15 phút sang CANCELLED (hết hạn mã QR PayOS)
+   * để tránh tồn đọng đơn treo vĩnh viễn khi khách mở QR rồi bỏ dở.
+   */
+  async expireStalePendingOrders(): Promise<number> {
+    const cutoff = new Date(Date.now() - 15 * 60 * 1000);
+    const staleOrders = await this.prisma.order.findMany({
+      where: {
+        status: 'PENDING',
+        created_at: { lt: cutoff },
+      },
+      select: { id: true, item_name_snapshot: true },
+    });
+
+    if (staleOrders.length === 0) return 0;
+
+    await Promise.all(
+      staleOrders.map((order) => {
+        const prevSnap =
+          order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+            ? (order.item_name_snapshot as Record<string, any>)
+            : { packageName: String(order.item_name_snapshot || 'Gói SaaS') };
+
+        return this.prisma.order.update({
+          where: { id: order.id },
+          data: {
+            status: 'CANCELLED',
+            item_name_snapshot: {
+              ...prevSnap,
+              cancelReason: 'Quá hạn thanh toán QR (15 phút)',
+              expiredAuto: true,
+            },
+          },
+        });
+      }),
+    );
+
+    return staleOrders.length;
+  }
+
+  /**
+   * Lịch sử đơn hàng của chính user đang đăng nhập (chỉ trả về đơn thuộc userId này).
+   * Tự động hết hạn các đơn PENDING quá 15 phút, hỗ trợ lọc trạng thái, tìm kiếm & phân trang.
+   */
+  async listMyOrders(
+    userId: string,
+    options?: {
+      page?: number;
+      limit?: number;
+      status?: string;
+      search?: string;
+      fromDate?: string;
+      toDate?: string;
+      packageType?: string;
+    },
+  ) {
+    const safeLimit = Math.min(50, Math.max(1, Number(options?.limit) || 10));
+    const requestedPage = Math.max(1, Number(options?.page) || 1);
+    const statusFilter = String(options?.status || 'ALL').trim().toUpperCase();
+    const rawSearch = String(options?.search || '').trim();
+    const rawFromDate = String(options?.fromDate || '').trim();
+    const rawToDate = String(options?.toDate || '').trim();
+    const packageTypeFilter = String(options?.packageType || 'ALL').trim().toUpperCase();
+
+    if (!userId) {
+      return {
+        items: [],
+        pagination: { page: 1, limit: safeLimit, total: 0, totalPages: 1 },
+        counts: { ALL: 0, PAID: 0, PENDING: 0, CANCELLED: 0 },
+        summary: { totalSpent: 0, totalSaved: 0, paidCount: 0, pendingCount: 0 },
+      };
+    }
+
+    await this.expireStalePendingOrders();
+
+    // Tính thống kê tổng quan trên toàn bộ đơn của user (không bị thu hẹp bởi bộ lọc ngày/tìm kiếm)
+    const allUserOrders = await this.prisma.order.findMany({
+      where: { user_id: userId },
+      select: {
+        status: true,
+        item_price_snapshot: true,
+        item_name_snapshot: true,
+      },
+    });
+    let totalSpent = 0;
+    let totalSaved = 0;
+    let paidCount = 0;
+    let pendingCount = 0;
+    for (const o of allUserOrders) {
+      if (o.status === 'PAID') {
+        paidCount += 1;
+        const paidPrice = Number(o.item_price_snapshot || 0);
+        totalSpent += paidPrice;
+        const snapObj =
+          o.item_name_snapshot && typeof o.item_name_snapshot === 'object'
+            ? (o.item_name_snapshot as Record<string, any>)
+            : null;
+        const origPrice = Number(snapObj?.originalPrice || 0);
+        if (origPrice > paidPrice) {
+          totalSaved += origPrice - paidPrice;
+        }
+      } else if (o.status === 'PENDING') {
+        pendingCount += 1;
+      }
+    }
+    const summary = { totalSpent, totalSaved, paidCount, pendingCount };
+
+    // Parse bộ lọc ngày theo múi giờ Việt Nam (+07:00)
+    const createdAtFilter: { gte?: Date; lte?: Date } = {};
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawFromDate)) {
+      const start = new Date(`${rawFromDate}T00:00:00.000+07:00`);
+      if (!isNaN(start.getTime())) createdAtFilter.gte = start;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawToDate)) {
+      const end = new Date(`${rawToDate}T23:59:59.999+07:00`);
+      if (!isNaN(end.getTime())) createdAtFilter.lte = end;
+    }
+
+    const orders = await this.prisma.order.findMany({
+      where: {
+        user_id: userId,
+        ...(createdAtFilter.gte || createdAtFilter.lte ? { created_at: createdAtFilter } : {}),
+      },
+      include: {
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
+        subscription: true,
+      },
+      orderBy: { created_at: 'desc' },
+    });
+
+    const normalized = orders.map((order) => {
+      const base = this.normalizeOrderRecord(order);
+      const snap = (order.item_name_snapshot && typeof order.item_name_snapshot === 'object'
+        ? order.item_name_snapshot
+        : {}) as Record<string, any>;
+      if (order.status === 'PENDING' && snap.qrCode && snap.orderCode) {
+        return {
+          ...base,
+          pending_payos: {
+            isLivePayOS: Boolean(snap.isLivePayOS),
+            orderCode: Number(snap.orderCode),
+            amount: Number(order.item_price_snapshot || 0),
+            description: snap.payosDescription || `SCH ${snap.orderCode}`,
+            accountNumber: snap.accountNumber || '',
+            accountName: snap.accountName || '',
+            bin: snap.bin || '970422',
+            qrCode: snap.qrCode,
+            checkoutUrl: snap.checkoutUrl || null,
+            paymentLinkId: snap.payosPaymentLinkId || null,
+            status: 'PENDING',
+          },
+        };
+      }
+      return base;
+    });
+
+    const normalizeText = (val: any) =>
+      String(val || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .trim();
+
+    const searchNeedle = normalizeText(rawSearch);
+
+    // Lọc theo loại gói (VIP / PRO) + từ khóa tìm kiếm trước để badge đếm từng tab phản ánh đúng kết quả
+    const packageMatched =
+      packageTypeFilter === 'VIP' || packageTypeFilter === 'PRO'
+        ? normalized.filter((item: any) => {
+            const nameNorm = normalizeText(item.item_name_snapshot);
+            const isVip = nameNorm.includes('vip') || nameNorm.includes('thu khoa');
+            return packageTypeFilter === 'VIP' ? isVip : !isVip;
+          })
+        : normalized;
+
+    const searchMatched = searchNeedle
+      ? packageMatched.filter((item: any) => {
+          const haystack = normalizeText(
+            [
+              item.code,
+              item.payos_order_code,
+              item.item_name_snapshot,
+              item.voucher_code,
+              item.pending_payos?.description,
+            ]
+              .filter(Boolean)
+              .join(' '),
+          );
+          return haystack.includes(searchNeedle);
+        })
+      : normalized;
+
+    const counts = {
+      ALL: searchMatched.length,
+      PAID: searchMatched.filter((o: any) => o.status === 'PAID').length,
+      PENDING: searchMatched.filter((o: any) => o.status === 'PENDING').length,
+      CANCELLED: searchMatched.filter((o: any) => o.status === 'CANCELLED').length,
+    };
+
+    const filtered =
+      statusFilter && statusFilter !== 'ALL'
+        ? searchMatched.filter((o: any) => o.status === statusFilter)
+        : searchMatched;
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+    const safePage = Math.min(requestedPage, totalPages);
+    const startIdx = (safePage - 1) * safeLimit;
+    const items = filtered.slice(startIdx, startIdx + safeLimit);
+
+    return {
+      items,
+      pagination: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages,
+      },
+      counts,
+      summary,
+    };
+  }
+
+  /**
+   * Danh sách đơn hàng (Tự động hết hạn đơn PENDING quá 15 phút trước khi trả về)
    */
   async listOrders() {
+    await this.expireStalePendingOrders();
+
     let orders = await this.prisma.order.findMany({
       include: {
-        user: { select: { id: true, fullname: true, email: true } },
+        user: { select: { id: true, fullname: true, email: true, phone: true } },
         subscription: true,
       },
       orderBy: { created_at: 'desc' },
@@ -1030,7 +1517,7 @@ export class CatalogService {
 
         orders = await this.prisma.order.findMany({
           include: {
-            user: { select: { id: true, fullname: true, email: true } },
+            user: { select: { id: true, fullname: true, email: true, phone: true } },
             subscription: true,
           },
           orderBy: { created_at: 'desc' },
