@@ -1,9 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsIn,
+  IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
 
@@ -139,4 +143,43 @@ export class CreateNotificationReportDto {
   @IsOptional()
   @IsString()
   reportedAt?: string;
+}
+
+export class RespondNotificationReportDto {
+  @ApiProperty({
+    description: 'Trạng thái xử lý mới (OPEN | IN_PROGRESS | RESOLVED | REJECTED)',
+    example: 'RESOLVED',
+  })
+  @IsString()
+  @IsIn(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'REJECTED'])
+  status!: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'REJECTED';
+
+  @ApiProperty({
+    description: 'Nội dung phản hồi CSKH gửi tới người dùng',
+    example: 'CSKH đã đối soát và hoàn lại +3 Tia Sáng vào tài khoản của bạn.',
+  })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(2000)
+  adminReply!: string;
+
+  @ApiPropertyOptional({
+    description: 'Số Tia Sáng bù/hoàn (+) hoặc thu hồi (-)',
+    example: 3,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(-5000)
+  @Max(5000)
+  deltaExamPoints?: number;
+
+  @ApiPropertyOptional({
+    description: 'Số Ngọc Tri Thức bù/hoàn (+) hoặc thu hồi (-)',
+    example: 0,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(-5000)
+  @Max(5000)
+  deltaDiamonds?: number;
 }
