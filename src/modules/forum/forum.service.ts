@@ -7,6 +7,8 @@ import {
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   ForumCommentStatus,
   ForumPostStatus,
@@ -66,7 +68,9 @@ export class ForumService {
     @Optional() private readonly achievementsService?: AchievementsService,
     @Optional() private readonly moderationService?: ForumModerationService,
     @Optional() private readonly notificationsService?: NotificationsService,
-  ) {}
+  ) {
+    this.loadOfflineCommentsFromDisk();
+  }
 
   private enrichAuthorWithBadge<
     T extends Record<string, any> | null | undefined,
@@ -666,13 +670,67 @@ export class ForumService {
     };
   }
 
-  // Bộ nhớ in-memory phục vụ kiểm thử cục bộ khi DB PostgreSQL chưa kết nối
+  // Bộ nhớ in-memory + JSON disk persistence phục vụ kiểm thử cục bộ khi DB PostgreSQL chưa kết nối
+  private readonly offlineCommentsPath = path.resolve(
+    process.cwd(),
+    'data',
+    'forum-comments.json',
+  );
   private readonly mockCommentsStore = new Map<string, any>();
   private readonly mockReactionsStore = new Map<string, boolean>();
   private readonly mockPostLikesStore = new Map<string, number>();
   private readonly mockCommentLikesStore = new Map<string, number>();
   private readonly mockReportsStore = new Map<string, any>();
   private mockCommentsCount = 3;
+
+  private loadOfflineCommentsFromDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      if (!fs.existsSync(this.offlineCommentsPath)) return;
+      const raw = fs.readFileSync(this.offlineCommentsPath, 'utf-8');
+      const parsed = JSON.parse(raw) as { comments?: any[] };
+      if (Array.isArray(parsed?.comments)) {
+        for (const c of parsed.comments) {
+          if (!c || !c.id) continue;
+          this.mockCommentsStore.set(String(c.id), c);
+        }
+        const activeCount = parsed.comments.filter(
+          (c) => c && c.status !== ForumCommentStatus.DELETED,
+        ).length;
+        if (activeCount > 0) {
+          this.mockCommentsCount = activeCount;
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `[ForumService] Failed to load offline comments store: ${String(err)}`,
+      );
+    }
+  }
+
+  private persistOfflineCommentsToDisk() {
+    if (process.env.JEST_WORKER_ID !== undefined) return;
+    try {
+      const dir = path.dirname(this.offlineCommentsPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const comments = Array.from(this.mockCommentsStore.values());
+      fs.writeFileSync(
+        this.offlineCommentsPath,
+        JSON.stringify({ comments }, null, 2),
+        'utf-8',
+      );
+    } catch (err) {
+      this.logger.warn(
+        `[ForumService] Failed to persist offline comments store: ${String(err)}`,
+      );
+    }
+  }
+
+  public getOfflineActiveComments() {
+    return Array.from(this.mockCommentsStore.values()).filter(
+      (c) => c && c.status !== ForumCommentStatus.DELETED,
+    );
+  }
 
   /**
    * Thêm mới bình luận / lời giải (Cấp 1 hoặc phản hồi lồng Cấp 2).
@@ -772,7 +830,7 @@ export class ForumService {
         this.logger.warn(
           `[ForumService] Không tìm thấy bài viết "${postIdOrSlug}" trong DB, chuyển sang lưu mock/offline.`,
         );
-        return this.mockCreateComment(postIdOrSlug, dto, authorId);
+        return this.mockCreateComment(postIdOrSlug, dto, authorId, currentUser);
       }
 
       // 2. Chặn bình luận nếu bài viết đã bị Admin khóa (is_locked = true)
@@ -951,7 +1009,7 @@ export class ForumService {
       this.logger.warn(
         `[ForumService] DB offline fallback cho createComment: ${error}`,
       );
-      return this.mockCreateComment(postIdOrSlug, dto, authorId);
+      return this.mockCreateComment(postIdOrSlug, dto, authorId, currentUser);
     }
   }
 
@@ -1445,6 +1503,7 @@ export class ForumService {
     postIdOrSlug: string,
     dto: CreateForumCommentDto,
     authorId: string,
+    currentUser?: any,
   ) {
     // Kiểm tra bài viết bị khóa từ trạng thái kiểm duyệt Admin
     if (
@@ -1475,9 +1534,27 @@ export class ForumService {
     const depth = dto.parentId ? 2 : 1;
     this.mockCommentsCount += 1;
 
+    const resolvedFullname =
+      dto.authorName?.trim() ||
+      (currentUser?.fullname &&
+      currentUser.fullname !== 'Học sinh Schoolify'
+        ? String(currentUser.fullname).trim()
+        : '') ||
+      (authorId === 'seed-teacher-01'
+        ? 'ThS. Nguyễn Văn Hùng'
+        : currentUser?.email
+          ? String(currentUser.email).split('@')[0]
+          : 'Học sinh Schoolify');
+    const resolvedRole =
+      currentUser?.role === SystemRole.SUPER_ADMIN ||
+      String(currentUser?.role || '').toUpperCase() === 'ADMIN'
+        ? SystemRole.SUPER_ADMIN
+        : SystemRole.USER;
+
     const mockComment = {
       id: newId,
       post_id: postIdOrSlug,
+      author_id: authorId,
       parent_id: dto.parentId || null,
       reply_to_user_id:
         dto.replyToUserId || (dto.parentId ? 'seed-teacher-01' : null),
@@ -1493,13 +1570,16 @@ export class ForumService {
       updated_at: new Date(),
       author: {
         id: authorId,
-        fullname:
-          authorId === 'seed-teacher-01'
-            ? 'ThS. Nguyễn Văn Hùng'
-            : 'Nguyễn Hoàng Minh (Học Sinh)',
-        avatar_url: null,
-        role:
-          authorId === 'seed-teacher-01' ? SystemRole.USER : SystemRole.USER,
+        fullname: resolvedFullname,
+        avatar_url: dto.authorAvatar || currentUser?.avatar_url || null,
+        role: resolvedRole,
+        student_profile: {
+          grade_level:
+            currentUser?.student_profile?.grade_level ||
+            (resolvedRole === SystemRole.SUPER_ADMIN
+              ? 'Ban Quản Trị'
+              : 'Học sinh THPT'),
+        },
       },
     };
 
@@ -1518,6 +1598,7 @@ export class ForumService {
     };
 
     this.mockCommentsStore.set(newId, enrichedComment);
+    this.persistOfflineCommentsToDisk();
 
     this.logger.log(
       `[MockNotification] Bắn thông báo: Bài viết "${postIdOrSlug}" có bình luận mới từ ${mockComment.author.fullname}. comments_count mới: ${this.mockCommentsCount}`,
@@ -1580,6 +1661,7 @@ export class ForumService {
     };
 
     this.mockCommentsStore.set(commentId, updated);
+    this.persistOfflineCommentsToDisk();
 
     return {
       comment: updated,
@@ -1604,6 +1686,7 @@ export class ForumService {
       }
       existing.status = ForumCommentStatus.DELETED;
       this.mockCommentsStore.set(commentId, existing);
+      this.persistOfflineCommentsToDisk();
       if (
         isAdmin &&
         existing.author_id &&
