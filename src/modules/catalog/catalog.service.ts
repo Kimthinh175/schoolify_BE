@@ -3726,19 +3726,26 @@ export class CatalogService {
       (l) => l.action_type === 'SCORE_PENALTY_UNDER_5',
     ).length;
 
-    const gritCount = behaviorHistories.filter(
+    const drillHistories = behaviorHistories.filter(
+      (b) => b.special_tag !== '#AI_SOCRATIC_CHAT',
+    );
+    const gritCount = drillHistories.filter(
       (b) => b.learning_spirit_tag === 'HIGH_GRIT_PERSISTENT',
     ).length;
-    const moderateCount = behaviorHistories.filter(
+    const moderateCount = drillHistories.filter(
       (b) => b.learning_spirit_tag === 'MODERATE_INITIATIVE',
     ).length;
-    const lowPatienceCount = behaviorHistories.filter(
+    const lowPatienceCount = drillHistories.filter(
       (b) => b.learning_spirit_tag === 'LOW_PATIENCE_PARTIAL_SKIP',
     ).length;
-    const avoidanceCount = behaviorHistories.filter(
+    const avoidanceCount = drillHistories.filter(
       (b) => b.learning_spirit_tag === 'AVOIDANCE_SKIPPED',
     ).length;
-    const usedAiExampleCount = behaviorHistories.filter((b) => b.used_ai_example).length;
+    const usedAiExampleCount = drillHistories.filter((b) => b.used_ai_example).length;
+    const totalAiTokens = behaviorHistories.reduce(
+      (sum, b) => sum + Number((b as any).total_tokens || 0),
+      0,
+    );
 
     return {
       generatedAt: new Date().toISOString(),
@@ -3936,7 +3943,8 @@ export class CatalogService {
         aiAndAdaptiveLearning: {
           totalAiChatSessions: chatSessions.length,
           totalAiChatMessages: totalChatMessages,
-          totalDrill3Sessions: behaviorHistories.length,
+          totalAiTokens,
+          totalDrill3Sessions: drillHistories.length,
           usedAiExampleCount,
           topicMasteriesCount,
           roadmapStepsCount,
@@ -3946,7 +3954,7 @@ export class CatalogService {
             lowPatience: lowPatienceCount,
             avoidanceSkipped: avoidanceCount,
           },
-          recentDrillBehaviors: behaviorHistories.slice(0, 15).map((b) => ({
+          recentDrillBehaviors: drillHistories.slice(0, 15).map((b) => ({
             id: b.id,
             studentName: b.student?.user?.fullname || 'Học sinh',
             subject: SUBJECT_LABELS[b.subject]?.name || b.subject,
@@ -3956,6 +3964,7 @@ export class CatalogService {
             totalTurns: b.total_turns,
             correctTurns: b.correct_turns,
             usedAiExample: b.used_ai_example,
+            totalTokens: Number((b as any).total_tokens || 0),
             spiritTag: b.learning_spirit_tag,
             spiritLabel: b.learning_spirit_label,
             intelligenceLabel: b.intelligence_label,

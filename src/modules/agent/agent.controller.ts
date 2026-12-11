@@ -625,6 +625,59 @@ export class AgentController {
     };
 
     // 6. Tự động lưu hội thoại vào Chat Session Memory (kèm trạng thái isInterrupted & interruptedContext nếu bị dừng giữa chừng)
+    if (!isGuest && profile && totalTokens > 0 && (this.prisma as any).studentBehaviorHistory) {
+      try {
+        const existingBehaviorTokenRow = await this.prisma.studentBehaviorHistory.findFirst({
+          where: {
+            student_id: profile.id,
+            special_tag: '#AI_SOCRATIC_CHAT',
+          },
+          orderBy: { created_at: 'desc' },
+          select: { id: true },
+        });
+        if (existingBehaviorTokenRow) {
+          await this.prisma.studentBehaviorHistory.update({
+            where: { id: existingBehaviorTokenRow.id },
+            data: {
+              total_tokens: { increment: Math.round(totalTokens) },
+            },
+          });
+        } else {
+          await this.prisma.studentBehaviorHistory.create({
+            data: {
+              student_id: profile.id,
+              subject: dto.subject || 'toan-hoc',
+              grade: Number(dto.grade || profile.grade_level || 12) || 12,
+              chapter_id: 1,
+              chapter_name: 'Gia sư AI Socratic',
+              topic_tag: 'Gia sư AI Socratic',
+              bloom_level: 'THONG_HIEU',
+              special_tag: '#AI_SOCRATIC_CHAT',
+              is_scored: false,
+              total_turns: 0,
+              completed_turns: 0,
+              skipped_turns: 0,
+              correct_turns: 0,
+              wrong_turns: 0,
+              used_ai_example: false,
+              total_tokens: Math.round(totalTokens),
+              total_time_seconds: 0,
+              learning_spirit_tag: 'MODERATE_INITIATIVE',
+              learning_spirit_label: '💬 Chủ động hỏi đáp Gia sư AI Socratic',
+              learning_spirit_score: 70,
+              intelligence_tag: 'DEVELOPING_PATTERN_LOGIC',
+              intelligence_label: '🤖 Đang tương tác AI Socratic',
+              intelligence_score: 70,
+              roadmap_strategy_tag: 'CONSOLIDATE_VARIATIONS',
+              roadmap_adaptation_note: 'Ghi nhận tổng token tiêu thụ khi hỏi đáp với Gia sư AI Socratic.',
+            },
+          });
+        }
+      } catch {
+        // Không làm gián đoạn phản hồi AI nếu lỗi ghi thống kê token hành vi
+      }
+    }
+
     let savedSessionSummary: any = null;
     if (dto.sessionId && !isSocraticTopicHint && !isGuest) {
       const baseHistory =

@@ -563,6 +563,7 @@ model StudentBehaviorHistory {
   correct_turns           Int      @default(0)
   wrong_turns             Int      @default(0)
   used_ai_example         Boolean  @default(false)
+  total_tokens            Int      @default(0)
   total_time_seconds      Int      @default(0)
   turn_outcomes           Json?    // Array<{ turn: number; status: 'CORRECT'|'WRONG'|'SKIPPED'; selectedAnswer?: string; correctAnswer?: string; timeSpentSeconds: number }>
   learning_spirit_tag     String   @db.VarChar(64)  // HIGH_GRIT_PERSISTENT | MODERATE_INITIATIVE | LOW_PATIENCE_PARTIAL_SKIP | AVOIDANCE_SKIPPED

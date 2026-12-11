@@ -78,6 +78,9 @@ jobs:
             else
               npx prisma db push
             fi
+            if [ -f prisma/backfill-behavior-tokens.cjs ]; then
+              node prisma/backfill-behavior-tokens.cjs
+            fi
             pm2 startOrReload /opt/apps/schoolify/ecosystem.config.cjs --only schoolify-be --update-env
             pm2 save
             for i in 1 2 3 4 5; do

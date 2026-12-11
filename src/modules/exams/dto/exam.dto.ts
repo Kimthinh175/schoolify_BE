@@ -539,6 +539,11 @@ export class RecordQuickDrillBehaviorDto {
   @IsOptional()
   usedAiExample?: boolean;
 
+  @ApiPropertyOptional({ example: 1250 })
+  @IsOptional()
+  @IsNumber()
+  totalTokens?: number;
+
   @ApiPropertyOptional({ example: 45 })
   @IsOptional()
   @IsNumber()
