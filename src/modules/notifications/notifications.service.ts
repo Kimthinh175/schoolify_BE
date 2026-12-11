@@ -484,12 +484,19 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       // Fallback vẫn gửi cảnh báo cho Admin khi DB chưa sẵn sàng
     }
 
+    const isPointCskh =
+      (dto.notificationCategory || '').trim().toUpperCase() === 'POINT_CSKH';
+
     await this.notifyAdmins({
       type: 'warning',
-      category: 'SYSTEM',
-      title: 'Báo cáo sự cố thông báo mới',
-      message: `${dto.issueType.trim()}: "${dto.notificationTitle.trim()}"`,
-      link: '/admin',
+      category: isPointCskh ? 'REWARD' : 'SYSTEM',
+      title: isPointCskh
+        ? 'Yêu cầu CSKH kiểm tra lỗi Tia Sáng / Ngọc'
+        : 'Báo cáo sự cố thông báo mới',
+      message: `${dto.issueType.trim()}: "${dto.notificationTitle.trim()}"${
+        dto.details?.trim() ? ` — ${dto.details.trim()}` : ''
+      }`,
+      link: isPointCskh ? '/admin/users' : '/admin',
     }).catch(() => {});
 
     return {
