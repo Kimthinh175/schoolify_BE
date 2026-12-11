@@ -999,9 +999,16 @@ async function seedDefaultUsers() {
         fullname: adminInfo.fullname,
         phone: adminInfo.phone,
         avatar_url: adminInfo.avatar_url,
-        password_hash: passwordHash,
         role: SystemRole.SUPER_ADMIN,
         status: true,
+      },
+    });
+    await prisma.userCredential.upsert({
+      where: { user_id: u.id },
+      update: {},
+      create: {
+        user_id: u.id,
+        password_hash: passwordHash,
       },
     });
     if (!adminUser) adminUser = u;
@@ -1022,9 +1029,16 @@ async function seedDefaultUsers() {
         email: tInfo.email,
         fullname: tInfo.fullname,
         avatar_url: tInfo.avatar_url,
-        password_hash: passwordHash,
         role: SystemRole.USER,
         status: true,
+      },
+    });
+    await prisma.userCredential.upsert({
+      where: { user_id: tUser.id },
+      update: {},
+      create: {
+        user_id: tUser.id,
+        password_hash: passwordHash,
       },
     });
     teacherBySubject[subj] = tUser.id;
@@ -1055,9 +1069,16 @@ async function seedDefaultUsers() {
         email: p.email,
         fullname: p.fullname,
         avatar_url: p.avatar_url,
-        password_hash: passwordHash,
         role: SystemRole.USER,
         status: true,
+      },
+    });
+    await prisma.userCredential.upsert({
+      where: { user_id: sUser.id },
+      update: {},
+      create: {
+        user_id: sUser.id,
+        password_hash: passwordHash,
       },
     });
     await prisma.studentProfile.upsert({

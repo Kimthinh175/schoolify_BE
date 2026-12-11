@@ -13,6 +13,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { NewsModule } from './modules/news/news.module';
 import { AchievementsModule } from './modules/achievements/achievements.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
+import { AdminLogsModule } from './modules/admin-logs/admin-logs.module';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { ReviewsModule } from './modules/reviews/reviews.module';
     NewsModule,
     AchievementsModule,
     ReviewsModule,
+    AdminLogsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

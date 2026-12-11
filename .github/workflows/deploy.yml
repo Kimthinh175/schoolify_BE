@@ -70,6 +70,9 @@ jobs:
             set -a
             [ -f .env ] && . ./.env
             set +a
+            if [ -f prisma/migrate-credentials.cjs ]; then
+              node prisma/migrate-credentials.cjs
+            fi
             if [ -d prisma/migrations ] && [ -n "$(ls -A prisma/migrations 2>/dev/null)" ]; then
               npx prisma migrate deploy
             else

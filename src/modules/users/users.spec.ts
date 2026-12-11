@@ -10,6 +10,11 @@ describe('UsersService', () => {
       create: jest.Mock;
       update: jest.Mock;
     };
+    userCredential: {
+      create: jest.Mock;
+      findUnique: jest.Mock;
+      upsert: jest.Mock;
+    };
     studentProfile: {
       update: jest.Mock;
       create: jest.Mock;
@@ -25,6 +30,11 @@ describe('UsersService', () => {
         findUnique: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+      },
+      userCredential: {
+        create: jest.fn(),
+        findUnique: jest.fn(),
+        upsert: jest.fn(),
       },
       studentProfile: {
         update: jest.fn(),
@@ -87,7 +97,6 @@ describe('UsersService', () => {
       id: 'u1',
       fullname: 'Học sinh A',
       role: 'USER',
-      password_hash: 'secret',
       student_profile: {
         id: 'sp1',
         grade_level: 'Lớp 11',
@@ -127,6 +136,11 @@ describe('UsersService', () => {
       email: 'new@schoolify.edu.vn',
       role: 'USER',
     });
+    prisma.userCredential.create.mockResolvedValueOnce({
+      id: 'cred-new',
+      user_id: 'u-new',
+      password_hash: 'hashed',
+    });
     prisma.studentProfile.create.mockResolvedValueOnce({
       id: 'sp-new',
       user_id: 'u-new',
@@ -140,6 +154,12 @@ describe('UsersService', () => {
       password_hash: 'hashed',
     });
 
+    expect(prisma.userCredential.create).toHaveBeenCalledWith({
+      data: {
+        user_id: 'u-new',
+        password_hash: 'hashed',
+      },
+    });
     expect(prisma.studentProfile.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         user_id: 'u-new',
@@ -158,7 +178,6 @@ describe('UsersService', () => {
       id: 'u-lazy',
       fullname: 'Học sinh lazy',
       role: 'USER',
-      password_hash: 'secret',
       student_profile: { id: 'sp-lazy', points: 0, exam_points: 9, grade_level: 'Lớp 12' },
     });
 
@@ -169,6 +188,21 @@ describe('UsersService', () => {
         points: 0,
         exam_points: 9,
       }),
+    });
+  });
+
+  it('should upsert password_hash into user_credentials via updatePasswordHash', async () => {
+    prisma.userCredential.upsert.mockResolvedValueOnce({
+      id: 'cred-1',
+      user_id: 'u1',
+      password_hash: 'new-hash',
+    });
+
+    await service.updatePasswordHash('u1', 'new-hash');
+    expect(prisma.userCredential.upsert).toHaveBeenCalledWith({
+      where: { user_id: 'u1' },
+      update: { password_hash: 'new-hash' },
+      create: { user_id: 'u1', password_hash: 'new-hash' },
     });
   });
 });
