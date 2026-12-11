@@ -90,8 +90,7 @@ export class UsersController {
     if (!user) {
       throw new NotFoundException('Không tìm thấy người dùng');
     }
-    const { password_hash, ...sanitized } = user;
-    return this.usersService.formatUserItem(sanitized);
+    return this.usersService.formatUserItem(user);
   }
 
   @Patch('me/switch-package')

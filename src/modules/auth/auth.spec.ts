@@ -16,8 +16,10 @@ describe('AuthModule (Unit Tests)', () => {
   let usersService: {
     findByEmail: jest.Mock;
     findById: jest.Mock;
+    findCredentialHashByUserId: jest.Mock;
     create: jest.Mock;
     updateLastLogin: jest.Mock;
+    updatePasswordHash: jest.Mock;
     loginWithOtp: jest.Mock;
     reconcileAndPersistSubscription: jest.Mock;
   };
@@ -30,7 +32,11 @@ describe('AuthModule (Unit Tests)', () => {
     fullname: 'Nguyen Van A',
     email: 'nguyenvana@gmail.com',
     phone: '0987654321',
-    password_hash: '',
+    credential: {
+      id: 'cred-uuid-123',
+      user_id: 'user-uuid-123',
+      password_hash: '',
+    },
     role: SystemRole.USER,
     status: true,
     last_login_at: new Date(),
@@ -39,15 +45,17 @@ describe('AuthModule (Unit Tests)', () => {
   };
 
   beforeAll(async () => {
-    mockUser.password_hash = await bcrypt.hash('secret123', 10);
+    mockUser.credential.password_hash = await bcrypt.hash('secret123', 10);
   });
 
   beforeEach(async () => {
     usersService = {
       findByEmail: jest.fn(),
       findById: jest.fn(),
+      findCredentialHashByUserId: jest.fn(),
       create: jest.fn(),
       updateLastLogin: jest.fn(),
+      updatePasswordHash: jest.fn(),
       loginWithOtp: jest.fn(),
       reconcileAndPersistSubscription: jest.fn(async (u: any) => u),
     };
@@ -95,6 +103,7 @@ describe('AuthModule (Unit Tests)', () => {
       expect(result.message).toBe('Đăng ký tài khoản thành công');
       expect(result.user.email).toBe(registerDto.email);
       expect((result.user as any).password_hash).toBeUndefined();
+      expect((result.user as any).credential).toBeUndefined();
       expect(mockRes.cookie).toHaveBeenCalledWith(
         'access_token',
         'mock-jwt-token-12345',
@@ -134,6 +143,8 @@ describe('AuthModule (Unit Tests)', () => {
 
       expect(result.message).toBe('Đăng nhập thành công');
       expect(result.user.id).toBe(mockUser.id);
+      expect((result.user as any).credential).toBeUndefined();
+      expect((result.user as any).password_hash).toBeUndefined();
       expect(mockRes.cookie).toHaveBeenCalledWith(
         'access_token',
         'mock-jwt-token-12345',
@@ -195,6 +206,23 @@ describe('AuthModule (Unit Tests)', () => {
 
       expect(result.user.email).toBe(mockUser.email);
       expect((result.user as any).password_hash).toBeUndefined();
+      expect((result.user as any).credential).toBeUndefined();
+    });
+  });
+
+  describe('Change Password Flow (via user_credentials)', () => {
+    it('verifies currentPassword from user_credentials and updates credential hash', async () => {
+      usersService.findById.mockResolvedValueOnce(mockUser as any);
+      usersService.findCredentialHashByUserId.mockResolvedValueOnce(mockUser.credential.password_hash);
+      usersService.updatePasswordHash.mockResolvedValueOnce({} as any);
+
+      const res = await service.changePassword(mockUser.id, 'secret123', 'newsecret456');
+      expect(res.success).toBe(true);
+      expect(usersService.findCredentialHashByUserId).toHaveBeenCalledWith(mockUser.id);
+      expect(usersService.updatePasswordHash).toHaveBeenCalledWith(
+        mockUser.id,
+        expect.any(String),
+      );
     });
   });
 

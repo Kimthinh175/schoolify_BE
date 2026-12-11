@@ -25,8 +25,17 @@ export class UsersService {
       where: { email: email.toLowerCase() },
       include: {
         student_profile: true,
+        credential: true,
       },
     });
+  }
+
+  async findCredentialHashByUserId(userId: string): Promise<string | null> {
+    const cred = await this.prisma.userCredential.findUnique({
+      where: { user_id: userId },
+      select: { password_hash: true },
+    });
+    return cred?.password_hash ?? null;
   }
 
   async findById(id: string) {
@@ -63,10 +72,16 @@ export class UsersService {
           fullname: data.fullname,
           email: data.email.toLowerCase(),
           phone: data.phone,
-          password_hash: data.password_hash,
           role: data.role || SystemRole.USER,
           google_id: data.google_id || null,
           avatar_url: data.avatar_url || null,
+        },
+      });
+
+      await tx.userCredential.create({
+        data: {
+          user_id: user.id,
+          password_hash: data.password_hash,
         },
       });
 
@@ -117,8 +132,7 @@ export class UsersService {
     });
 
     if (!created) return null;
-    const { password_hash, ...rest } = created;
-    return this.formatUserItem(rest);
+    return this.formatUserItem(created);
   }
 
   /**
@@ -412,7 +426,7 @@ export class UsersService {
     const reconciled = reconcileActiveSubscription(user.student_profile, nowMs);
 
     if (reconciled.active_package === targetTier) {
-      const { password_hash, ...sanitized } = await this.reconcileAndPersistSubscription(user);
+      const sanitized = await this.reconcileAndPersistSubscription(user);
       return {
         switched: false,
         message: `Bạn đang sử dụng ${getPackageDisplayName(targetTier)}.`,
@@ -465,7 +479,7 @@ export class UsersService {
       },
     });
 
-    const { password_hash, ...sanitized } = {
+    const sanitized = {
       ...user,
       student_profile: updatedSp,
     };
@@ -487,7 +501,8 @@ export class UsersService {
     };
   }
 
-  formatUserItem(u: any) {
+  formatUserItem(rawUser: any) {
+    const { password_hash: _p, credential: _c, ...u } = rawUser || {};
     const appRole: 'SUPER_ADMIN' | 'STUDENT' =
       u.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STUDENT';
 
@@ -605,7 +620,7 @@ export class UsersService {
     ]);
 
     return {
-      items: items.map(({ password_hash, ...rest }) => this.formatUserItem(rest)),
+      items: items.map((item) => this.formatUserItem(item)),
       pagination: {
         total,
         page,
@@ -800,8 +815,7 @@ export class UsersService {
       },
     });
 
-    const { password_hash, ...sanitized } = updated;
-    return this.formatUserItem(sanitized);
+    return this.formatUserItem(updated);
   }
 
   async deleteUser(id: string) {
@@ -814,9 +828,10 @@ export class UsersService {
   }
 
   async updatePasswordHash(id: string, password_hash: string) {
-    return this.prisma.user.update({
-      where: { id },
-      data: { password_hash },
+    return this.prisma.userCredential.upsert({
+      where: { user_id: id },
+      update: { password_hash },
+      create: { user_id: id, password_hash },
     });
   }
 }

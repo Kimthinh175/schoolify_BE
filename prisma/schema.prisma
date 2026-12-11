@@ -144,12 +144,12 @@ model User {
   email         String     @unique
   google_id     String?
   phone         String?
-  password_hash String
   status        Boolean    @default(true)
   last_login_at DateTime?
   created_at    DateTime   @default(now())
   updated_at    DateTime   @updatedAt
 
+  credential                 UserCredential?
   student_profile            StudentProfile?
   orders_purchased           Order[]                     @relation("OrderBuyer")
   question_reports_submitted QuestionBugReport[]         @relation("QuestionReportReporter")
@@ -165,9 +165,21 @@ model User {
   user_review                UserReview?
   notification_preference    UserNotificationPreference?
   notification_issue_reports NotificationIssueReport[]
+  admin_logs                 AdminLog[]                  @relation("AdminAuditLogs")
 
   @@index([google_id])
   @@map("users")
+}
+
+model UserCredential {
+  id            String   @id @default(uuid())
+  user_id       String   @unique
+  password_hash String
+  updated_at    DateTime @updatedAt
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_credentials")
 }
 
 model StudentProfile {
@@ -1093,4 +1105,36 @@ model NotificationIssueReport {
   @@index([user_id])
   @@index([status])
   @@map("notification_issue_reports")
+}
+
+// ----------------------------------------------------
+// ADMIN AUDIT LOGS
+// ----------------------------------------------------
+
+model AdminLog {
+  id          String   @id @default(uuid())
+  admin_id    String?
+  admin_email String
+  admin_name  String
+  action      String   @db.VarChar(80)
+  module      String   @db.VarChar(60)
+  method      String   @db.VarChar(16)
+  path        String   @db.VarChar(500)
+  target_type String?  @db.VarChar(80)
+  target_id   String?  @db.VarChar(120)
+  status_code Int      @default(200)
+  summary     String   @db.VarChar(500)
+  details     Json?
+  ip_address  String?  @db.VarChar(120)
+  user_agent  String?  @db.VarChar(500)
+  duration_ms Int?
+  created_at  DateTime @default(now())
+
+  admin User? @relation("AdminAuditLogs", fields: [admin_id], references: [id], onDelete: SetNull)
+
+  @@index([created_at(sort: Desc)])
+  @@index([admin_id, created_at(sort: Desc)])
+  @@index([module, created_at(sort: Desc)])
+  @@index([action])
+  @@map("admin_logs")
 }

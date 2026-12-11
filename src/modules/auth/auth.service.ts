@@ -151,11 +151,12 @@ export class AuthService {
       };
     }
 
-    if (!user) {
+    const storedPasswordHash = user?.credential?.password_hash;
+    if (!user || !storedPasswordHash) {
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
 
-    const isMatch = await bcrypt.compare(dto.password, user.password_hash);
+    const isMatch = await bcrypt.compare(dto.password, storedPasswordHash);
     if (!isMatch) {
       throw new UnauthorizedException('Email hoặc mật khẩu không chính xác');
     }
@@ -425,11 +426,17 @@ export class AuthService {
       throw new UnauthorizedException('Không tìm thấy tài khoản');
     }
 
-    // Nếu tài khoản có mật khẩu cũ và có gửi currentPassword thì kiểm tra
-    if (currentPassword && user.password_hash) {
-      const isMatch = await bcrypt.compare(currentPassword, user.password_hash);
-      if (!isMatch) {
-        throw new BadRequestException('Mật khẩu hiện tại không chính xác');
+    // Nếu tài khoản có mật khẩu cũ và có gửi currentPassword thì kiểm tra từ bảng user_credentials
+    if (currentPassword) {
+      const currentHash =
+        typeof (this.usersService as any)?.findCredentialHashByUserId === 'function'
+          ? await this.usersService.findCredentialHashByUserId(userId)
+          : (user as any)?.credential?.password_hash;
+      if (currentHash) {
+        const isMatch = await bcrypt.compare(currentPassword, currentHash);
+        if (!isMatch) {
+          throw new BadRequestException('Mật khẩu hiện tại không chính xác');
+        }
       }
     }
 
@@ -452,7 +459,7 @@ export class AuthService {
   }
 
   sanitizeUser(user: any) {
-    const { password_hash, ...sanitized } = user;
+    const { password_hash: _p, credential: _c, ...sanitized } = user || {};
     const sp = user.student_profile || null;
     const appRole = user.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STUDENT';
     const subState = reconcileActiveSubscription(sp);
