@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -14,6 +15,7 @@ import { PrismaService } from '../../database/prisma.service';
 import {
   CreateNotificationDto,
   CreateNotificationReportDto,
+  RespondNotificationReportDto,
 } from './dto/notification.dto';
 import { extractTokenFromRequest, isTokenRevoked } from '../auth/token-blacklist';
 import { getJwtSecret } from '../auth/jwt-secret.util';
@@ -496,12 +498,484 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       message: `${dto.issueType.trim()}: "${dto.notificationTitle.trim()}"${
         dto.details?.trim() ? ` — ${dto.details.trim()}` : ''
       }`,
-      link: isPointCskh ? '/admin/users' : '/admin',
+      link: '/admin/reports',
     }).catch(() => {});
 
     return {
       reportId,
       status,
+    };
+  }
+
+  private readonly CSKH_RESPONSES_MARKER = '\n---CSKH_RESPONSES_JSON---\n';
+
+  private parseReportDetails(raw?: string | null): {
+    userDetails: string;
+    responses: Array<{
+      id: string;
+      status: string;
+      adminName: string;
+      adminReply: string;
+      deltaExamPoints: number;
+      deltaDiamonds: number;
+      respondedAt: string;
+    }>;
+  } {
+    const text = String(raw || '');
+    const idx = text.indexOf(this.CSKH_RESPONSES_MARKER);
+    if (idx === -1) {
+      return { userDetails: text.trim(), responses: [] };
+    }
+    const userDetails = text.slice(0, idx).trim();
+    const jsonPart = text.slice(idx + this.CSKH_RESPONSES_MARKER.length).trim();
+    try {
+      const parsed = JSON.parse(jsonPart);
+      return {
+        userDetails,
+        responses: Array.isArray(parsed) ? parsed : [],
+      };
+    } catch {
+      return { userDetails, responses: [] };
+    }
+  }
+
+  private serializeReportDetails(
+    userDetails: string,
+    responses: Array<{
+      id: string;
+      status: string;
+      adminName: string;
+      adminReply: string;
+      deltaExamPoints: number;
+      deltaDiamonds: number;
+      respondedAt: string;
+    }>,
+  ): string {
+    const cleanUser = (userDetails || '').trim();
+    if (!responses.length) return cleanUser;
+    return `${cleanUser}${this.CSKH_RESPONSES_MARKER}${JSON.stringify(responses)}`;
+  }
+
+  private formatIssueReportItem(row: any) {
+    const isPointCskh =
+      String(row.notification_category || '').toUpperCase() === 'POINT_CSKH';
+    const parsed = this.parseReportDetails(row.details);
+    const sp = row.user?.student_profile || null;
+    const lastResponse =
+      parsed.responses.length > 0
+        ? parsed.responses[parsed.responses.length - 1]
+        : null;
+
+    return {
+      id: row.id,
+      reportCode: `BL-${String(row.id).slice(0, 8).toUpperCase()}`,
+      reportType: isPointCskh ? 'POINT_CSKH' : 'NOTIFICATION',
+      userId: row.user_id,
+      user: row.user
+        ? {
+            id: row.user.id,
+            fullname: row.user.fullname,
+            email: row.user.email,
+            phone: row.user.phone,
+            avatarUrl: row.user.avatar_url,
+            role: row.user.role,
+            examPoints: sp?.exam_points ?? 0,
+            diamonds: sp?.points ?? 0,
+            activePackage: sp?.active_package || 'FREE',
+            gradeLevel: sp?.grade_level || null,
+          }
+        : null,
+      notificationId: row.notification_id,
+      notificationTitle: row.notification_title,
+      notificationMessage: row.notification_message,
+      notificationCategory: row.notification_category,
+      issueType: row.issue_type,
+      details: parsed.userDetails || null,
+      responses: parsed.responses,
+      lastResponse,
+      status: String(row.status || 'OPEN').toUpperCase(),
+      createdAt:
+        row.created_at instanceof Date
+          ? row.created_at.toISOString()
+          : String(row.created_at),
+    };
+  }
+
+  async listIssueReportsForAdmin(query: {
+    type?: string;
+    status?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const normType = String(query.type || 'ALL').trim().toUpperCase();
+    const normStatus = String(query.status || 'ALL').trim().toUpperCase();
+    const search = String(query.search || '').trim();
+
+    const where: any = {};
+    if (normType === 'POINT_CSKH') {
+      where.notification_category = 'POINT_CSKH';
+    } else if (normType === 'NOTIFICATION') {
+      where.NOT = { notification_category: 'POINT_CSKH' };
+    }
+
+    if (normStatus && normStatus !== 'ALL') {
+      where.status = normStatus;
+    }
+
+    if (search) {
+      where.OR = [
+        { notification_title: { contains: search, mode: 'insensitive' } },
+        { notification_message: { contains: search, mode: 'insensitive' } },
+        { issue_type: { contains: search, mode: 'insensitive' } },
+        { details: { contains: search, mode: 'insensitive' } },
+        {
+          user: {
+            OR: [
+              { fullname: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              { phone: { contains: search, mode: 'insensitive' } },
+            ],
+          },
+        },
+      ];
+    }
+
+    const [
+      total,
+      rows,
+      totalAll,
+      openCount,
+      inProgressCount,
+      resolvedCount,
+      rejectedCount,
+      pointCskhCount,
+      notificationErrorCount,
+    ] = await Promise.all([
+      this.prisma.notificationIssueReport.count({ where }),
+      this.prisma.notificationIssueReport.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          user: {
+            select: {
+              id: true,
+              fullname: true,
+              email: true,
+              phone: true,
+              avatar_url: true,
+              role: true,
+              student_profile: {
+                select: {
+                  id: true,
+                  exam_points: true,
+                  points: true,
+                  active_package: true,
+                  grade_level: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.notificationIssueReport.count(),
+      this.prisma.notificationIssueReport.count({ where: { status: 'OPEN' } }),
+      this.prisma.notificationIssueReport.count({
+        where: { status: 'IN_PROGRESS' },
+      }),
+      this.prisma.notificationIssueReport.count({
+        where: { status: 'RESOLVED' },
+      }),
+      this.prisma.notificationIssueReport.count({
+        where: { status: 'REJECTED' },
+      }),
+      this.prisma.notificationIssueReport.count({
+        where: { notification_category: 'POINT_CSKH' },
+      }),
+      this.prisma.notificationIssueReport.count({
+        where: { NOT: { notification_category: 'POINT_CSKH' } },
+      }),
+    ]);
+
+    return {
+      items: rows.map((r) => this.formatIssueReportItem(r)),
+      summary: {
+        total: totalAll,
+        openCount,
+        inProgressCount,
+        resolvedCount,
+        rejectedCount,
+        pointCskhCount,
+        notificationErrorCount,
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async respondToIssueReport(
+    reportId: string,
+    adminActor: { id: string; fullname: string; email?: string },
+    dto: RespondNotificationReportDto,
+  ) {
+    const existing = await this.prisma.notificationIssueReport.findUnique({
+      where: { id: reportId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            fullname: true,
+            email: true,
+            phone: true,
+            avatar_url: true,
+            role: true,
+            student_profile: true,
+          },
+        },
+      },
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy phiếu báo lỗi cần xử lý.');
+    }
+
+    const nextStatus = String(dto.status || 'RESOLVED').toUpperCase();
+    const adminReply = String(dto.adminReply || '').trim();
+    if (!adminReply) {
+      throw new BadRequestException(
+        'Vui lòng nhập nội dung phản hồi gửi tới người dùng.',
+      );
+    }
+
+    const deltaExamPoints = Math.trunc(Number(dto.deltaExamPoints ?? 0) || 0);
+    const deltaDiamonds = Math.trunc(Number(dto.deltaDiamonds ?? 0) || 0);
+    const isPointCskh =
+      String(existing.notification_category || '').toUpperCase() === 'POINT_CSKH';
+    const reportCode = `BL-${String(existing.id).slice(0, 8).toUpperCase()}`;
+    const actorDisplay = adminActor.fullname || adminActor.email || 'Quản trị viên CSKH';
+
+    const parsed = this.parseReportDetails(existing.details);
+    const shouldRecordCskhAudit =
+      deltaExamPoints !== 0 ||
+      deltaDiamonds !== 0 ||
+      (isPointCskh && (nextStatus === 'RESOLVED' || nextStatus === 'REJECTED'));
+
+    const txResult = await this.prisma.$transaction(async (tx) => {
+      let createdLogs: any[] = [];
+      let updatedBalance: { examPoints: number; diamonds: number } | null = null;
+      let actualDeltaExam = 0;
+      let actualDeltaDiamonds = 0;
+
+      if (shouldRecordCskhAudit && existing.user) {
+        let profile = existing.user.student_profile;
+        if (!profile) {
+          profile = await tx.studentProfile.create({
+            data: {
+              user_id: existing.user.id,
+              grade_level: 'Lớp 12',
+              points: 0,
+              exam_points: 9,
+              active_package: 'FREE',
+            },
+          });
+        }
+
+        const prevExamPoints = Number(profile.exam_points ?? 0);
+        const prevDiamonds = Number(profile.points ?? 0);
+        const nextExamPoints = Math.max(0, prevExamPoints + deltaExamPoints);
+        const nextDiamonds = Math.max(0, prevDiamonds + deltaDiamonds);
+        actualDeltaExam = nextExamPoints - prevExamPoints;
+        actualDeltaDiamonds = nextDiamonds - prevDiamonds;
+
+        if (actualDeltaExam !== 0 || actualDeltaDiamonds !== 0) {
+          await tx.studentProfile.update({
+            where: { id: profile.id },
+            data: {
+              exam_points: nextExamPoints,
+              points: nextDiamonds,
+            },
+          });
+        }
+
+        updatedBalance = {
+          examPoints: nextExamPoints,
+          diamonds: nextDiamonds,
+        };
+
+        const auditPrefix = `[Phản hồi ${reportCode}]`;
+
+        if (actualDeltaExam !== 0) {
+          const sign = actualDeltaExam > 0 ? '+' : '';
+          const logTia = await tx.examPointLog.create({
+            data: {
+              student_id: profile.id,
+              action_type: 'ADMIN_CSKH_ADJUST',
+              exam_level: 'TIA_SANG',
+              exam_title: actorDisplay.slice(0, 250),
+              points_before: prevExamPoints,
+              points_delta: actualDeltaExam,
+              points_after: nextExamPoints,
+              note: `${auditPrefix} ${adminReply} (${sign}${actualDeltaExam} Tia Sáng: ${prevExamPoints} → ${nextExamPoints})`,
+            },
+          });
+          createdLogs.push(logTia);
+        }
+
+        if (actualDeltaDiamonds !== 0) {
+          const sign = actualDeltaDiamonds > 0 ? '+' : '';
+          const logNgoc = await tx.examPointLog.create({
+            data: {
+              student_id: profile.id,
+              action_type: 'ADMIN_CSKH_ADJUST',
+              exam_level: 'NGOC_TRI_THUC',
+              exam_title: actorDisplay.slice(0, 250),
+              points_before: prevDiamonds,
+              points_delta: actualDeltaDiamonds,
+              points_after: nextDiamonds,
+              note: `${auditPrefix} ${adminReply} (${sign}${actualDeltaDiamonds} Ngọc Tri Thức: ${prevDiamonds} → ${nextDiamonds})`,
+            },
+          });
+          createdLogs.push(logNgoc);
+        }
+
+        // Nếu là phản hồi lỗi Tia Sáng / Ngọc không thay đổi số dư -> vẫn ghi biên bản đối soát vào Điều chỉnh CSKH
+        if (actualDeltaExam === 0 && actualDeltaDiamonds === 0 && isPointCskh) {
+          const isNgocTitle = String(existing.notification_title || '')
+            .toLowerCase()
+            .includes('ngọc');
+          const logReceipt = await tx.examPointLog.create({
+            data: {
+              student_id: profile.id,
+              action_type: 'ADMIN_CSKH_ADJUST',
+              exam_level: isNgocTitle ? 'NGOC_TRI_THUC' : 'TIA_SANG',
+              exam_title: actorDisplay.slice(0, 250),
+              points_before: isNgocTitle ? prevDiamonds : prevExamPoints,
+              points_delta: 0,
+              points_after: isNgocTitle ? nextDiamonds : nextExamPoints,
+              note: `${auditPrefix} ${adminReply}`,
+            },
+          });
+          createdLogs.push(logReceipt);
+        }
+      }
+
+      const nextResponseEntry = {
+        id: `resp-${Date.now()}`,
+        status: nextStatus,
+        adminName: actorDisplay,
+        adminReply,
+        deltaExamPoints: actualDeltaExam,
+        deltaDiamonds: actualDeltaDiamonds,
+        respondedAt: new Date().toISOString(),
+      };
+      const mergedDetails = this.serializeReportDetails(parsed.userDetails, [
+        ...parsed.responses,
+        nextResponseEntry,
+      ]);
+
+      const updatedReport = await tx.notificationIssueReport.update({
+        where: { id: existing.id },
+        data: {
+          status: nextStatus,
+          details: mergedDetails,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              fullname: true,
+              email: true,
+              phone: true,
+              avatar_url: true,
+              role: true,
+              student_profile: {
+                select: {
+                  id: true,
+                  exam_points: true,
+                  points: true,
+                  active_package: true,
+                  grade_level: true,
+                },
+              },
+            },
+          },
+        },
+      });
+
+      return {
+        updatedReport,
+        createdLogs,
+        updatedBalance,
+        actualDeltaExam,
+        actualDeltaDiamonds,
+      };
+    });
+
+    // Gửi thông báo thật thời gian thực cho người dùng (kèm cập nhật số dư thực tế nếu có bù/hoàn)
+    const adjustSegments: string[] = [];
+    if (txResult.actualDeltaExam !== 0) {
+      adjustSegments.push(
+        `${txResult.actualDeltaExam > 0 ? '+' : ''}${txResult.actualDeltaExam} Tia Sáng`,
+      );
+    }
+    if (txResult.actualDeltaDiamonds !== 0) {
+      adjustSegments.push(
+        `${txResult.actualDeltaDiamonds > 0 ? '+' : ''}${txResult.actualDeltaDiamonds} Ngọc Tri Thức`,
+      );
+    }
+
+    const statusLabel =
+      nextStatus === 'RESOLVED'
+        ? 'đã xử lý'
+        : nextStatus === 'REJECTED'
+          ? 'đã phản hồi'
+          : 'đang kiểm tra';
+
+    const notifTitle = isPointCskh
+      ? adjustSegments.length > 0
+        ? `CSKH ${statusLabel} báo lỗi (${adjustSegments.join(', ')})`
+        : `CSKH ${statusLabel} báo lỗi Tia Sáng & Ngọc`
+      : `CSKH ${statusLabel} báo cáo lỗi thông báo`;
+
+    const notifMessage =
+      adjustSegments.length > 0
+        ? `[${reportCode}] ${adminReply} — Đã cập nhật ${adjustSegments.join(' và ')} vào tài khoản của bạn.`
+        : `[${reportCode}] ${adminReply}`;
+
+    const sentNotification = await this.createForUser({
+      userId: existing.user_id,
+      type:
+        nextStatus === 'RESOLVED'
+          ? 'success'
+          : nextStatus === 'REJECTED'
+            ? 'warning'
+            : 'info',
+      category:
+        isPointCskh || adjustSegments.length > 0 ? 'REWARD' : 'SYSTEM',
+      title: notifTitle,
+      message: notifMessage,
+      link: '/student',
+    }).catch(() => null);
+
+    return {
+      message:
+        adjustSegments.length > 0
+          ? `Đã gửi phản hồi, thông báo tới học sinh và cập nhật ${adjustSegments.join(', ')} vào Điều chỉnh CSKH.`
+          : 'Đã gửi phản hồi và thông báo tới người dùng thành công.',
+      report: this.formatIssueReportItem(txResult.updatedReport),
+      cskhLogsCount: txResult.createdLogs.length,
+      updatedBalance: txResult.updatedBalance,
+      notificationSent: Boolean(sentNotification),
     };
   }
 
@@ -558,19 +1032,19 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     for (const sp of students) {
       const existingLinks = linksByUser.get(sp.user_id) || new Set<string>();
 
-      // 1. Nhắc điểm danh nhận +1 Ngọc Tri Thức nếu hôm nay chưa vào hệ thống
+      // 1. Nhắc điểm danh nhận +9 Tia Sáng nếu hôm nay chưa vào hệ thống
       if (
         !checkedInStudents.has(sp.id) &&
-        !existingLinks.has('/student/rewards')
+        !existingLinks.has('/student')
       ) {
         const res = (await this.createForUser({
           userId: sp.user_id,
           type: 'info',
           category: 'REWARD',
-          title: 'Đừng quên nhận +1 Ngọc Tri Thức điểm danh hôm nay!',
+          title: 'Đừng quên truy cập nhận +9 Tia Sáng điểm danh hôm nay!',
           message:
-            'Đăng nhập vào Schoolify mỗi ngày để nhận tự động +1 Ngọc Tri Thức và sử dụng Tia Sáng luyện đề.',
-          link: '/student/rewards',
+            'Truy cập vào Schoolify mỗi ngày để tự động điểm danh cộng dồn +9 Tia Sáng luyện đề.',
+          link: '/student',
         })) as { skipped?: boolean };
         if (!res?.skipped) sentCount++;
       }
