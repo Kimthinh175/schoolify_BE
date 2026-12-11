@@ -444,7 +444,10 @@ export class AuthService {
 
   async getMeProfile(user: any) {
     const fresh = user?.id ? (await this.usersService.findById(user.id)) || user : user;
-    const reconciled = await this.usersService.reconcileAndPersistSubscription(fresh);
+    const reconciled =
+      typeof (this.usersService as any)?.reconcileAndPersistSubscription === 'function'
+        ? await this.usersService.reconcileAndPersistSubscription(fresh)
+        : fresh;
     return this.sanitizeUser(reconciled);
   }
 
