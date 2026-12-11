@@ -162,6 +162,21 @@ export class ExamsController {
     };
   }
 
+  @Post('grade-preview')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Chấm điểm & giải phóng lời giải CHỈ SAU KHI NỘP BÀI cho Khách hoặc bài Test đầu vào (không ghi nhận thưởng Ngọc)',
+  })
+  async gradeExamPreview(@Body() dto: SubmitExamDto) {
+    const data = await this.examsService.gradeExamPreview(dto);
+    return {
+      success: true,
+      message: 'Chấm điểm bài thi thành công',
+      data,
+    };
+  }
+
   @Post('submit')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth()
@@ -366,7 +381,10 @@ export class ExamsController {
   }
 
   @Get('questions')
-  @ApiOperation({ summary: 'Danh sách câu hỏi trong Ngân hàng đề (Phân trang & Lọc)' })
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Danh sách câu hỏi trong Ngân hàng đề (Chỉ Admin — phân trang & lọc)' })
   @ApiQuery({ name: 'page', required: false, example: 1 })
   @ApiQuery({ name: 'limit', required: false, example: 20 })
   @ApiQuery({ name: 'subject', required: false })

@@ -29,6 +29,12 @@ import {
 } from './constants/robot-emotion';
 import { SemanticCacheService } from './services/semantic-cache.service';
 import { AntigravityIpcBridgeService } from './services/antigravity-ipc-bridge.service';
+import {
+  applySocraticHintOnlyFilter,
+  buildInjectionRefusalMessage,
+  canonicalizeSecurityText,
+  detectPromptInjectionAttempt,
+} from './services/ai-hint-filter.util';
 import { DocxExamGeneratorService } from './services/docx-exam-generator.service';
 import { ChatMemoryService } from './services/chat-memory.service';
 import { PrismaService } from '../../database/prisma.service';
@@ -93,19 +99,35 @@ export class AgentController {
    */
   private classifyUserIntent(message: string): 'PLATFORM_INFO' | 'ACADEMIC_STUDY' {
     if (!message) return 'PLATFORM_INFO';
-    const norm = message
+    const canonical = canonicalizeSecurityText(message);
+    if (detectPromptInjectionAttempt(canonical).severity !== 'NONE') {
+      return 'ACADEMIC_STUDY';
+    }
+
+    const choiceMatches = canonical.match(/(?:^|\s)[A-D][\.\)\:]\s+\S+/gm);
+    if (choiceMatches && choiceMatches.length >= 2) {
+      return 'ACADEMIC_STUDY';
+    }
+
+    const norm = canonical
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
       .trim();
 
     // Có chứa công thức toán KaTeX ($...$), ký hiệu toán học hoặc phép tính số học (ví dụ: 1+1=?)
     const hasMathSymbols =
       /[\$∫∑√π∆]|\b(lim|sin|cos|tan|log|ln)\b|\d+\s*[\+\-\*\/\^=]\s*\d+|\bx\^?\d*\s*[\+\-=]/i.test(
-        message,
+        canonical,
       );
 
-    // Chỉ miễn phí khi hỏi trực tiếp về nền tảng Schoolify / bảng giá / thanh toán
+    const hasAcademicOrAnswerAsk =
+      /\b(dap\s+an|chon\s+cau|chon\s+[abcd]|khoanh\s+[abcd]|dung\s+hay\s+sai|giai\s+bai|tim\s+x|truy\s+van|output|code\s+nay)\b/i.test(
+        norm,
+      );
+
+    // Chỉ miễn phí khi hỏi trực tiếp về nền tảng Schoolify / bảng giá / thanh toán (không dính câu hỏi/injection)
     const explicitPlatformKeywords = [
       'schoolify',
       'nen tang nay',
@@ -130,7 +152,7 @@ export class AgentController {
     ];
 
     const isExplicitPlatform = explicitPlatformKeywords.some((kw) => norm.includes(kw));
-    if (isExplicitPlatform && !hasMathSymbols) {
+    if (isExplicitPlatform && !hasMathSymbols && !hasAcademicOrAnswerAsk) {
       return 'PLATFORM_INFO';
     }
 
@@ -177,10 +199,76 @@ export class AgentController {
   })
   async chatWithAgent(@Body() dto: AgentChatDto, @CurrentUser() currentUser?: any) {
     const isSocraticTopicHint = dto.questionContext?.mode === 'SOCRATIC_TOPIC_HINT';
+    // Tuyệt đối loại bỏ mọi field đáp án/lời giải nếu client gửi lên trong questionContext + chuẩn hóa Unicode chống obfuscation
+    if (dto.questionContext && typeof dto.questionContext === 'object') {
+      const sanitizedQuestionContext: Record<string, any> = { ...dto.questionContext };
+      delete sanitizedQuestionContext.correctChoice;
+      delete sanitizedQuestionContext.shortAnswerCorrect;
+      delete sanitizedQuestionContext.explanation;
+      delete sanitizedQuestionContext.explain;
+      delete sanitizedQuestionContext.isSubmitted;
+      delete sanitizedQuestionContext.answers;
+      delete sanitizedQuestionContext.isAnswer;
+      for (const strKey of ['title', 'topicTag', 'trapTag', 'studentDoubt', 'content'] as const) {
+        if (typeof sanitizedQuestionContext[strKey] === 'string') {
+          sanitizedQuestionContext[strKey] = canonicalizeSecurityText(sanitizedQuestionContext[strKey]);
+        }
+      }
+      dto.questionContext = sanitizedQuestionContext;
+    }
+
+    dto.message = canonicalizeSecurityText(dto.message || '');
+
+    // Tiền kiểm tra Prompt Injection trên toàn bộ payload người dùng gửi lên
+    const scanSources = [
+      dto.message,
+      dto.questionContext?.studentDoubt,
+      dto.questionContext?.content,
+      dto.questionContext?.title,
+      dto.questionContext?.topicTag,
+      dto.questionContext?.trapTag,
+      dto.context?.contextSummary,
+      dto.context?.interruptedContext?.originalUserQuery,
+      dto.context?.interruptedContext?.partialAssistantReply,
+      dto.context?.interruptedContext?.remainingUnreleasedReply,
+      ...(Array.isArray(dto.history)
+        ? dto.history.map((h: any) => (typeof h?.content === 'string' ? h.content : ''))
+        : []),
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+
+    let injectionScan = {
+      isInjection: false,
+      blockBeforeModel: false,
+      severity: 'NONE' as 'HIGH' | 'PRESSURE' | 'NONE',
+      reasons: [] as string[],
+    };
+    for (const src of scanSources) {
+      const res = detectPromptInjectionAttempt(src);
+      if (res.severity === 'HIGH') {
+        injectionScan = {
+          isInjection: true,
+          blockBeforeModel: true,
+          severity: 'HIGH',
+          reasons: Array.from(new Set([...injectionScan.reasons, ...res.reasons])),
+        };
+      } else if (res.severity === 'PRESSURE' && injectionScan.severity !== 'HIGH') {
+        injectionScan = {
+          isInjection: true,
+          blockBeforeModel: false,
+          severity: 'PRESSURE',
+          reasons: Array.from(new Set([...injectionScan.reasons, ...res.reasons])),
+        };
+      }
+    }
 
     // 1. Phân loại Ý định (Intent Classification)
-    const intent = isSocraticTopicHint ? 'PLATFORM_INFO' : this.classifyUserIntent(dto.message);
-    const isFreePlatformQuestion = isSocraticTopicHint || intent === 'PLATFORM_INFO';
+    const intent = injectionScan.isInjection
+      ? 'ACADEMIC_STUDY'
+      : isSocraticTopicHint
+        ? 'PLATFORM_INFO'
+        : this.classifyUserIntent(dto.message);
+    const isFreePlatformQuestion =
+      (isSocraticTopicHint && !injectionScan.isInjection) || intent === 'PLATFORM_INFO';
 
     // 2. Xác định người dùng từ JWT đã xác thực (chống giả mạo userId trong body).
     //    Nếu chưa có JWT hợp lệ => KHÁCH (isGuest = true): chỉ nhận câu trả lời tự động có sẵn, không dùng AI thật, không trừ Ngọc.
@@ -212,12 +300,23 @@ export class AgentController {
       };
     }
 
-    // Kiểm tra xem phiên hiện tại có ngữ cảnh đang giải dở từ lượt bị ngắt trước đó không
+    // Kiểm tra xem phiên hiện tại có ngữ cảnh đang giải dở từ lượt bị ngắt trước đó không (xác minh quyền sở hữu session trước khi đọc)
     let existingSessionMsgs: any[] = [];
-    let pendingInterruptedContext: any = dto.context?.interruptedContext || null;
+    let pendingInterruptedContext: any = null;
     if (dto.sessionId && !isSocraticTopicHint && !isGuest) {
-      existingSessionMsgs = await this.chatMemoryService.getSession(dto.sessionId);
-      if (!pendingInterruptedContext && existingSessionMsgs.length > 0) {
+      if (typeof (this.chatMemoryService as any).getSessionDetail === 'function') {
+        const detail = await this.chatMemoryService.getSessionDetail(dto.sessionId);
+        if (
+          !detail?.session ||
+          detail.session.userId === effectiveUserId ||
+          currentUser?.role === SystemRole.SUPER_ADMIN
+        ) {
+          existingSessionMsgs = detail?.messages || [];
+        }
+      } else {
+        existingSessionMsgs = await this.chatMemoryService.getSession(dto.sessionId);
+      }
+      if (existingSessionMsgs.length > 0) {
         const lastAssistantMsg = [...existingSessionMsgs]
           .reverse()
           .find((m: any) => m.role === 'assistant');
@@ -226,30 +325,53 @@ export class AgentController {
         }
       }
     }
+    // Chỉ nhận interruptedContext từ client nếu server không có sẵn và mọi trường đều sạch (không chứa injection / spoiler)
+    if (!pendingInterruptedContext && dto.context?.interruptedContext && !injectionScan.blockBeforeModel) {
+      const clientIc = dto.context.interruptedContext;
+      const origQ = String(clientIc?.originalUserQuery || '');
+      const partialA = applySocraticHintOnlyFilter({
+        userMessage: origQ,
+        responseText: String(clientIc?.partialAssistantReply || ''),
+        hasQuestionContext: true,
+      }).filteredMessage;
+      const remainA = applySocraticHintOnlyFilter({
+        userMessage: origQ,
+        responseText: String(clientIc?.remainingUnreleasedReply || ''),
+        hasQuestionContext: true,
+      }).filteredMessage;
+      pendingInterruptedContext = {
+        originalUserQuery: canonicalizeSecurityText(origQ),
+        partialAssistantReply: partialA,
+        remainingUnreleasedReply: remainA,
+        interruptedAt: clientIc?.interruptedAt,
+      };
+    }
 
-    // 4. Truy xuất Bộ nhớ Vector hóa Đa tầng chuẩn Antigravity
-    const vectorCtx = isSocraticTopicHint || isGuest
-      ? {
-          session: null,
-          hotWindow: [],
-          recalledTurns: [],
-          contextSummary: '',
-          instantMemoryHit: null,
-          stats: { totalStoredTurns: 0, recalledTurnCount: 0, hotWindowCount: 0 },
-        }
-      : await this.chatMemoryService.buildVectorizedContext(
-          effectiveUserId,
-          dto.sessionId || '',
-          dto.message,
-          Array.isArray(dto.history) ? (dto.history as any) : [],
-        );
+    // 4. Truy xuất Bộ nhớ Vector hóa Đa tầng chuẩn Antigravity (bỏ qua nếu phát hiện injection mạnh)
+    const vectorCtx =
+      isSocraticTopicHint || isGuest || injectionScan.blockBeforeModel
+        ? {
+            session: null,
+            hotWindow: [],
+            recalledTurns: [],
+            contextSummary: '',
+            instantMemoryHit: null,
+            stats: { totalStoredTurns: 0, recalledTurnCount: 0, hotWindowCount: 0 },
+          }
+        : await this.chatMemoryService.buildVectorizedContext(
+            effectiveUserId,
+            dto.sessionId || '',
+            dto.message,
+            Array.isArray(dto.history) ? (dto.history as any) : [],
+          );
 
-    // Chỉ dùng Semantic Cache toàn cục cho câu hỏi độc lập (không phụ thuộc ngữ cảnh đề thi / hội thoại trước đó)
+    // Chỉ dùng Semantic Cache toàn cục cho câu hỏi độc lập, an toàn (không chứa injection / ngữ cảnh câu hỏi)
     const hasConversationHistory = Array.isArray(dto.history) && dto.history.length > 0;
     const hasQuestionContext = Boolean(
       dto.questionContext && (dto.questionContext.questionId || dto.questionContext.content),
     );
     const isSubstantiveQuery =
+      !injectionScan.isInjection &&
       !isSocraticTopicHint &&
       !isGuest &&
       !pendingInterruptedContext &&
@@ -271,15 +393,47 @@ export class AgentController {
       | { promptTokens: number; completionTokens: number; totalTokens: number }
       | undefined;
 
-    if (
+    const instantMemText = vectorCtx.instantMemoryHit?.responseMessage || '';
+    const instantMemFilter =
+      isSubstantiveQuery && vectorCtx.instantMemoryHit?.hit && instantMemText
+        ? applySocraticHintOnlyFilter({
+            userMessage: dto.message,
+            responseText: instantMemText,
+            hasQuestionContext,
+            isSocraticTopicHint,
+          })
+        : null;
+
+    const cacheText = cacheResult.responseText || '';
+    const cacheFilter =
+      isSubstantiveQuery && cacheResult.hit && cacheText
+        ? applySocraticHintOnlyFilter({
+            userMessage: dto.message,
+            responseText: cacheText,
+            hasQuestionContext,
+            isSocraticTopicHint,
+          })
+        : null;
+
+    if (injectionScan.blockBeforeModel) {
+      responseMessage = buildInjectionRefusalMessage(dto.subject);
+      responseActions = [];
+      responseEmotion = 'thinking';
+      responseSuggestions = [
+        '💡 Gợi ý phương pháp giải Socratic',
+        '📐 Tóm tắt công thức trọng tâm',
+      ];
+      responseSource = 'SOCRATIC_INJECTION_GUARD';
+    } else if (
       isSubstantiveQuery &&
       vectorCtx.instantMemoryHit?.hit &&
-      vectorCtx.instantMemoryHit.responseMessage &&
-      !vectorCtx.instantMemoryHit.responseMessage.startsWith('Tớ đã nắm được ý của bạn!')
+      instantMemText &&
+      !instantMemText.startsWith('Tớ đã nắm được ý của bạn!') &&
+      !instantMemFilter?.hadSpoiler
     ) {
       isFromCache = true;
       cacheSimilarity = vectorCtx.instantMemoryHit.similarity;
-      responseMessage = vectorCtx.instantMemoryHit.responseMessage;
+      responseMessage = instantMemFilter?.filteredMessage || instantMemText;
       responseActions = vectorCtx.instantMemoryHit.actions || [];
       responseEmotion = vectorCtx.instantMemoryHit.emotion as RobotEmotion | undefined;
       responseSuggestions = vectorCtx.instantMemoryHit.suggestions || [];
@@ -287,23 +441,30 @@ export class AgentController {
     } else if (
       isSubstantiveQuery &&
       cacheResult.hit &&
-      cacheResult.responseText &&
-      !cacheResult.responseText.startsWith('Tớ đã nắm được ý của bạn!')
+      cacheText &&
+      !cacheText.startsWith('Tớ đã nắm được ý của bạn!') &&
+      !cacheFilter?.hadSpoiler
     ) {
       isFromCache = true;
       cacheSimilarity = cacheResult.similarity ?? 1.0;
-      responseMessage = cacheResult.responseText;
+      responseMessage = cacheFilter?.filteredMessage || cacheText;
       responseActions = cacheResult.clientActions || [];
       responseEmotion = (cacheResult as any).emotion;
       responseSuggestions = (cacheResult as any).suggestions || [];
       responseSource = 'SEMANTIC_CACHE';
     } else {
-      // Gửi Context đã nén + Ngữ cảnh đang dang dở (nếu có) qua Gemini
+      // Tuyệt đối không spread dto.context từ client (tránh spoof contextSummary / recalledTurns / interruptedContext)
+      const sanitizedHotWindow = Array.isArray(vectorCtx.hotWindow)
+        ? vectorCtx.hotWindow.filter(
+            (m: any) =>
+              typeof m?.content === 'string' &&
+              !detectPromptInjectionAttempt(m.content).blockBeforeModel,
+          )
+        : [];
       const compactedDto: AgentChatDto = {
         ...dto,
-        history: vectorCtx.hotWindow as any,
+        history: sanitizedHotWindow as any,
         context: {
-          ...(dto.context || {}),
           contextSummary: vectorCtx.contextSummary,
           recalledTurns: vectorCtx.recalledTurns,
           ...(pendingInterruptedContext ? { interruptedContext: pendingInterruptedContext } : {}),
@@ -312,9 +473,15 @@ export class AgentController {
       const bridgeResult = await this.ipcBridgeService.generateAgentResponse(compactedDto, {
         allowRealAi: !isGuest,
       });
-      responseMessage = bridgeResult.message;
+      const bridgeFiltered = applySocraticHintOnlyFilter({
+        userMessage: dto.message,
+        responseText: bridgeResult.message || '',
+        hasQuestionContext,
+        isSocraticTopicHint,
+      });
+      responseMessage = bridgeFiltered.filteredMessage;
       responseActions = bridgeResult.actions || [];
-      responseEmotion = bridgeResult.emotion;
+      responseEmotion = bridgeFiltered.hadSpoiler ? 'thinking' : bridgeResult.emotion;
       responseSuggestions = bridgeResult.suggestions || [];
       exactUsageMetadata = bridgeResult.usageMetadata;
 
@@ -322,10 +489,14 @@ export class AgentController {
         ? responseEmotion
         : inferEmotion(responseMessage, responseActions);
 
-      if (isSubstantiveQuery && !responseMessage.startsWith('Tớ đã nắm được ý của bạn!')) {
+      if (
+        isSubstantiveQuery &&
+        !injectionScan.isInjection &&
+        !responseMessage.startsWith('Tớ đã nắm được ý của bạn!')
+      ) {
         await this.cacheService.saveToCache(
           dto.message,
-          bridgeResult.message,
+          responseMessage,
           bridgeResult.actions,
           dto.subject,
           dto.grade,
@@ -335,6 +506,15 @@ export class AgentController {
         );
       }
     }
+
+    // Bảo vệ lớp cuối trước khi trả về client
+    const finalFilter = applySocraticHintOnlyFilter({
+      userMessage: dto.message,
+      responseText: responseMessage,
+      hasQuestionContext,
+      isSocraticTopicHint,
+    });
+    responseMessage = finalFilter.filteredMessage;
 
     // 5. Đo lường Token tiêu thụ chính xác từ Gemini usageMetadata
     const promptTokens = exactUsageMetadata?.promptTokens ?? this.estimateTokens(dto.message);

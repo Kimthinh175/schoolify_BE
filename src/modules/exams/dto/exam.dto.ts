@@ -204,6 +204,7 @@ export class SubmitExamDto {
   @ApiProperty({
     example: {
       multipleChoices: { "q-101": "ans-1" },
+      multipleChoiceIds: { "q-101": "ans-1" },
       trueFalseAnswers: { "q-102": { "a": true, "b": false, "c": true, "d": false } },
       shortAnswers: { "q-103": "62" }
     }
@@ -211,6 +212,7 @@ export class SubmitExamDto {
   @IsOptional()
   answers?: {
     multipleChoices?: Record<string, string>;
+    multipleChoiceIds?: Record<string, string>;
     trueFalseAnswers?: Record<string, Record<string, boolean>>;
     shortAnswers?: Record<string, string>;
     flaggedIds?: Record<string, boolean>;
@@ -221,6 +223,10 @@ export class SubmitExamDto {
     studentTextAnswer?: string;
     subAnswers?: Record<string, boolean>;
   }>;
+
+  @ApiPropertyOptional({ description: 'Danh sách ID câu hỏi trong đề (để cấp lại lời giải cho câu bỏ trống sau khi nộp bài)' })
+  @IsOptional()
+  questionIds?: string[];
 
   @ApiPropertyOptional({ description: 'Toàn bộ snapshot dữ liệu đề để lưu snapshot_data' })
   @IsOptional()
