@@ -302,6 +302,43 @@ export class ExamsController {
     };
   }
 
+  @Get('points/admin-adjustments')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Dành riêng cho SUPER_ADMIN: Tra cứu nhật ký bù / hoàn Tia Sáng & Ngọc Tri Thức (CSKH) kèm thống kê tổng hợp',
+  })
+  @ApiQuery({ name: 'page', required: false, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, example: 20 })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'userId', required: false })
+  @ApiQuery({ name: 'currency', required: false, enum: ['ALL', 'TIA_SANG', 'NGOC_TRI_THUC'] })
+  @ApiQuery({ name: 'direction', required: false, enum: ['ALL', 'CREDIT', 'DEBIT'] })
+  async getAdminPointAdjustments(
+    @Query('page') page = '1',
+    @Query('limit') limit = '20',
+    @Query('search') search?: string,
+    @Query('userId') userId?: string,
+    @Query('currency') currency?: string,
+    @Query('direction') direction?: string,
+  ) {
+    const data = await this.examsService.getAdminPointAdjustments({
+      page: parseInt(page, 10) || 1,
+      limit: parseInt(limit, 10) || 20,
+      search,
+      userId,
+      currency,
+      direction,
+    });
+    return {
+      success: true,
+      message: 'Lấy nhật ký bù / hoàn điểm CSKH thành công',
+      data,
+    };
+  }
+
   @Get('points/history')
   @ApiOperation({ summary: 'Lịch sử biến động điểm làm đề của học sinh (Phân trang)' })
   @ApiQuery({ name: 'page', required: false, example: 1 })

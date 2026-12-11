@@ -7,6 +7,13 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import {
+  reconcileActiveSubscription,
+  normalizeQueuedPackages,
+  getPackageDisplayName,
+  type PaidPackageTier,
+  type QueuedPackageItem,
+} from '../../common/utils/subscription-queue.util';
 
 @Injectable()
 export class UsersService {
@@ -82,13 +89,27 @@ export class UsersService {
     password?: string;
     role?: 'SUPER_ADMIN' | 'STUDENT';
   }) {
+    const trimmedPhone = data.phone ? String(data.phone).replace(/[\s.-]/g, '').trim() : undefined;
+    if (trimmedPhone) {
+      if (!/^(0|\+84)[0-9]{8,10}$/.test(trimmedPhone)) {
+        throw new BadRequestException('Số điện thoại không đúng định dạng (ví dụ: 0912345678)');
+      }
+      const phoneOwner = await this.prisma.user.findFirst({
+        where: { phone: trimmedPhone },
+        select: { id: true },
+      });
+      if (phoneOwner) {
+        throw new ConflictException('Số điện thoại này đã được sử dụng bởi tài khoản khác');
+      }
+    }
+
     const hashedPassword = await bcrypt.hash(data.password || '123456', 10);
     const isSuperAdmin = data.role === 'SUPER_ADMIN';
 
     const created = await this.create({
       fullname: data.fullname,
       email: data.email,
-      phone: data.phone,
+      phone: trimmedPhone,
       password_hash: hashedPassword,
       role: isSuperAdmin ? SystemRole.SUPER_ADMIN : SystemRole.USER,
       profile_type: 'STUDENT',
@@ -288,11 +309,143 @@ export class UsersService {
     });
   }
 
+  /**
+   * Kiểm tra gói hết hạn & tự động đôn gói đang bảo lưu (queued_packages) lên chạy tiếp,
+   * đồng thời ghi kết quả mới xuống PostgreSQL (student_profile) nếu có thay đổi.
+   */
+  async reconcileAndPersistSubscription(user: any) {
+    const sp = user?.student_profile;
+    if (!sp?.id) return user;
+    const subState = reconcileActiveSubscription(sp);
+    if (!subState.changed) return user;
+    try {
+      const updatedSp = await this.prisma.studentProfile.update({
+        where: { id: sp.id },
+        data: {
+          active_package: subState.active_package,
+          package_expires_at: subState.package_expires_at,
+          queued_packages: subState.queued_packages as any,
+        },
+      });
+      return {
+        ...user,
+        student_profile: updatedSp,
+      };
+    } catch {
+      return {
+        ...user,
+        student_profile: {
+          ...sp,
+          active_package: subState.active_package,
+          package_expires_at: subState.package_expires_at,
+          queued_packages: subState.queued_packages,
+        },
+      };
+    }
+  }
+
+  /**
+   * Cho phép học sinh tự chuyển đổi gói đang kích hoạt sang một trong các gói đang bảo lưu (queued_packages)
+   * mà tài khoản thực sự đang sở hữu. Thời gian còn lại của gói hiện tại sẽ được bảo lưu nguyên vẹn vào queued_packages.
+   */
+  async switchActivePackage(userId: string, targetTierRaw: string) {
+    const targetTier = String(targetTierRaw || '').trim().toUpperCase();
+    if (targetTier !== 'STUDENT_50K' && targetTier !== 'STUDENT_100K') {
+      throw new BadRequestException(
+        'Gói cần chuyển không hợp lệ (chỉ hỗ trợ chuyển giữa các gói trả phí đang sở hữu).',
+      );
+    }
+
+    const user = await this.findById(userId);
+    if (!user || !user.student_profile) {
+      throw new NotFoundException('Không tìm thấy hồ sơ học sinh');
+    }
+
+    const nowMs = Date.now();
+    const reconciled = reconcileActiveSubscription(user.student_profile, nowMs);
+
+    if (reconciled.active_package === targetTier) {
+      const { password_hash, ...sanitized } = await this.reconcileAndPersistSubscription(user);
+      return {
+        switched: false,
+        message: `Bạn đang sử dụng ${getPackageDisplayName(targetTier)}.`,
+        user: this.formatUserItem(sanitized),
+      };
+    }
+
+    const targetIndex = reconciled.queued_packages.findIndex((q) => q.tier === targetTier);
+    if (targetIndex === -1) {
+      throw new BadRequestException(
+        `Tài khoản hiện không có ${getPackageDisplayName(targetTier)} trong danh sách gói bảo lưu.`,
+      );
+    }
+
+    const chosenQueued = reconciled.queued_packages[targetIndex];
+    const nextQueue: QueuedPackageItem[] = reconciled.queued_packages.filter(
+      (_, idx) => idx !== targetIndex,
+    );
+
+    // Bảo lưu toàn bộ thời gian còn lại của gói đang chạy hiện tại (nếu là gói trả phí còn hạn)
+    const prevTier = reconciled.active_package;
+    let prevRemainingMs: number | null = null;
+    if (prevTier === 'STUDENT_50K' || prevTier === 'STUDENT_100K') {
+      prevRemainingMs =
+        reconciled.package_expires_at === null
+          ? null
+          : Math.max(0, reconciled.package_expires_at.getTime() - nowMs);
+      if (prevRemainingMs === null || prevRemainingMs > 0) {
+        nextQueue.push({
+          tier: prevTier as PaidPackageTier,
+          remaining_ms: prevRemainingMs,
+          package_name: getPackageDisplayName(prevTier),
+          paused_at: new Date(nowMs).toISOString(),
+        });
+      }
+    }
+
+    const normalizedNextQueue = normalizeQueuedPackages(nextQueue);
+    const nextExpiresAt =
+      chosenQueued.remaining_ms === null
+        ? null
+        : new Date(nowMs + Math.max(0, chosenQueued.remaining_ms));
+
+    const updatedSp = await this.prisma.studentProfile.update({
+      where: { id: user.student_profile.id },
+      data: {
+        active_package: chosenQueued.tier,
+        package_expires_at: nextExpiresAt,
+        queued_packages: normalizedNextQueue as any,
+      },
+    });
+
+    const { password_hash, ...sanitized } = {
+      ...user,
+      student_profile: updatedSp,
+    };
+
+    const chosenName = chosenQueued.package_name || getPackageDisplayName(chosenQueued.tier);
+    const prevName = getPackageDisplayName(prevTier);
+    const prevDaysText =
+      prevRemainingMs === null
+        ? 'vĩnh viễn'
+        : `${Math.max(1, Math.ceil(prevRemainingMs / (24 * 60 * 60 * 1000)))} ngày`;
+
+    return {
+      switched: true,
+      message:
+        prevTier === 'STUDENT_50K' || prevTier === 'STUDENT_100K'
+          ? `Đã chuyển sang ${chosenName} và bảo lưu ${prevDaysText} của ${prevName}.`
+          : `Đã kích hoạt ${chosenName} thành công.`,
+      user: this.formatUserItem(sanitized),
+    };
+  }
+
   formatUserItem(u: any) {
     const appRole: 'SUPER_ADMIN' | 'STUDENT' =
       u.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STUDENT';
 
     const sp = u.student_profile || null;
+    const subState = reconcileActiveSubscription(sp);
     const schoolName =
       sp?.school_name ||
       (appRole === 'SUPER_ADMIN'
@@ -301,6 +454,16 @@ export class UsersService {
 
     return {
       ...u,
+      ...(sp
+        ? {
+            student_profile: {
+              ...sp,
+              active_package: subState.active_package,
+              package_expires_at: subState.package_expires_at,
+              queued_packages: subState.queued_packages,
+            },
+          }
+        : {}),
       name: u.fullname,
       avatarUrl: u.avatar_url,
       avatar: u.avatar_url,
@@ -322,10 +485,12 @@ export class UsersService {
       examPoints: sp?.exam_points ?? 9,
       last_daily_grant_date: sp?.last_daily_grant_date || null,
       lastDailyGrantDate: sp?.last_daily_grant_date || null,
-      active_package: sp?.active_package || 'FREE',
-      activePackage: sp?.active_package || 'FREE',
-      package_expires_at: sp?.package_expires_at ?? null,
-      packageExpiresAt: sp?.package_expires_at ?? null,
+      active_package: subState.active_package,
+      activePackage: subState.active_package,
+      package_expires_at: subState.package_expires_at,
+      packageExpiresAt: subState.package_expires_at,
+      queued_packages: subState.queued_packages,
+      queuedPackages: subState.queued_packages,
     };
   }
 
@@ -340,7 +505,7 @@ export class UsersService {
     status?: string;
   }) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(200, Math.max(1, Number(query.limit) || 50));
+    const limit = Math.min(500, Math.max(1, Number(query.limit) || 50));
     const skip = (page - 1) * limit;
 
     const where: any = {};

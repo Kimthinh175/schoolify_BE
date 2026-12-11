@@ -213,7 +213,7 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Chưa đăng nhập hoặc token không hợp lệ' })
   async getProfile(@CurrentUser() user: any) {
     return {
-      user: this.authService.sanitizeUser(user),
+      user: await this.authService.getMeProfile(user),
     };
   }
 
