@@ -5,8 +5,12 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHmac } from 'crypto';
-import { BloomLevel, QuestionFormat } from '@prisma/client';
+import { Reflector } from '@nestjs/core';
+import { BloomLevel, QuestionFormat, SystemRole } from '@prisma/client';
+import { ExamsController } from './exams.controller';
 import { ExamsService } from './exams.service';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import { KnowledgeRoadmapService } from './knowledge-roadmap.service';
 import { PrismaService } from '../../database/prisma.service';
 import {
@@ -1204,6 +1208,172 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
         expect(bloomCounts.VAN_DUNG).toBe(6);
         expect(bloomCounts.VAN_DUNG_CAO).toBe(4);
       }
+    });
+  });
+
+  describe('Zero Pre-Submit Answer Exposure & Post-Submit Grading', () => {
+    it('never exposes correctChoice, shortAnswerCorrect, explanation, isAnswer, or isCorrect before submission across any mode', async () => {
+      const sampleRows = [
+        {
+          id: 'q-mcq-1',
+          chapter_id: 1,
+          bloom_level: BloomLevel.NHAN_BIET,
+          topic_tag: 'Hàm số',
+          question_format: QuestionFormat.SINGLE_CHOICE,
+          default_points: 0.25,
+          question: 'Câu MCQ?',
+          explanation: 'Lời giải bí mật',
+          answer: 'A',
+          answers: [
+            { id: 'ans-1', sub_label: 'A', content: 'Opt A', is_answer: true },
+            { id: 'ans-2', sub_label: 'B', content: 'Opt B', is_answer: false },
+          ],
+        },
+        {
+          id: 'q-tf-1',
+          chapter_id: 1,
+          bloom_level: BloomLevel.THONG_HIEU,
+          topic_tag: 'Hàm số',
+          question_format: QuestionFormat.TRUE_FALSE,
+          default_points: 1.0,
+          question: 'Câu Đúng/Sai?',
+          explanation: 'Giải thích TF bí mật',
+          answer: null,
+          answers: [
+            { id: 'tf-a', sub_label: 'a', content: 'Ý a', is_answer: true },
+            { id: 'tf-b', sub_label: 'b', content: 'Ý b', is_answer: false },
+            { id: 'tf-c', sub_label: 'c', content: 'Ý c', is_answer: true },
+            { id: 'tf-d', sub_label: 'd', content: 'Ý d', is_answer: false },
+          ],
+        },
+        {
+          id: 'q-sa-1',
+          chapter_id: 1,
+          bloom_level: BloomLevel.VAN_DUNG,
+          topic_tag: 'Hàm số',
+          question_format: QuestionFormat.SHORT_ANSWER,
+          default_points: 0.5,
+          question: 'Câu trả lời ngắn?',
+          explanation: 'Giải thích SA bí mật',
+          answer: '42',
+          answers: [],
+        },
+      ];
+
+      prisma.question.findMany.mockImplementation(async ({ where }: any) => {
+        if (where?.id?.in) {
+          const set = new Set(where.id.in);
+          return sampleRows.filter((q) => set.has(q.id));
+        }
+        return sampleRows;
+      });
+
+      for (const track of ['STANDARD', 'DGNL_PRACTICE', 'GRADUATION_REVIEW'] as const) {
+        const generated = await service.generateMatrixExam(null, {
+          subject: 'toan-hoc',
+          grade: 12,
+          totalQuestions: 3,
+          examTrack: track,
+        });
+
+        for (const q of generated.questions as any[]) {
+          expect(q.correctChoice).toBeUndefined();
+          expect(q.shortAnswerCorrect).toBeUndefined();
+          expect(q.explanation).toBeUndefined();
+          for (const a of q.answers || []) {
+            expect(a.isAnswer).toBeUndefined();
+            expect(a.is_answer).toBeUndefined();
+          }
+          for (const st of q.statements || []) {
+            expect(st.isCorrect).toBeUndefined();
+          }
+        }
+      }
+
+      const byIds = await service.getQuestionsByIds(['q-mcq-1', 'q-tf-1', 'q-sa-1']);
+      for (const row of byIds as any[]) {
+        expect(row.correctChoice).toBeUndefined();
+        expect(row.shortAnswerCorrect).toBeUndefined();
+        expect(row.explanation).toBeUndefined();
+        for (const st of row.statements || []) {
+          expect(st.isCorrect).toBeUndefined();
+        }
+      }
+    });
+
+    it('restricts GET /exams/questions to SUPER_ADMIN', () => {
+      const reflector = new Reflector();
+      const rolesGuard = new RolesGuard(reflector);
+      const handler = ExamsController.prototype.listQuestions;
+      const roles = reflector.getAllAndOverride(ROLES_KEY, [handler, ExamsController]);
+      expect(roles).toEqual([SystemRole.SUPER_ADMIN]);
+
+      const mockStudentCtx: any = {
+        getHandler: () => handler,
+        getClass: () => ExamsController,
+        switchToHttp: () => ({ getRequest: () => ({ user: { id: 'u1', role: SystemRole.USER } }) }),
+      };
+      expect(() => rolesGuard.canActivate(mockStudentCtx)).toThrow(ForbiddenException);
+    });
+
+    it('grades shuffled MCQ via multipleChoiceIds and hydrates post-submit answers including skipped questions', async () => {
+      const dbQuestions: Record<string, any> = {
+        'q-shuf': {
+          id: 'q-shuf',
+          question_format: QuestionFormat.SINGLE_CHOICE,
+          default_points: 1,
+          explanation: 'Giải thích câu đã đảo',
+          answers: [
+            { id: 'orig-A', sub_label: 'A', content: 'Sai', is_answer: false },
+            { id: 'orig-B', sub_label: 'B', content: 'Đúng', is_answer: true },
+          ],
+        },
+        'q-skip': {
+          id: 'q-skip',
+          question_format: QuestionFormat.SHORT_ANSWER,
+          default_points: 1,
+          answer: '99',
+          explanation: 'Lời giải câu bỏ trống',
+          answers: [],
+        },
+      };
+      prisma.question.findUnique.mockImplementation(async ({ where }: any) => dbQuestions[where.id] || null);
+      prisma.question.findMany.mockResolvedValueOnce([dbQuestions['q-skip']]);
+
+      const preview = await service.gradeExamPreview({
+        questionIds: ['q-shuf', 'q-skip'],
+        answers: {
+          multipleChoices: { 'q-shuf': 'A' }, // Sau khi đảo, đáp án đúng orig-B đang nằm ở vị trí A
+          multipleChoiceIds: { 'q-shuf': 'orig-B' },
+        },
+        snapshotData: {
+          originalExam: {
+            totalQuestions: 2,
+            questions: [
+              {
+                id: 'q-shuf',
+                choices: [
+                  { id: 'orig-B', key: 'A', content: 'Đúng' },
+                  { id: 'orig-A', key: 'B', content: 'Sai' },
+                ],
+              },
+              { id: 'q-skip' },
+            ],
+          },
+        },
+      } as any);
+
+      expect(preview.gradedFromDb).toBe(true);
+      expect(preview.score).toBe(5); // 1/2 câu đúng = 5.0đ
+      const shufDetail = preview.details.find((d: any) => d.questionId === 'q-shuf');
+      expect(shufDetail.isCorrect).toBe(true);
+      expect(shufDetail.correctChoice).toBe('A'); // Khớp đúng chữ cái sau khi đảo
+      expect(shufDetail.explanation).toBe('Giải thích câu đã đảo');
+
+      const skipDetail = preview.details.find((d: any) => d.questionId === 'q-skip');
+      expect(skipDetail.isUnanswered).toBe(true);
+      expect(skipDetail.shortAnswerCorrect).toBe('99');
+      expect(skipDetail.explanation).toBe('Lời giải câu bỏ trống');
     });
   });
 });

@@ -101,4 +101,18 @@ export class CreateForumCommentDto {
   @IsOptional()
   @IsString()
   user_id?: string;
+
+  @ApiPropertyOptional({
+    description: 'Tên hiển thị người bình luận (hỗ trợ đồng bộ chế độ offline)',
+  })
+  @IsOptional()
+  @IsString()
+  authorName?: string;
+
+  @ApiPropertyOptional({
+    description: 'Ảnh đại diện người bình luận (hỗ trợ đồng bộ chế độ offline)',
+  })
+  @IsOptional()
+  @IsString()
+  authorAvatar?: string;
 }

@@ -1253,15 +1253,7 @@ export class ExamsService implements OnModuleInit {
             )
           : q.answers;
 
-        const correctAns = orderedAnswers.find((a) => a.is_answer);
-        const correctChoice = shouldPermuteChoices
-          ? correctAns
-            ? String.fromCharCode(65 + orderedAnswers.indexOf(correctAns))
-            : q.answer || 'A'
-          : correctAns
-            ? correctAns.sub_label || String.fromCharCode(65 + orderedAnswers.indexOf(correctAns))
-            : q.answer || 'A';
-
+        // Tuyệt đối KHÔNG trả bất kỳ trường đáp án / lời giải nào xuống client trước khi nộp bài
         const statements =
           qFormat === QuestionFormat.TRUE_FALSE
             ? q.answers.map((a, aIdx) => ({
@@ -1271,13 +1263,7 @@ export class ExamsService implements OnModuleInit {
                   | 'c'
                   | 'd'),
                 statement: a.content,
-                isCorrect: Boolean(a.is_answer),
               }))
-            : undefined;
-
-        const shortAnswerCorrect =
-          qFormat === QuestionFormat.SHORT_ANSWER
-            ? q.answer || correctAns?.content || ''
             : undefined;
 
         return {
@@ -1294,7 +1280,6 @@ export class ExamsService implements OnModuleInit {
           choicesShuffled: shouldPermuteChoices,
           title: q.title || `Câu ${idx + 1} (${cognitiveTag}): ${topic}`,
           content: q.question,
-          explanation: q.explanation || '',
           points:
             secMeta?.pointsPerQuestion ??
             Number(
@@ -1307,8 +1292,6 @@ export class ExamsService implements OnModuleInit {
             ),
           partIndex: secMeta?.partIndex,
           partTitle: secMeta?.partTitle,
-          correctChoice,
-          shortAnswerCorrect,
           statements,
           answers: orderedAnswers.map((a, aIdx) => ({
             id: a.id,
@@ -1316,7 +1299,6 @@ export class ExamsService implements OnModuleInit {
               ? String.fromCharCode(65 + aIdx)
               : a.sub_label || String.fromCharCode(65 + aIdx),
             content: a.content,
-            isAnswer: a.is_answer,
           })),
         };
       }),
@@ -1950,6 +1932,502 @@ export class ExamsService implements OnModuleInit {
   }
 
   /**
+   * Chuẩn hóa & chấm điểm danh sách đáp án trực tiếp từ PostgreSQL (Anti-Cheat),
+   * đồng thời trả về thông tin đáp án chuẩn + lời giải CHỈ DÙNG SAU KHI NỘP BÀI.
+   */
+  private async gradeSubmittedAnswersFromDb(params: {
+    answers: SubmitExamDto['answers'];
+    questionIds?: string[];
+    snapshotData?: any;
+    callerRole?: string;
+    scoreOverride?: number;
+  }) {
+    const { answers, questionIds, snapshotData, callerRole, scoreOverride } = params;
+
+    const normalizedAnswers: {
+      multipleChoices: Record<string, string>;
+      multipleChoiceIds: Record<string, string>;
+      trueFalseAnswers: Record<string, Record<string, boolean>>;
+      shortAnswers: Record<string, string>;
+    } = {
+      multipleChoices: {},
+      multipleChoiceIds: {},
+      trueFalseAnswers: {},
+      shortAnswers: {},
+    };
+
+    if (Array.isArray(answers)) {
+      for (const item of answers) {
+        if (!item?.questionId) continue;
+        if (item.selectedAnswerId) {
+          normalizedAnswers.multipleChoices[item.questionId] = item.selectedAnswerId;
+        } else if (item.subAnswers && typeof item.subAnswers === 'object') {
+          normalizedAnswers.trueFalseAnswers[item.questionId] = item.subAnswers;
+        } else if (item.textAnswer !== undefined || item.studentTextAnswer !== undefined) {
+          normalizedAnswers.shortAnswers[item.questionId] = String(
+            item.textAnswer ?? item.studentTextAnswer ?? '',
+          );
+        }
+      }
+    } else if (answers && typeof answers === 'object') {
+      normalizedAnswers.multipleChoices = { ...(answers.multipleChoices || {}) };
+      normalizedAnswers.multipleChoiceIds = { ...((answers as any).multipleChoiceIds || {}) };
+      normalizedAnswers.trueFalseAnswers = { ...(answers.trueFalseAnswers || {}) };
+      normalizedAnswers.shortAnswers = { ...(answers.shortAnswers || {}) };
+    }
+
+    // Map lựa chọn mà client đã nhìn thấy (hỗ trợ đảo đáp án chính xác khi đã ẩn isAnswer trước lúc nộp)
+    const snapshotChoicesByQId = new Map<string, Array<{ id?: string; key: string }>>();
+    const snapOrigQuestions: any[] = Array.isArray(snapshotData?.originalExam?.questions)
+      ? snapshotData.originalExam.questions
+      : [];
+    for (const sq of snapOrigQuestions) {
+      if (sq?.id && Array.isArray(sq.choices)) {
+        snapshotChoicesByQId.set(
+          String(sq.id),
+          sq.choices.map((c: any) => ({ id: c?.id, key: String(c?.key || '').toUpperCase() })),
+        );
+      }
+    }
+    if (snapshotData?.questionChoices && typeof snapshotData.questionChoices === 'object') {
+      for (const [qId, list] of Object.entries(snapshotData.questionChoices)) {
+        if (Array.isArray(list) && !snapshotChoicesByQId.has(qId)) {
+          snapshotChoicesByQId.set(
+            qId,
+            list.map((c: any) => ({ id: c?.id, key: String(c?.key || '').toUpperCase() })),
+          );
+        }
+      }
+    }
+
+    const resolveChoiceKeyForAnswer = (
+      qId: string,
+      answersList: any[],
+      correctAns: any,
+      fallbackAnswerText?: string | null,
+    ): string => {
+      if (!correctAns) {
+        return String(fallbackAnswerText || 'A').toUpperCase();
+      }
+      const snapChoices = snapshotChoicesByQId.get(qId);
+      if (snapChoices && snapChoices.length > 0) {
+        const matched = snapChoices.find((c) => c.id && c.id === correctAns.id);
+        if (matched?.key) return matched.key;
+      }
+      const idx = answersList.indexOf(correctAns);
+      return String(
+        correctAns.sub_label || (idx >= 0 ? String.fromCharCode(65 + idx) : fallbackAnswerText || 'A'),
+      ).toUpperCase();
+    };
+
+    const buildStatementsForPostSubmit = (answersList: any[]) =>
+      answersList.map((a, idx) => ({
+        subId: ((a.sub_label || ['a', 'b', 'c', 'd'][idx] || 'a').toLowerCase() as
+          | 'a'
+          | 'b'
+          | 'c'
+          | 'd'),
+        statement: a.content || '',
+        isCorrect: Boolean(a.is_answer),
+        explanation: a.explain || undefined,
+      }));
+
+    let correctCount = 0;
+    let wrongCount = 0;
+    const details: any[] = [];
+    const seenQuestionIds = new Set<string>();
+
+    // 1. Chấm trắc nghiệm 1 đáp án (SINGLE_CHOICE) & Nhiều đáp án (MULTIPLE_CHOICE)
+    const allMcqIds = Array.from(
+      new Set([
+        ...Object.keys(normalizedAnswers.multipleChoices),
+        ...Object.keys(normalizedAnswers.multipleChoiceIds),
+      ]),
+    );
+    for (const qId of allMcqIds) {
+      const ansKeyOrId = normalizedAnswers.multipleChoices[qId] || '';
+      const explicitChoiceId = normalizedAnswers.multipleChoiceIds[qId] || '';
+      const question = await this.prisma.question.findUnique({
+        where: { id: qId },
+        include: { answers: true },
+      });
+
+      if (question) {
+        seenQuestionIds.add(qId);
+        const correctChoices = question.answers.filter((a) => a.is_answer);
+        const snapChoices = snapshotChoicesByQId.get(qId);
+        let isCorrect = false;
+        if (question.question_format === QuestionFormat.MULTI_CHOICE && correctChoices.length > 1) {
+          const rawTokens = String(explicitChoiceId || ansKeyOrId || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const resolvedTokens = rawTokens.map((tok) => {
+            if (snapChoices) {
+              const found = snapChoices.find((c) => c.key === tok.toUpperCase());
+              if (found?.id) return found.id;
+            }
+            return tok;
+          });
+          const expectedIds = new Set(correctChoices.map((a) => a.id));
+          const expectedLabels = new Set(correctChoices.map((a) => a.sub_label).filter(Boolean));
+          isCorrect =
+            resolvedTokens.length === correctChoices.length &&
+            (resolvedTokens.every((t) => expectedIds.has(t)) ||
+              rawTokens.every((t) => expectedLabels.has(t)));
+        } else {
+          const correctAns = correctChoices[0];
+          let resolvedSelectedId = explicitChoiceId;
+          if (!resolvedSelectedId && snapChoices && ansKeyOrId) {
+            const matchedSnap = snapChoices.find(
+              (c) => c.key === String(ansKeyOrId).trim().toUpperCase(),
+            );
+            if (matchedSnap?.id) {
+              resolvedSelectedId = matchedSnap.id;
+            }
+          }
+          isCorrect = Boolean(
+            correctAns &&
+              (correctAns.id === resolvedSelectedId ||
+                correctAns.id === ansKeyOrId ||
+                (Boolean(correctAns.sub_label) &&
+                  !explicitChoiceId &&
+                  !snapChoices?.some((c) => c.id) &&
+                  correctAns.sub_label === ansKeyOrId)),
+          );
+        }
+        if (isCorrect) correctCount++;
+        else wrongCount++;
+
+        const correctChoiceKey = resolveChoiceKeyForAnswer(
+          qId,
+          question.answers,
+          correctChoices[0],
+          question.answer,
+        );
+        const maxWeight = Number(question.default_points || 0.25);
+        details.push({
+          questionId: qId,
+          questionFormat: question.question_format || 'SINGLE_CHOICE',
+          bloomLevel: question.bloom_level || 'THONG_HIEU',
+          chapterId: question.chapter_id || 1,
+          topicTag:
+            question.topic_tag ||
+            this.mapChapterToTopic(question.chapter_id, question.subject),
+          trapTag:
+            question.trap_tag ||
+            this.getTrapTagByContext(question.bloom_level, question.subject),
+          isCorrect,
+          pointsEarned: isCorrect ? maxWeight : 0,
+          maxPoints: maxWeight,
+          selectedAnswerId: explicitChoiceId || ansKeyOrId,
+          correctAnswerId: correctChoices.map((a) => a.id).join(',') || null,
+          correctChoice: correctChoiceKey,
+          explanation: question.explanation || '',
+        });
+      }
+    }
+
+    // 2. Chấm câu hỏi Đúng/Sai 4 ý (TRUE_FALSE)
+    for (const [qId, subMap] of Object.entries(normalizedAnswers.trueFalseAnswers)) {
+      const question = await this.prisma.question.findUnique({
+        where: { id: qId },
+        include: { answers: true },
+      });
+
+      if (question && subMap && typeof subMap === 'object') {
+        seenQuestionIds.add(qId);
+        let matchedSubCount = 0;
+        for (const ans of question.answers) {
+          const key = ans.sub_label || ans.id;
+          if (key && subMap[key] !== undefined && Boolean(subMap[key]) === Boolean(ans.is_answer)) {
+            matchedSubCount++;
+          }
+        }
+        const isAllCorrect = matchedSubCount === 4 && question.answers.length > 0;
+        if (isAllCorrect) correctCount++;
+        else wrongCount++;
+
+        const tfPointsMap: Record<number, number> = { 0: 0, 1: 0.1, 2: 0.25, 3: 0.5, 4: 1.0 };
+        const earned = tfPointsMap[matchedSubCount] ?? 0;
+        details.push({
+          questionId: qId,
+          questionFormat: 'TRUE_FALSE',
+          bloomLevel: question.bloom_level || 'THONG_HIEU',
+          chapterId: question.chapter_id || 1,
+          topicTag:
+            question.topic_tag ||
+            this.mapChapterToTopic(question.chapter_id, question.subject),
+          trapTag:
+            question.trap_tag ||
+            this.getTrapTagByContext(question.bloom_level, question.subject),
+          isCorrect: isAllCorrect,
+          matchedSubCount,
+          pointsEarned: earned,
+          maxPoints: 1.0,
+          subAnswers: subMap,
+          statements: buildStatementsForPostSubmit(question.answers),
+          explanation: question.explanation || '',
+        });
+      }
+    }
+
+    // 3. Chấm câu hỏi Trả lời ngắn / Điền số (SHORT_ANSWER)
+    const normalizeShortValue = (val: unknown) =>
+      String(val ?? '')
+        .trim()
+        .replace(',', '.')
+        .toLowerCase();
+
+    const textEntries = Object.entries(normalizedAnswers.shortAnswers);
+    for (const [qId, studentText] of textEntries) {
+      const question = await this.prisma.question.findUnique({
+        where: { id: qId },
+        include: { answers: true },
+      });
+
+      if (question) {
+        seenQuestionIds.add(qId);
+        const rawExpected =
+          question.answer || question.answers.find((a) => a.is_answer)?.content || '';
+        const expected = normalizeShortValue(rawExpected);
+        const actual = normalizeShortValue(studentText);
+        const isCorrect = expected.length > 0 && actual === expected;
+        if (isCorrect) correctCount++;
+        else wrongCount++;
+
+        const maxWeight = Number(question.default_points || 0.5);
+        details.push({
+          questionId: qId,
+          questionFormat: question.question_format || 'SHORT_ANSWER',
+          bloomLevel: question.bloom_level || 'THONG_HIEU',
+          chapterId: question.chapter_id || 1,
+          topicTag:
+            question.topic_tag ||
+            this.mapChapterToTopic(question.chapter_id, question.subject),
+          trapTag:
+            question.trap_tag ||
+            this.getTrapTagByContext(question.bloom_level, question.subject),
+          isCorrect,
+          pointsEarned: isCorrect ? maxWeight : 0,
+          maxPoints: maxWeight,
+          studentTextAnswer: studentText,
+          expectedAnswer: rawExpected || null,
+          shortAnswerCorrect: rawExpected || '',
+          explanation: question.explanation || '',
+        });
+      }
+    }
+
+    // 4. Bổ sung đáp án & lời giải SAU KHI NỘP BÀI cho các câu học sinh bỏ trống (không trả lời)
+    const declaredQuestionIds = Array.from(
+      new Set(
+        [
+          ...(Array.isArray(questionIds) ? questionIds : []),
+          ...snapOrigQuestions.map((sq: any) => String(sq?.id || '')).filter(Boolean),
+        ].filter(Boolean),
+      ),
+    );
+    const missingQuestionIds = declaredQuestionIds.filter((id) => !seenQuestionIds.has(id));
+    if (missingQuestionIds.length > 0) {
+      const missingRows = await this.prisma.question.findMany({
+        where: { id: { in: missingQuestionIds } },
+        include: { answers: true },
+      });
+      for (const question of missingRows) {
+        seenQuestionIds.add(question.id);
+        wrongCount++;
+        const qFormat = question.question_format || QuestionFormat.SINGLE_CHOICE;
+        const maxWeight = Number(
+          question.default_points ||
+            (qFormat === QuestionFormat.TRUE_FALSE
+              ? 1.0
+              : qFormat === QuestionFormat.SHORT_ANSWER
+                ? 0.5
+                : 0.25),
+        );
+        const correctChoices = question.answers.filter((a) => a.is_answer);
+        const rawExpectedShort =
+          question.answer || question.answers.find((a) => a.is_answer)?.content || '';
+
+        details.push({
+          questionId: question.id,
+          questionFormat: qFormat,
+          bloomLevel: question.bloom_level || 'THONG_HIEU',
+          chapterId: question.chapter_id || 1,
+          topicTag:
+            question.topic_tag ||
+            this.mapChapterToTopic(question.chapter_id, question.subject),
+          trapTag:
+            question.trap_tag ||
+            this.getTrapTagByContext(question.bloom_level, question.subject),
+          isCorrect: false,
+          isUnanswered: true,
+          pointsEarned: 0,
+          maxPoints: maxWeight,
+          correctAnswerId: correctChoices.map((a) => a.id).join(',') || null,
+          correctChoice:
+            qFormat === QuestionFormat.SINGLE_CHOICE || qFormat === QuestionFormat.MULTI_CHOICE
+              ? resolveChoiceKeyForAnswer(
+                  question.id,
+                  question.answers,
+                  correctChoices[0],
+                  question.answer,
+                )
+              : undefined,
+          statements:
+            qFormat === QuestionFormat.TRUE_FALSE
+              ? buildStatementsForPostSubmit(question.answers)
+              : undefined,
+          shortAnswerCorrect:
+            qFormat === QuestionFormat.SHORT_ANSWER ? rawExpectedShort : undefined,
+          explanation: question.explanation || '',
+        });
+      }
+    }
+
+    // Nếu câu hỏi đến từ đề cục bộ chưa đồng bộ vào bảng questions, KHÔNG tự gán đúng 100% đáp án
+    if (correctCount === 0 && wrongCount === 0) {
+      const snapOrig = snapshotData?.originalExam || snapshotData;
+      if (snapOrig && typeof snapOrig.correctCount === 'number') {
+        const declaredTotal = Math.max(1, Number(snapOrig.totalQuestions || 1));
+        correctCount = Math.max(0, Math.min(declaredTotal, Number(snapOrig.correctCount)));
+        wrongCount = Math.max(0, declaredTotal - correctCount);
+      } else {
+        const totalSubmittedCount =
+          Object.keys(normalizedAnswers.multipleChoices).length +
+          Object.keys(normalizedAnswers.trueFalseAnswers).length +
+          Object.keys(normalizedAnswers.shortAnswers).length;
+        correctCount = 0;
+        wrongCount = totalSubmittedCount;
+      }
+    }
+
+    const totalQuestions = Math.max(
+      1,
+      Number(
+        snapshotData?.originalExam?.totalQuestions ||
+          snapshotData?.totalQuestions ||
+          declaredQuestionIds.length ||
+          0,
+      ) || correctCount + wrongCount,
+    );
+
+    const normalizedCallerRole = String(callerRole || '').toUpperCase();
+    const isAdminCaller = normalizedCallerRole === 'SUPER_ADMIN' || normalizedCallerRole === 'ADMIN';
+
+    // Anti-Cheat: Chấm điểm thực tế từ cơ sở dữ liệu (hỗ trợ cộng điểm thành phần câu Đúng/Sai GDPT 2018)
+    const gradedFromDb = details.length > 0;
+    let score = 0;
+
+    if (gradedFromDb) {
+      const hasTrueFalse = details.some((d) => d.questionFormat === 'TRUE_FALSE');
+      const hasMixedWeights =
+        hasTrueFalse ||
+        details.some(
+          (d) =>
+            Math.abs(Number(d.maxPoints || 0) - Number(details[0]?.maxPoints || 0)) > 0.001,
+        );
+      if (hasMixedWeights) {
+        const totalEarned = details.reduce((s, d) => s + Number(d.pointsEarned || 0), 0);
+        const snapshotSumMax =
+          snapOrigQuestions.length === totalQuestions
+            ? snapOrigQuestions.reduce(
+                (s: number, sq: any) =>
+                  s +
+                  Number(
+                    sq?.score ??
+                      sq?.points ??
+                      (sq?.type === 'TRUE_FALSE' ? 1.0 : sq?.type === 'SHORT_ANSWER' ? 0.5 : 0.25),
+                  ),
+                0,
+              )
+            : 0;
+        const avgMax =
+          details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) / Math.max(1, details.length);
+        const totalMax =
+          snapshotSumMax > 0
+            ? snapshotSumMax
+            : details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
+              Math.max(0, totalQuestions - details.length) * avgMax;
+        score = totalMax > 0 ? Number(Math.min(10, (totalEarned / totalMax) * 10).toFixed(2)) : 0;
+      } else {
+        score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
+      }
+      if (
+        isAdminCaller &&
+        scoreOverride !== undefined &&
+        scoreOverride !== null &&
+        !Number.isNaN(Number(scoreOverride))
+      ) {
+        score = Math.max(0, Math.min(10, Number(Number(scoreOverride).toFixed(2))));
+      }
+    } else {
+      if (
+        isAdminCaller &&
+        scoreOverride !== undefined &&
+        scoreOverride !== null &&
+        !Number.isNaN(Number(scoreOverride))
+      ) {
+        score = Math.max(0, Math.min(10, Number(Number(scoreOverride).toFixed(2))));
+      } else if (
+        snapshotData?.originalExam &&
+        typeof snapshotData.originalExam.finalScore === 'number'
+      ) {
+        score = Math.max(0, Math.min(10, Number(Number(snapshotData.originalExam.finalScore).toFixed(2))));
+      } else if (snapshotData && typeof snapshotData.score === 'number') {
+        score = Math.max(0, Math.min(10, Number(Number(snapshotData.score).toFixed(2))));
+      }
+    }
+
+    return {
+      normalizedAnswers,
+      details,
+      correctCount,
+      wrongCount,
+      totalQuestions,
+      gradedFromDb,
+      score,
+    };
+  }
+
+  /**
+   * Chấm điểm bài thi sau khi nộp dành cho Khách chưa đăng nhập / Bài test chẩn đoán (read-only, không cộng Ngọc).
+   */
+  async gradeExamPreview(dto: SubmitExamDto) {
+    const answersObj: any = dto?.answers || {};
+    const answeredCount = Array.isArray(dto?.answers)
+      ? dto.answers.length
+      : Object.keys(answersObj.multipleChoices || {}).length +
+        Object.keys(answersObj.multipleChoiceIds || {}).length +
+        Object.keys(answersObj.trueFalseAnswers || {}).length +
+        Object.keys(answersObj.shortAnswers || {}).length;
+
+    const qIdCount = Array.isArray(dto?.questionIds) ? dto.questionIds.length : 0;
+    if (answeredCount === 0 && qIdCount <= 1) {
+      throw new BadRequestException(
+        'Vui lòng hoàn thành và nộp bài thi trước khi xem kết quả & lời giải chi tiết.',
+      );
+    }
+
+    const graded = await this.gradeSubmittedAnswersFromDb({
+      answers: dto?.answers,
+      questionIds: dto?.questionIds,
+      snapshotData: dto?.snapshotData,
+    });
+
+    return {
+      gradedFromDb: graded.gradedFromDb,
+      score: graded.score,
+      maxScore: 10.0,
+      correctCount: graded.correctCount,
+      wrongCount: graded.wrongCount,
+      totalQuestions: graded.totalQuestions,
+      details: graded.details,
+    };
+  }
+
+  /**
    * Nộp bài thi, chấm điểm, sinh mã bảo mật attemptToken (CSPRNG att_[a-f0-9]{32}),
    * lưu ExamSubmission và tự động cộng/trừ điểm làm đề
    * (< 5đ: -1đ | 5 - 8.5đ: 0đ | 8.5 - 9.9đ: +1đ | 10đ: +2đ)
@@ -1964,6 +2442,7 @@ export class ExamsService implements OnModuleInit {
       grade,
       timeSpentSeconds,
       answers,
+      questionIds,
       snapshotData,
       level,
       scoreOverride,
@@ -2031,263 +2510,21 @@ export class ExamsService implements OnModuleInit {
       clientAttemptToken || snapshotData?.attemptToken,
     );
 
-    // Chuẩn hóa cấu trúc answers (hỗ trợ cả Object { multipleChoices, trueFalseAnswers, shortAnswers } và Array)
-    const normalizedAnswers: {
-      multipleChoices: Record<string, string>;
-      trueFalseAnswers: Record<string, Record<string, boolean>>;
-      shortAnswers: Record<string, string>;
-    } = {
-      multipleChoices: {},
-      trueFalseAnswers: {},
-      shortAnswers: {},
-    };
-
-    if (Array.isArray(answers)) {
-      for (const item of answers) {
-        if (!item?.questionId) continue;
-        if (item.selectedAnswerId) {
-          normalizedAnswers.multipleChoices[item.questionId] = item.selectedAnswerId;
-        } else if (item.subAnswers && typeof item.subAnswers === 'object') {
-          normalizedAnswers.trueFalseAnswers[item.questionId] = item.subAnswers;
-        } else if (item.textAnswer !== undefined || item.studentTextAnswer !== undefined) {
-          normalizedAnswers.shortAnswers[item.questionId] = String(
-            item.textAnswer ?? item.studentTextAnswer ?? '',
-          );
-        }
-      }
-    } else if (answers && typeof answers === 'object') {
-      normalizedAnswers.multipleChoices = { ...(answers.multipleChoices || {}) };
-      normalizedAnswers.trueFalseAnswers = { ...(answers.trueFalseAnswers || {}) };
-      normalizedAnswers.shortAnswers = { ...(answers.shortAnswers || {}) };
-    }
-
-    // Chấm điểm chi tiết
-    let correctCount = 0;
-    let wrongCount = 0;
-    const details: any[] = [];
-
-    // 1. Chấm trắc nghiệm 1 đáp án (SINGLE_CHOICE) & Nhiều đáp án (MULTIPLE_CHOICE)
-    for (const [qId, ansId] of Object.entries(normalizedAnswers.multipleChoices)) {
-      const question = await this.prisma.question.findUnique({
-        where: { id: qId },
-        include: { answers: true },
-      });
-
-      if (question) {
-        const correctChoices = question.answers.filter((a) => a.is_answer);
-        let isCorrect = false;
-        if (question.question_format === QuestionFormat.MULTI_CHOICE && correctChoices.length > 1) {
-          const selectedTokens = String(ansId || '')
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean);
-          const expectedIds = new Set(correctChoices.map((a) => a.id));
-          const expectedLabels = new Set(correctChoices.map((a) => a.sub_label).filter(Boolean));
-          isCorrect =
-            selectedTokens.length === correctChoices.length &&
-            (selectedTokens.every((t) => expectedIds.has(t)) ||
-              selectedTokens.every((t) => expectedLabels.has(t)));
-        } else {
-          const correctAns = correctChoices[0];
-          isCorrect = Boolean(
-            correctAns && (correctAns.id === ansId || correctAns.sub_label === ansId),
-          );
-        }
-        if (isCorrect) correctCount++;
-        else wrongCount++;
-
-        const maxWeight = Number(question.default_points || 0.25);
-        details.push({
-          questionId: qId,
-          questionFormat: question.question_format || 'SINGLE_CHOICE',
-          bloomLevel: question.bloom_level || 'THONG_HIEU',
-          chapterId: question.chapter_id || 1,
-          topicTag:
-            question.topic_tag ||
-            this.mapChapterToTopic(question.chapter_id, question.subject),
-          trapTag:
-            question.trap_tag ||
-            this.getTrapTagByContext(question.bloom_level, question.subject),
-          isCorrect,
-          pointsEarned: isCorrect ? maxWeight : 0,
-          maxPoints: maxWeight,
-          selectedAnswerId: ansId,
-          correctAnswerId: correctChoices.map((a) => a.id).join(',') || null,
-          explanation: question.explanation,
-        });
-      }
-    }
-
-    // 2. Chấm câu hỏi Đúng/Sai 4 ý (TRUE_FALSE)
-    for (const [qId, subMap] of Object.entries(normalizedAnswers.trueFalseAnswers)) {
-      const question = await this.prisma.question.findUnique({
-        where: { id: qId },
-        include: { answers: true },
-      });
-
-      if (question && subMap && typeof subMap === 'object') {
-        let matchedSubCount = 0;
-        for (const ans of question.answers) {
-          const key = ans.sub_label || ans.id;
-          if (key && subMap[key] !== undefined && Boolean(subMap[key]) === Boolean(ans.is_answer)) {
-            matchedSubCount++;
-          }
-        }
-        const isAllCorrect = matchedSubCount === 4 && question.answers.length > 0;
-        if (isAllCorrect) correctCount++;
-        else wrongCount++;
-
-        const tfPointsMap: Record<number, number> = { 0: 0, 1: 0.1, 2: 0.25, 3: 0.5, 4: 1.0 };
-        const earned = tfPointsMap[matchedSubCount] ?? 0;
-        details.push({
-          questionId: qId,
-          questionFormat: 'TRUE_FALSE',
-          bloomLevel: question.bloom_level || 'THONG_HIEU',
-          chapterId: question.chapter_id || 1,
-          topicTag:
-            question.topic_tag ||
-            this.mapChapterToTopic(question.chapter_id, question.subject),
-          trapTag:
-            question.trap_tag ||
-            this.getTrapTagByContext(question.bloom_level, question.subject),
-          isCorrect: isAllCorrect,
-          matchedSubCount,
-          pointsEarned: earned,
-          maxPoints: 1.0,
-          subAnswers: subMap,
-          explanation: question.explanation,
-        });
-      }
-    }
-
-    // 3. Chấm câu hỏi Trả lời ngắn / Điền số (SHORT_ANSWER)
-    const textEntries = Object.entries(normalizedAnswers.shortAnswers);
-    for (const [qId, studentText] of textEntries) {
-      const question = await this.prisma.question.findUnique({
-        where: { id: qId },
-        include: { answers: true },
-      });
-
-      if (question) {
-        const expected = (
-          question.answer ||
-          question.answers.find((a) => a.is_answer)?.content ||
-          ''
-        )
-          .trim()
-          .toLowerCase();
-        const actual = String(studentText || '')
-          .trim()
-          .toLowerCase();
-        const isCorrect = expected.length > 0 && actual === expected;
-        if (isCorrect) correctCount++;
-        else wrongCount++;
-
-        const maxWeight = Number(question.default_points || 0.5);
-        details.push({
-          questionId: qId,
-          questionFormat: question.question_format || 'SHORT_ANSWER',
-          bloomLevel: question.bloom_level || 'THONG_HIEU',
-          chapterId: question.chapter_id || 1,
-          topicTag:
-            question.topic_tag ||
-            this.mapChapterToTopic(question.chapter_id, question.subject),
-          trapTag:
-            question.trap_tag ||
-            this.getTrapTagByContext(question.bloom_level, question.subject),
-          isCorrect,
-          pointsEarned: isCorrect ? maxWeight : 0,
-          maxPoints: maxWeight,
-          studentTextAnswer: studentText,
-          expectedAnswer: question.answer || null,
-          explanation: question.explanation,
-        });
-      }
-    }
-
-    // Nếu câu hỏi đến từ đề cục bộ chưa đồng bộ vào bảng questions, KHÔNG tự gán đúng 100% đáp án
-    if (correctCount === 0 && wrongCount === 0) {
-      const snapOrig = snapshotData?.originalExam || snapshotData;
-      if (snapOrig && typeof snapOrig.correctCount === 'number') {
-        const declaredTotal = Math.max(1, Number(snapOrig.totalQuestions || 1));
-        correctCount = Math.max(0, Math.min(declaredTotal, Number(snapOrig.correctCount)));
-        wrongCount = Math.max(0, declaredTotal - correctCount);
-      } else {
-        const totalSubmittedCount =
-          Object.keys(normalizedAnswers.multipleChoices).length +
-          Object.keys(normalizedAnswers.trueFalseAnswers).length +
-          Object.keys(normalizedAnswers.shortAnswers).length;
-        correctCount = 0;
-        wrongCount = totalSubmittedCount;
-      }
-    }
-
-    const totalQuestions = Math.max(
-      1,
-      Number(snapshotData?.originalExam?.totalQuestions || snapshotData?.totalQuestions || 0) ||
-        correctCount + wrongCount,
-    );
-
-    const normalizedCallerRole = String(callerRole || (studentProfile as any)?.role || '').toUpperCase();
-    const isAdminCaller = normalizedCallerRole === 'SUPER_ADMIN' || normalizedCallerRole === 'ADMIN';
-
-    // Anti-Cheat: Chấm điểm thực tế từ cơ sở dữ liệu (hỗ trợ cộng điểm thành phần câu Đúng/Sai GDPT 2018)
-    const gradedFromDb = details.length > 0;
-    let score = 0;
-
-    if (gradedFromDb) {
-      const hasTrueFalse = details.some((d) => d.questionFormat === 'TRUE_FALSE');
-      const hasMixedWeights =
-        hasTrueFalse ||
-        details.some(
-          (d) =>
-            Math.abs(Number(d.maxPoints || 0) - Number(details[0]?.maxPoints || 0)) > 0.001,
-        );
-      if (hasMixedWeights) {
-        const totalEarned = details.reduce((s, d) => s + Number(d.pointsEarned || 0), 0);
-        const snapQuestions = Array.isArray(snapshotData?.originalExam?.questions)
-          ? snapshotData.originalExam.questions
-          : null;
-        const snapshotSumMax =
-          snapQuestions && snapQuestions.length === totalQuestions
-            ? snapQuestions.reduce(
-                (s: number, sq: any) =>
-                  s +
-                  Number(
-                    sq?.score ??
-                      sq?.points ??
-                      (sq?.type === 'TRUE_FALSE' ? 1.0 : sq?.type === 'SHORT_ANSWER' ? 0.5 : 0.25),
-                  ),
-                0,
-              )
-            : 0;
-        const avgMax =
-          details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) / Math.max(1, details.length);
-        const totalMax =
-          snapshotSumMax > 0
-            ? snapshotSumMax
-            : details.reduce((s, d) => s + Number(d.maxPoints || 1), 0) +
-              Math.max(0, totalQuestions - details.length) * avgMax;
-        score = totalMax > 0 ? Number(Math.min(10, (totalEarned / totalMax) * 10).toFixed(2)) : 0;
-      } else {
-        score = Number(((correctCount / totalQuestions) * 10).toFixed(2));
-      }
-      if (isAdminCaller && scoreOverride !== undefined && scoreOverride !== null && !Number.isNaN(Number(scoreOverride))) {
-        score = Math.max(0, Math.min(10, Number(Number(scoreOverride).toFixed(2))));
-      }
-    } else {
-      // Đề cục bộ chưa có câu hỏi trong DB: chỉ Admin mới được override; student dùng điểm snapshot hợp lệ nhưng KHÔNG thưởng Ngọc
-      if (isAdminCaller && scoreOverride !== undefined && scoreOverride !== null && !Number.isNaN(Number(scoreOverride))) {
-        score = Math.max(0, Math.min(10, Number(Number(scoreOverride).toFixed(2))));
-      } else if (
-        snapshotData?.originalExam &&
-        typeof snapshotData.originalExam.finalScore === 'number'
-      ) {
-        score = Math.max(0, Math.min(10, Number(Number(snapshotData.originalExam.finalScore).toFixed(2))));
-      } else if (snapshotData && typeof snapshotData.score === 'number') {
-        score = Math.max(0, Math.min(10, Number(Number(snapshotData.score).toFixed(2))));
-      }
-    }
+    const {
+      normalizedAnswers,
+      details,
+      correctCount,
+      wrongCount,
+      totalQuestions,
+      gradedFromDb,
+      score,
+    } = await this.gradeSubmittedAnswersFromDb({
+      answers,
+      questionIds,
+      snapshotData,
+      callerRole: callerRole || (studentProfile as any)?.role,
+      scoreOverride,
+    });
 
     const resolvedSubjectSlug = (
       subjectSlug ||
@@ -2400,8 +2637,40 @@ export class ExamsService implements OnModuleInit {
       });
     }
 
+    const detailsByQuestionId = new Map<string, any>(
+      details.map((d) => [String(d.questionId), d]),
+    );
+    const hydratedOriginalExam =
+      snapshotData?.originalExam && typeof snapshotData.originalExam === 'object'
+        ? {
+            ...snapshotData.originalExam,
+            finalScore: gradedFromDb ? score : snapshotData.originalExam.finalScore,
+            correctCount: gradedFromDb ? correctCount : snapshotData.originalExam.correctCount,
+            wrongCount: gradedFromDb ? wrongCount : snapshotData.originalExam.wrongCount,
+            questions: Array.isArray(snapshotData.originalExam.questions)
+              ? snapshotData.originalExam.questions.map((q: any) => {
+                  const d = detailsByQuestionId.get(String(q?.id));
+                  if (!d) return q;
+                  return {
+                    ...q,
+                    ...(d.correctChoice ? { correctChoice: d.correctChoice } : {}),
+                    ...(d.statements ? { statements: d.statements } : {}),
+                    ...(d.shortAnswerCorrect !== undefined
+                      ? { shortAnswerCorrect: d.shortAnswerCorrect }
+                      : {}),
+                    ...(d.explanation ? { explanation: d.explanation } : {}),
+                  };
+                })
+              : snapshotData.originalExam.questions,
+            wrongQuestionIds: gradedFromDb
+              ? details.filter((d) => !d.isCorrect).map((d) => d.questionId)
+              : snapshotData.originalExam.wrongQuestionIds,
+          }
+        : snapshotData?.originalExam;
+
     const enrichedSnapshotData = {
       ...(snapshotData || {}),
+      ...(hydratedOriginalExam ? { originalExam: hydratedOriginalExam } : {}),
       attemptToken,
       userId: ownerUserId,
       sessionId: resolvedSessionId,
@@ -2920,14 +3189,11 @@ export class ExamsService implements OnModuleInit {
 
     return rows.map((q) => {
       const qFormat = q.question_format || QuestionFormat.SINGLE_CHOICE;
-      const correctAns = q.answers.find((a) => a.is_answer);
-      const correctChoice = correctAns
-        ? (correctAns.sub_label || String.fromCharCode(65 + q.answers.indexOf(correctAns)))
-        : q.answer || 'A';
 
       const choices =
         qFormat === QuestionFormat.SINGLE_CHOICE || qFormat === QuestionFormat.MULTI_CHOICE
           ? q.answers.map((a, idx) => ({
+              id: a.id,
               key: ((a.sub_label || String.fromCharCode(65 + idx)).toUpperCase() as
                 | 'A'
                 | 'B'
@@ -2946,27 +3212,19 @@ export class ExamsService implements OnModuleInit {
                 | 'c'
                 | 'd'),
               statement: a.content,
-              isCorrect: Boolean(a.is_answer),
             }))
           : undefined;
 
-      const shortAnswerCorrect =
-        qFormat === QuestionFormat.SHORT_ANSWER
-          ? q.answer || correctAns?.content || ''
-          : undefined;
-
+      // Không tiết lộ đáp án/lời giải khi đồng bộ đề đang làm
       return {
         id: q.id,
         title: q.title,
         content: q.question,
-        explanation: q.explanation,
         topicTag: q.topic_tag,
         trapTag: q.trap_tag,
         questionFormat: qFormat,
-        correctChoice,
         choices,
         statements,
-        shortAnswerCorrect,
       };
     });
   }
@@ -3378,10 +3636,10 @@ export class ExamsService implements OnModuleInit {
   getExamPointsRules() {
     return {
       dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
-      resetPolicy: 'ACCUMULATE_VIA_DAILY_CHECKIN',
+      resetPolicy: 'FIXED_DAILY_RESET_TO_9',
       timezone: 'Asia/Ho_Chi_Minh',
       description:
-        'Điểm danh hàng ngày nhận +9 Tia Sáng tích lũy (1 lần/ngày). Cơ bản tốn 3 Tia Sáng, Trung bình tốn 4 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Tia Sáng, đạt 10đ thưởng +2 Tia Sáng). Cấp Khó tốn 9 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Ngọc Tri Thức, đạt 10đ thưởng +2 Ngọc Tri Thức).',
+        'Mỗi ngày hệ thống phát 9 Tia Sáng năng lượng làm đề (reset cố định về 9 điểm vào đầu ngày mới theo gói, Free 9 / Bứt Phá 18 / Thủ Khoa VIP 29). Cơ bản tốn 3 Tia Sáng, Trung bình tốn 4 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Tia Sáng, đạt 10đ thưởng +2 Tia Sáng). Cấp Khó tốn 9 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Ngọc Tri Thức, đạt 10đ thưởng +2 Ngọc Tri Thức).',
       examLevelCosts: {
         BASIC: {
           code: 'BASIC',
@@ -3581,45 +3839,55 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
-    // Tia Sáng tích lũy theo lượt điểm danh (+9/ngày) — KHÔNG reset tụt về 9 lúc 00:00.
-    // Chỉ tự động cấp Ngọc Tri Thức hàng ngày nếu tài khoản đang có gói trả phí (tôn trọng giới hạn trên gói).
+    // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)
     if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
-      if (pkgInfo.dailyXinPoints > 0) {
-        const xinBefore = Number(profile.points ?? 0);
-        const remainingCapRoom =
-          pkgInfo.maxXinCap > 0
-            ? Math.max(0, Number((pkgInfo.maxXinCap - xinBefore).toFixed(2)))
-            : pkgInfo.dailyXinPoints;
-        const grantedXinPoints = Number(
-          Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
-        );
-        const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
+      const freeBefore = Number(profile.exam_points ?? 0);
+      const xinBefore = Number(profile.points ?? 0);
+      const remainingCapRoom =
+        pkgInfo.dailyXinPoints > 0 && pkgInfo.maxXinCap > 0
+          ? Math.max(0, Number((pkgInfo.maxXinCap - xinBefore).toFixed(2)))
+          : 0;
+      const grantedXinPoints = Number(
+        Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
+      );
+      const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
 
-        profile = await this.prisma.studentProfile.update({
-          where: { id: profile.id },
+      profile = await this.prisma.studentProfile.update({
+        where: { id: profile.id },
+        data: {
+          exam_points: pkgInfo.dailyFreeAllowance,
+          points: newXinPoints,
+          last_daily_grant_date: today,
+        },
+      });
+
+      await this.prisma.examPointLog.create({
+        data: {
+          student_id: profile.id,
+          action_type: 'DAILY_GRANT_FREE',
+          points_before: freeBefore,
+          points_delta: pkgInfo.dailyFreeAllowance - freeBefore,
+          points_after: pkgInfo.dailyFreeAllowance,
+          note: `Reset & phát ${pkgInfo.dailyFreeAllowance} Tia Sáng hàng ngày (${today}) cho gói ${pkgInfo.activePackage}`,
+        },
+      });
+
+      if (grantedXinPoints > 0) {
+        const cappedSuffix =
+          grantedXinPoints < pkgInfo.dailyXinPoints
+            ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
+            : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
+        await this.prisma.examPointLog.create({
           data: {
-            points: newXinPoints,
-            last_daily_grant_date: today,
+            student_id: profile.id,
+            action_type: 'DAILY_GRANT_XIN',
+            points_before: xinBefore,
+            points_delta: grantedXinPoints,
+            points_after: newXinPoints,
+            note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
           },
         });
-
-        if (grantedXinPoints > 0) {
-          const cappedSuffix =
-            grantedXinPoints < pkgInfo.dailyXinPoints
-              ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
-              : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
-          await this.prisma.examPointLog.create({
-            data: {
-              student_id: profile.id,
-              action_type: 'DAILY_GRANT_XIN',
-              points_before: xinBefore,
-              points_delta: grantedXinPoints,
-              points_after: newXinPoints,
-              note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
-            },
-          });
-        }
       }
     }
 
@@ -3880,25 +4148,24 @@ export class ExamsService implements OnModuleInit {
       const bonusAfter = this.achievementsService?.getOfflineRewardBonus(
         effectiveUserId,
       ) || { lightning: 0, diamonds: 0, highestTitle: null, logs: [] };
-      const curPoints =
-        before +
-        Number(bonusAfter.lightning || 0) +
-        dates.size * DAILY_EXAM_POINT_ALLOWANCE;
+      const curPoints = before + Number(bonusAfter.lightning || 0);
       const curDiamonds =
-        Number(profile.points ?? 0) + Number(bonusAfter.diamonds || 0);
+        Number(profile.points ?? 0) +
+        Number(bonusAfter.diamonds || 0) +
+        dates.size;
 
       return {
         claimed: true,
         alreadyClaimedToday: true,
         grantDate: today,
         dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
-        pointsDelta: DAILY_EXAM_POINT_ALLOWANCE,
+        pointsDelta: 1,
         previousPoints: before + Number(bonusBefore.lightning || 0),
         currentPoints: curPoints,
         diamonds: curDiamonds,
         quotaByLevel: this.computeQuotaByLevel(curPoints, curDiamonds),
         unlockedAchievements,
-        message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +${DAILY_EXAM_POINT_ALLOWANCE} Tia Sáng (✨) hôm nay.`,
+        message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Ngọc Tri Thức (💎) hôm nay.`,
       };
     }
 
@@ -3922,15 +4189,14 @@ export class ExamsService implements OnModuleInit {
         diamonds: Number(profile.points ?? 0),
         quotaByLevel: this.computeQuotaByLevel(before, Number(profile.points ?? 0)),
         unlockedAchievements: [],
-        message: `Hôm nay (${today}) bạn đã điểm danh nhận +${DAILY_EXAM_POINT_ALLOWANCE} Tia Sáng rồi nhé! Vui lòng quay lại vào ngày mai.`,
+        message: `Hôm nay (${today}) bạn đã điểm danh rồi nhé! Mỗi ngày chỉ được điểm danh 1 lần, vui lòng quay lại vào ngày mai nhé.`,
       };
     }
 
-    const allowance = DAILY_EXAM_POINT_ALLOWANCE;
     const updated = await this.prisma.studentProfile.update({
       where: { id: profile.id },
       data: {
-        exam_points: { increment: allowance },
+        points: { increment: 1 },
         last_daily_grant_date: today,
       },
     });
@@ -3939,18 +4205,18 @@ export class ExamsService implements OnModuleInit {
       data: {
         student_id: profile.id,
         action_type: 'DAILY_CHECKIN',
-        points_before: before,
-        points_delta: allowance,
-        points_after: Number(updated.exam_points ?? before + allowance),
-        note: `Điểm danh hàng ngày (${today}): Cộng dồn +${allowance} Tia Sáng (✨)`,
+        points_before: Number(profile.points ?? 0),
+        points_delta: 1,
+        points_after: Number(updated.points ?? 0),
+        note: `Điểm danh chuyên cần (${today}): Nhận +1 Ngọc Tri Thức (💎)`,
       },
     });
 
     if (profile.user_id && profile.user_id !== 'guest') {
       await this.emitRewardNotificationIfAllowed(profile.user_id, {
-        title: `Điểm danh thành công: +${allowance} Tia Sáng`,
-        message: `Bạn đã nhận +${allowance} Tia Sáng tích lũy ngày ${today}. Số dư hiện tại: ${Number(updated.exam_points ?? before + allowance)} Tia Sáng.`,
-        link: '/student/exams',
+        title: `Điểm danh thành công: +1 Ngọc Tri Thức`,
+        message: `Bạn đã nhận +1 Ngọc Tri Thức (💎) điểm danh ngày ${today}. Số dư hiện tại: ${Number(updated.points ?? 0)} Ngọc Tri Thức.`,
+        link: '/student/rewards',
       });
     }
 
@@ -3977,14 +4243,14 @@ export class ExamsService implements OnModuleInit {
       claimed: true,
       alreadyClaimedToday: true,
       grantDate: today,
-      dailyAllowance: allowance,
-      pointsDelta: allowance,
+      dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
+      pointsDelta: 1,
       previousPoints: before,
       currentPoints: finalPoints,
       diamonds: finalDiamonds,
       quotaByLevel: this.computeQuotaByLevel(finalPoints, finalDiamonds),
       unlockedAchievements,
-      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +${allowance} Tia Sáng (✨) vào ví.`,
+      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Ngọc Tri Thức (💎) hôm nay.`,
     };
   }
 

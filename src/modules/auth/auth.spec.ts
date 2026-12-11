@@ -19,6 +19,7 @@ describe('AuthModule (Unit Tests)', () => {
     create: jest.Mock;
     updateLastLogin: jest.Mock;
     loginWithOtp: jest.Mock;
+    reconcileAndPersistSubscription: jest.Mock;
   };
   let jwtService: {
     signAsync: jest.Mock;
@@ -48,6 +49,7 @@ describe('AuthModule (Unit Tests)', () => {
       create: jest.fn(),
       updateLastLogin: jest.fn(),
       loginWithOtp: jest.fn(),
+      reconcileAndPersistSubscription: jest.fn(async (u: any) => u),
     };
 
     jwtService = {

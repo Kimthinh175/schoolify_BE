@@ -28,6 +28,7 @@ import { ToggleReactionDto } from './dto/toggle-reaction.dto';
 import { CreateForumReportDto } from './dto/create-forum-report.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 
 @ApiTags('Forum & Community (Diễn đàn học thuật)')
 @Controller(['api/v1/forum', 'forum'])
@@ -69,6 +70,7 @@ export class ForumController {
   }
 
   @Post('posts/:postId/comments')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({
     summary:
       'Thêm lời giải / bình luận mới (hỗ trợ phân cấp 2 cấp, cập nhật comments_count & gửi thông báo cho chủ câu hỏi)',
