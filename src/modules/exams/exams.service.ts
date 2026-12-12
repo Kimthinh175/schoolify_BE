@@ -12,7 +12,7 @@ import { AchievementsService } from '../achievements/achievements.service';
 import { getJwtSecret } from '../auth/jwt-secret.util';
 import {
   getPackageDisplayName,
-  reconcileActiveSubscription,
+  reconcileSubscriptionWithHighestPriority,
 } from '../../common/utils/subscription-queue.util';
 import {
   AdminAdjustPointsDto,
@@ -3716,7 +3716,7 @@ export class ExamsService implements OnModuleInit {
     activePackage: string;
     hasAi50PercentDiscount: boolean;
   } {
-    const reconciled = reconcileActiveSubscription(profile);
+    const reconciled = reconcileSubscriptionWithHighestPriority(profile);
     const pkg = reconciled.active_package;
     if (pkg === 'STUDENT_100K') {
       return {
@@ -3808,9 +3808,9 @@ export class ExamsService implements OnModuleInit {
       };
     }
 
-    // Tự động chuyển tiếp sang gói đang bảo lưu (nếu gói hiện tại đã hết hạn)
+    // Tự động chuyển tiếp sang gói đang bảo lưu & luôn ưu tiên gói hạng cao nhất đang sở hữu
     if (profile && !profile.isVirtual) {
-      const reconciled = reconcileActiveSubscription(profile);
+      const reconciled = reconcileSubscriptionWithHighestPriority(profile);
       if (reconciled.changed) {
         try {
           profile = await this.prisma.studentProfile.update({

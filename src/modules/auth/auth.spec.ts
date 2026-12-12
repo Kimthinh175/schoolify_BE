@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { UnauthorizedException, ConflictException } from '@nestjs/common';
+import { UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -223,6 +223,19 @@ describe('AuthModule (Unit Tests)', () => {
         mockUser.id,
         expect.any(String),
       );
+    });
+
+    it('rejects changePassword when currentPassword is missing or wrong for credentialed user', async () => {
+      usersService.findById.mockResolvedValue(mockUser as any);
+      usersService.findCredentialHashByUserId.mockResolvedValue(mockUser.credential.password_hash);
+
+      await expect(
+        service.changePassword(mockUser.id, undefined, 'newsecret456'),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.changePassword(mockUser.id, 'wrong-password', 'newsecret456'),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 

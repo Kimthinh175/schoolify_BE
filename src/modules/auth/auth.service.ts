@@ -14,7 +14,7 @@ import {
 } from './dto/google-login.dto';
 import { verifyFirebasePhoneIdToken } from './firebase-token.verifier';
 import { OtpRateLimiter } from './otp-rate-limiter';
-import { reconcileActiveSubscription } from '../../common/utils/subscription-queue.util';
+import { reconcileSubscriptionWithHighestPriority } from '../../common/utils/subscription-queue.util';
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
@@ -426,17 +426,19 @@ export class AuthService {
       throw new UnauthorizedException('Không tìm thấy tài khoản');
     }
 
-    // Nếu tài khoản có mật khẩu cũ và có gửi currentPassword thì kiểm tra từ bảng user_credentials
-    if (currentPassword) {
-      const currentHash =
-        typeof (this.usersService as any)?.findCredentialHashByUserId === 'function'
-          ? await this.usersService.findCredentialHashByUserId(userId)
-          : (user as any)?.credential?.password_hash;
-      if (currentHash) {
-        const isMatch = await bcrypt.compare(currentPassword, currentHash);
-        if (!isMatch) {
-          throw new BadRequestException('Mật khẩu hiện tại không chính xác');
-        }
+    // Bắt buộc xác minh mật khẩu hiện tại nếu tài khoản đã có mật khẩu trong user_credentials
+    const currentHash =
+      typeof (this.usersService as any)?.findCredentialHashByUserId === 'function'
+        ? await this.usersService.findCredentialHashByUserId(userId)
+        : (user as any)?.credential?.password_hash;
+
+    if (currentHash) {
+      if (!currentPassword || !currentPassword.trim()) {
+        throw new BadRequestException('Vui lòng nhập mật khẩu hiện tại');
+      }
+      const isMatch = await bcrypt.compare(currentPassword, currentHash);
+      if (!isMatch) {
+        throw new BadRequestException('Mật khẩu hiện tại không chính xác');
       }
     }
 
@@ -462,7 +464,7 @@ export class AuthService {
     const { password_hash: _p, credential: _c, ...sanitized } = user || {};
     const sp = user.student_profile || null;
     const appRole = user.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'STUDENT';
-    const subState = reconcileActiveSubscription(sp);
+    const subState = reconcileSubscriptionWithHighestPriority(sp);
     return {
       ...sanitized,
       ...(sp

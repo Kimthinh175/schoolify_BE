@@ -9,11 +9,11 @@ import { SystemRole } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import {
   reconcileActiveSubscription,
-  normalizeQueuedPackages,
+  reconcileSubscriptionWithHighestPriority,
   getPackageDisplayName,
-  getPackageRank,
-  type PaidPackageTier,
-  type QueuedPackageItem,
+  normalizeQueuedPackages,
+  QueuedPackageItem,
+  PaidPackageTier,
 } from '../../common/utils/subscription-queue.util';
 
 @Injectable()
@@ -329,45 +329,7 @@ export class UsersService {
    * (VD: có cả Thủ Khoa VIP 100K và Bứt Phá 50K -> luôn kích hoạt VIP 100K, bảo lưu 50K vào hàng chờ).
    */
   private reconcileSubscriptionWithHighestPriority(sp: any, nowMs: number = Date.now()) {
-    const base = reconcileActiveSubscription(sp, nowMs);
-    const activeRank = getPackageRank(base.active_package);
-    const highestQueued = base.queued_packages[0];
-
-    if (highestQueued && getPackageRank(highestQueued.tier) > activeRank) {
-      const restQueue: QueuedPackageItem[] = base.queued_packages.slice(1);
-      if (
-        base.active_package === 'STUDENT_50K' ||
-        base.active_package === 'STUDENT_100K'
-      ) {
-        const prevRemainingMs =
-          base.package_expires_at === null
-            ? null
-            : Math.max(0, base.package_expires_at.getTime() - nowMs);
-        if (prevRemainingMs === null || prevRemainingMs > 0) {
-          restQueue.push({
-            tier: base.active_package as PaidPackageTier,
-            remaining_ms: prevRemainingMs,
-            package_name: getPackageDisplayName(base.active_package),
-            paused_at: new Date(nowMs).toISOString(),
-          });
-        }
-      }
-
-      const nextExpiresAt =
-        highestQueued.remaining_ms === null
-          ? null
-          : new Date(nowMs + Math.max(0, highestQueued.remaining_ms));
-
-      return {
-        changed: true,
-        promotedFromQueue: true,
-        active_package: highestQueued.tier,
-        package_expires_at: nextExpiresAt,
-        queued_packages: normalizeQueuedPackages(restQueue),
-      };
-    }
-
-    return base;
+    return reconcileSubscriptionWithHighestPriority(sp, nowMs);
   }
 
   /**

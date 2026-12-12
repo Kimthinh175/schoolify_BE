@@ -302,6 +302,17 @@ export function describeAdminAction(
   }
 
   if (top === 'notifications') {
+    if (cleanPath.includes('/reports/') && cleanPath.endsWith('/respond')) {
+      return {
+        module: 'reports',
+        action: 'RESPOND_ISSUE_REPORT',
+        targetType: 'NotificationIssueReport',
+        targetId: paramId,
+        summary: `Phản hồi báo lỗi CSKH #${paramId || ''}${
+          body?.status ? ` (${String(body.status).toUpperCase()})` : ''
+        }`.trim(),
+      };
+    }
     return {
       module: 'notifications',
       action: method === 'POST' ? 'BROADCAST_NOTIFICATION' : `${method}_NOTIFICATION`,

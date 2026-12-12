@@ -49,6 +49,20 @@ describe('NotificationsModule (Unit Tests)', () => {
         findMany: jest.fn().mockResolvedValue([{ id: 'u1' }, { id: 'u2' }]),
         findUnique: jest.fn(),
       },
+      notificationIssueReport: {
+        count: jest.fn().mockResolvedValue(1),
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+      studentProfile: {
+        create: jest.fn(),
+        update: jest.fn(),
+      },
+      examPointLog: {
+        create: jest.fn(),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -109,5 +123,81 @@ describe('NotificationsModule (Unit Tests)', () => {
     expect(res.broadcast).toBe(true);
     expect(res.recipientCount).toBe(2);
     expect(prisma.notification.createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists issue reports and responds with CSKH point compensation & notification', async () => {
+    const mockReport = {
+      id: 'rep-12345678',
+      user_id: 'stu-1',
+      notification_id: 'notif-1',
+      notification_title: 'Thiếu Tia Sáng sau bài thi',
+      notification_message: 'Bài thi đạt 9đ nhưng chưa cộng',
+      notification_category: 'POINT_CSKH',
+      issue_type: 'MISSING_POINTS',
+      details: 'Kiểm tra giúp em',
+      status: 'OPEN',
+      created_at: new Date('2026-12-11T10:00:00Z'),
+      user: {
+        id: 'stu-1',
+        fullname: 'Nguyễn Văn A',
+        email: 'a@schoolify.top',
+        phone: '0912345678',
+        avatar_url: null,
+        role: 'USER',
+        student_profile: {
+          id: 'sp-1',
+          exam_points: 6,
+          points: 10,
+          active_package: 'FREE',
+          grade_level: 'Lớp 12',
+        },
+      },
+    };
+
+    prisma.notificationIssueReport.findMany.mockResolvedValueOnce([mockReport]);
+    const listRes = await controller.listIssueReports('ALL', 'ALL', '', '1', '20');
+    expect(listRes.success).toBe(true);
+    expect(listRes.items).toHaveLength(1);
+    expect(listRes.items[0].reportType).toBe('POINT_CSKH');
+
+    prisma.notificationIssueReport.findUnique.mockResolvedValueOnce(mockReport);
+    prisma.notificationIssueReport.update.mockResolvedValueOnce({
+      ...mockReport,
+      status: 'RESOLVED',
+    });
+    prisma.notification.create.mockResolvedValueOnce({
+      id: 'n-cskh-1',
+      user_id: 'stu-1',
+      type: 'SUCCESS',
+      category: 'REWARD',
+      title: 'CSKH đã xử lý báo lỗi (+3 Tia Sáng)',
+      message: 'Ok',
+      link: '/student',
+      is_read: false,
+      created_at: new Date(),
+    });
+
+    const respondRes = await controller.respondIssueReport(
+      'rep-12345678',
+      { id: 'admin-1', fullname: 'Admin Schoolify', email: 'admin@schoolify.top' },
+      {
+        status: 'RESOLVED',
+        adminReply: 'Đã đối soát và hoàn +3 Tia Sáng cho bạn.',
+        deltaExamPoints: 3,
+        deltaDiamonds: 0,
+      },
+    );
+
+    expect(respondRes.success).toBe(true);
+    expect(respondRes.updatedBalance).toEqual({ examPoints: 9, diamonds: 10 });
+    expect(prisma.examPointLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action_type: 'ADMIN_CSKH_ADJUST',
+          points_delta: 3,
+          points_after: 9,
+        }),
+      }),
+    );
   });
 });

@@ -159,6 +159,59 @@ export function reconcileActiveSubscription(
 }
 
 /**
+ * Đối soát gói hết hạn và LUÔN ưu tiên kích hoạt gói có hạng cao nhất đang sở hữu
+ * (VD: có cả Thủ Khoa VIP 100K và Bứt Phá 50K -> luôn chạy VIP 100K, bảo lưu 50K vào hàng chờ).
+ */
+export function reconcileSubscriptionWithHighestPriority(
+  profile: {
+    active_package?: string | null;
+    package_expires_at?: Date | string | null;
+    queued_packages?: unknown;
+  } | null | undefined,
+  nowMs: number = Date.now(),
+): ReconciledSubscriptionState {
+  const base = reconcileActiveSubscription(profile, nowMs);
+  const activeRank = getPackageRank(base.active_package);
+  const highestQueued = base.queued_packages[0];
+
+  if (highestQueued && getPackageRank(highestQueued.tier) > activeRank) {
+    const restQueue: QueuedPackageItem[] = base.queued_packages.slice(1);
+    if (
+      base.active_package === 'STUDENT_50K' ||
+      base.active_package === 'STUDENT_100K'
+    ) {
+      const prevRemainingMs =
+        base.package_expires_at === null
+          ? null
+          : Math.max(0, base.package_expires_at.getTime() - nowMs);
+      if (prevRemainingMs === null || prevRemainingMs > 0) {
+        restQueue.push({
+          tier: base.active_package as PaidPackageTier,
+          remaining_ms: prevRemainingMs,
+          package_name: getPackageDisplayName(base.active_package),
+          paused_at: new Date(nowMs).toISOString(),
+        });
+      }
+    }
+
+    const nextExpiresAt =
+      highestQueued.remaining_ms === null
+        ? null
+        : new Date(nowMs + Math.max(0, highestQueued.remaining_ms));
+
+    return {
+      changed: true,
+      promotedFromQueue: true,
+      active_package: highestQueued.tier,
+      package_expires_at: nextExpiresAt,
+      queued_packages: normalizeQueuedPackages(restQueue),
+    };
+  }
+
+  return base;
+}
+
+/**
  * Áp dụng gói mới mua theo cơ chế Ưu tiên gói cao + Bảo lưu gói thấp (Pause & Resume):
  * - Cùng hạng: cộng dồn thẳng vào hạn dùng của hạng đó.
  * - Cao hơn hạng đang chạy (VD: Pro -> VIP): bảo lưu phần còn lại của Pro vào hàng chờ, chạy VIP ngay.
