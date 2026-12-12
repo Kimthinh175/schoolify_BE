@@ -3636,10 +3636,10 @@ export class ExamsService implements OnModuleInit {
   getExamPointsRules() {
     return {
       dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
-      resetPolicy: 'FIXED_DAILY_RESET_TO_9',
+      resetPolicy: 'ACCUMULATE_DAILY_CHECKIN_PLUS_9',
       timezone: 'Asia/Ho_Chi_Minh',
       description:
-        'Mỗi ngày hệ thống phát 9 Tia Sáng năng lượng làm đề (reset cố định về 9 điểm vào đầu ngày mới theo gói, Free 9 / Bứt Phá 18 / Thủ Khoa VIP 29). Cơ bản tốn 3 Tia Sáng, Trung bình tốn 4 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Tia Sáng, đạt 10đ thưởng +2 Tia Sáng). Cấp Khó tốn 9 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Ngọc Tri Thức, đạt 10đ thưởng +2 Ngọc Tri Thức).',
+        'Khi sang ngày mới và học sinh truy cập vào hệ thống, Schoolify tự động điểm danh cộng dồn +9 Tia Sáng (không reset tụt điểm tích lũy lúc 00:00). Cơ bản tốn 3 Tia Sáng, Trung bình tốn 4 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Tia Sáng, đạt 10đ thưởng +2 Tia Sáng). Cấp Khó tốn 9 Tia Sáng (đạt 8.5–9.9đ thưởng +1 Ngọc Tri Thức, đạt 10đ thưởng +2 Ngọc Tri Thức).',
       examLevelCosts: {
         BASIC: {
           code: 'BASIC',
@@ -3839,10 +3839,10 @@ export class ExamsService implements OnModuleInit {
       }
     }
 
-    // Kiểm tra nếu sang ngày mới -> Reset Tia Sáng theo gói và cấp Ngọc Tri Thức hàng ngày (có giới hạn trên theo gói, tránh lạm phát)
+    // Kiểm tra nếu sang ngày mới: KHÔNG reset tụt Tia Sáng tích lũy lúc 00:00.
+    // Chỉ cấp thêm Ngọc Tri Thức hàng ngày từ gói trả phí (nếu hôm nay chưa cấp) — còn +9 Tia Sáng được tự động cộng dồn qua điểm danh hàng ngày (DAILY_CHECKIN) khi học sinh truy cập.
     if (profile && !profile.isVirtual && profile.last_daily_grant_date !== today) {
       const pkgInfo = this.getPackageQuota(profile);
-      const freeBefore = Number(profile.exam_points ?? 0);
       const xinBefore = Number(profile.points ?? 0);
       const remainingCapRoom =
         pkgInfo.dailyXinPoints > 0 && pkgInfo.maxXinCap > 0
@@ -3851,43 +3851,43 @@ export class ExamsService implements OnModuleInit {
       const grantedXinPoints = Number(
         Math.min(pkgInfo.dailyXinPoints, remainingCapRoom).toFixed(2),
       );
-      const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
-
-      profile = await this.prisma.studentProfile.update({
-        where: { id: profile.id },
-        data: {
-          exam_points: pkgInfo.dailyFreeAllowance,
-          points: newXinPoints,
-          last_daily_grant_date: today,
-        },
-      });
-
-      await this.prisma.examPointLog.create({
-        data: {
-          student_id: profile.id,
-          action_type: 'DAILY_GRANT_FREE',
-          points_before: freeBefore,
-          points_delta: pkgInfo.dailyFreeAllowance - freeBefore,
-          points_after: pkgInfo.dailyFreeAllowance,
-          note: `Reset & phát ${pkgInfo.dailyFreeAllowance} Tia Sáng hàng ngày (${today}) cho gói ${pkgInfo.activePackage}`,
-        },
-      });
 
       if (grantedXinPoints > 0) {
-        const cappedSuffix =
-          grantedXinPoints < pkgInfo.dailyXinPoints
-            ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
-            : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
-        await this.prisma.examPointLog.create({
-          data: {
+        const startOfToday = new Date(`${today}T00:00:00+07:00`);
+        const existingXinToday = await this.prisma.examPointLog.findFirst({
+          where: {
             student_id: profile.id,
             action_type: 'DAILY_GRANT_XIN',
-            points_before: xinBefore,
-            points_delta: grantedXinPoints,
-            points_after: newXinPoints,
-            note: `Cấp +${grantedXinPoints} Ngọc Tri Thức (💎) mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
+            created_at: { gte: startOfToday },
           },
+          select: { id: true },
         });
+
+        if (!existingXinToday) {
+          const newXinPoints = Number((xinBefore + grantedXinPoints).toFixed(2));
+          profile = await this.prisma.studentProfile.update({
+            where: { id: profile.id },
+            data: {
+              points: newXinPoints,
+            },
+          });
+
+          const cappedSuffix =
+            grantedXinPoints < pkgInfo.dailyXinPoints
+              ? ` (làm tròn chạm giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`
+              : ` (giới hạn trên ${pkgInfo.maxXinCap} Ngọc)`;
+          await this.prisma.examPointLog.create({
+            data: {
+              student_id: profile.id,
+              action_type: 'DAILY_GRANT_XIN',
+              exam_level: 'NGOC_TRI_THUC',
+              points_before: xinBefore,
+              points_delta: grantedXinPoints,
+              points_after: newXinPoints,
+              note: `Cấp +${grantedXinPoints} Ngọc Tri Thức mỗi ngày từ gói ${pkgInfo.activePackage}${cappedSuffix} (${today})`,
+            },
+          });
+        }
       }
     }
 
@@ -4193,10 +4193,11 @@ export class ExamsService implements OnModuleInit {
       };
     }
 
+    const checkinReward = DAILY_EXAM_POINT_ALLOWANCE;
     const updated = await this.prisma.studentProfile.update({
       where: { id: profile.id },
       data: {
-        points: { increment: 1 },
+        exam_points: { increment: checkinReward },
         last_daily_grant_date: today,
       },
     });
@@ -4205,23 +4206,24 @@ export class ExamsService implements OnModuleInit {
       data: {
         student_id: profile.id,
         action_type: 'DAILY_CHECKIN',
-        points_before: Number(profile.points ?? 0),
-        points_delta: 1,
-        points_after: Number(updated.points ?? 0),
-        note: `Điểm danh chuyên cần (${today}): Nhận +1 Ngọc Tri Thức (💎)`,
+        exam_level: 'TIA_SANG',
+        points_before: before,
+        points_delta: checkinReward,
+        points_after: Number(updated.exam_points ?? 0),
+        note: `Điểm danh tự động hàng ngày (${today}): Cộng dồn +${checkinReward} Tia Sáng`,
       },
     });
 
     if (profile.user_id && profile.user_id !== 'guest') {
       await this.emitRewardNotificationIfAllowed(profile.user_id, {
-        title: `Điểm danh thành công: +1 Ngọc Tri Thức`,
-        message: `Bạn đã nhận +1 Ngọc Tri Thức (💎) điểm danh ngày ${today}. Số dư hiện tại: ${Number(updated.points ?? 0)} Ngọc Tri Thức.`,
-        link: '/student/rewards',
+        title: `Điểm danh thành công: +${checkinReward} Tia Sáng`,
+        message: `Chào mừng bạn truy cập ngày ${today}! Hệ thống đã tự động cộng dồn +${checkinReward} Tia Sáng. Số dư hiện tại: ${Number(updated.exam_points ?? 0)} Tia Sáng.`,
+        link: '/student',
       });
     }
 
     let unlockedAchievements: any[] = [];
-    let finalPoints = updated.exam_points;
+    let finalPoints = Number(updated.exam_points ?? 0);
     let finalDiamonds = Number(updated.points ?? 0);
     if (effectiveUserId && effectiveUserId !== 'guest') {
       const evalRes = await this.achievementsService
@@ -4233,7 +4235,7 @@ export class ExamsService implements OnModuleInit {
           .findUnique({ where: { id: profile.id } })
           .catch(() => null);
         if (refreshed) {
-          finalPoints = refreshed.exam_points;
+          finalPoints = Number(refreshed.exam_points ?? 0);
           finalDiamonds = Number(refreshed.points ?? 0);
         }
       }
@@ -4244,13 +4246,13 @@ export class ExamsService implements OnModuleInit {
       alreadyClaimedToday: true,
       grantDate: today,
       dailyAllowance: DAILY_EXAM_POINT_ALLOWANCE,
-      pointsDelta: 1,
+      pointsDelta: checkinReward,
       previousPoints: before,
       currentPoints: finalPoints,
       diamonds: finalDiamonds,
       quotaByLevel: this.computeQuotaByLevel(finalPoints, finalDiamonds),
       unlockedAchievements,
-      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận +1 Ngọc Tri Thức (💎) hôm nay.`,
+      message: `Điểm danh thành công ngày ${today}! Bạn đã nhận cộng dồn +${checkinReward} Tia Sáng hôm nay.`,
     };
   }
 

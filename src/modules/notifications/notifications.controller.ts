@@ -34,6 +34,7 @@ import {
 import {
   CreateNotificationDto,
   CreateNotificationReportDto,
+  RespondNotificationReportDto,
   UpdateNotificationPreferencesDto,
 } from './dto/notification.dto';
 
@@ -140,7 +141,7 @@ export class NotificationsController {
   @Post('report')
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(JwtAuthGuard)
-  @ApiOperation({ summary: 'Báo cáo sự cố thông báo cho đội ngũ phụ trách' })
+  @ApiOperation({ summary: 'Báo cáo sự cố thông báo hoặc lỗi Tia Sáng/Ngọc cho CSKH' })
   async reportIssue(
     @CurrentUser() user: { id: string },
     @Body() dto: CreateNotificationReportDto,
@@ -152,7 +153,69 @@ export class NotificationsController {
     return {
       success: true,
       data,
-      message: 'Đã gửi báo cáo sự cố tới đội ngũ phụ trách thông báo.',
+      message: 'Đã gửi báo cáo sự cố tới đội ngũ CSKH.',
+    };
+  }
+
+  @Get('reports')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary:
+      'Admin lấy danh sách toàn bộ báo cáo lỗi (Thông báo & Tia Sáng / Ngọc Tri Thức)',
+  })
+  @ApiQuery({ name: 'type', required: false, example: 'ALL' })
+  @ApiQuery({ name: 'status', required: false, example: 'ALL' })
+  @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'page', required: false, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, example: 20 })
+  async listIssueReports(
+    @Query('type') type?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const data = await this.notificationsService.listIssueReportsForAdmin({
+      type,
+      status,
+      search,
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 20,
+    });
+    return {
+      success: true,
+      ...data,
+      data,
+    };
+  }
+
+  @Patch('reports/:id/respond')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary:
+      'Admin xử lý, phản hồi báo lỗi cho người dùng (kèm bù/hoàn Tia Sáng & Ngọc, gửi thông báo thật & ghi nhật ký Điều chỉnh CSKH)',
+  })
+  async respondIssueReport(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: RespondNotificationReportDto,
+  ) {
+    const result = await this.notificationsService.respondToIssueReport(
+      id,
+      {
+        id: String(user?.id || ''),
+        fullname: user?.fullname || user?.name || user?.email || 'Quản trị viên CSKH',
+        email: user?.email || '',
+      },
+      dto,
+    );
+    return {
+      success: true,
+      ...result,
+      data: result,
     };
   }
 
