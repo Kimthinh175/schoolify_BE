@@ -167,6 +167,7 @@ describe('AgentModule & SemanticCache (Unit Tests)', () => {
       const rolesGuard = new RolesGuard(reflector);
 
       for (const methodName of [
+        'importQuestionsFromPdf',
         'scanAndGenerateFromDocx',
         'checkDocxQuestionsDuplicates',
         'saveDocxQuestionsToBank',

@@ -403,11 +403,16 @@ export class DocxExamGeneratorService {
         !q.id ||
         String(q.id).startsWith('word_q_') ||
         String(q.id).startsWith('excel_q_') ||
+        String(q.id).startsWith('pdf_q_') ||
         String(q.id).startsWith('ai_q_');
 
       const qId =
         targetDbId ||
-        (!isTempClientId ? String(q.id) : `ai-docx-${subjectSlug}-${Date.now()}-${i + 1}`);
+        (!isTempClientId
+          ? String(q.id)
+          : String(q.id || '').startsWith('pdf_q_')
+            ? `pdf-${subjectSlug}-${Date.now()}-${i + 1}`
+            : `ai-docx-${subjectSlug}-${Date.now()}-${i + 1}`);
 
       const isUpdateExisting = Boolean(targetDbId);
       const bloomLevel = this.mapToPrismaBloom(q.bloomLevel || q.difficulty);
@@ -425,14 +430,18 @@ export class DocxExamGeneratorService {
 
       const shortAnsValue = q.shortAnswer || q.shortAnswerCorrect;
 
+      const resolvedGrade = Number(q.grade || q.grade_level) || grade;
+      const resolvedTopicTag = q.topic || q.topic_tag || null;
+
       const createdQuestion = await this.prisma.question.upsert({
         where: { id: qId },
         update: {
           chapter_id: Number(q.chapterId) || 1,
           subject: q.subjectSlug || subjectSlug,
-          grade: Number(q.grade) || grade,
+          grade: resolvedGrade,
           bloom_level: bloomLevel,
           question_format: qFormat,
+          topic_tag: resolvedTopicTag,
           title: q.title || `Câu ${i + 1}`,
           question: q.content || q.question || '',
           default_points: Number(q.points || q.score || 0.25),
@@ -443,9 +452,10 @@ export class DocxExamGeneratorService {
           id: qId,
           chapter_id: Number(q.chapterId) || 1,
           subject: q.subjectSlug || subjectSlug,
-          grade: Number(q.grade) || grade,
+          grade: resolvedGrade,
           bloom_level: bloomLevel,
           question_format: qFormat,
+          topic_tag: resolvedTopicTag,
           title: q.title || `Câu ${i + 1}`,
           question: q.content || q.question || '',
           default_points: Number(q.points || q.score || 0.25),

@@ -11,6 +11,8 @@ import {
   UseInterceptors,
   UploadedFile,
   ForbiddenException,
+  BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { reconcileActiveSubscription } from '../../common/utils/subscription-queue.util';
@@ -36,6 +38,7 @@ import {
   detectPromptInjectionAttempt,
 } from './services/ai-hint-filter.util';
 import { DocxExamGeneratorService } from './services/docx-exam-generator.service';
+import { PdfExamImportService } from './services/pdf-exam-import.service';
 import { ChatMemoryService } from './services/chat-memory.service';
 import { PrismaService } from '../../database/prisma.service';
 import { SystemRole } from '@prisma/client';
@@ -56,6 +59,7 @@ export class AgentController {
     private readonly docxGeneratorService: DocxExamGeneratorService,
     private readonly chatMemoryService: ChatMemoryService,
     private readonly prisma: PrismaService,
+    @Optional() private readonly pdfExamImportService?: PdfExamImportService,
   ) {}
 
   /**
@@ -869,6 +873,52 @@ export class AgentController {
     return {
       success: result,
       message: result ? 'Đã xóa cuộc trò chuyện' : 'Không tìm thấy phiên',
+    };
+  }
+
+  @Post('pdf-import')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(SystemRole.SUPER_ADMIN)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Admin tải đề thi PDF -> AI bóc tách câu hỏi & đáp án chuẩn LaTeX và đối chiếu trùng lặp',
+  })
+  @ApiResponse({ status: 201, description: 'Bóc tách đề thi PDF thành công' })
+  async importQuestionsFromPdf(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('subject') subject?: string,
+    @Body('grade') grade?: string,
+    @Body('autoSolveMissingAnswers') autoSolveMissingAnswers?: string,
+    @Body('excludeImageQuestions') excludeImageQuestions?: string,
+  ) {
+    if (!file?.buffer) {
+      throw new BadRequestException('Vui lòng tải lên một tệp đề thi định dạng .pdf.');
+    }
+    if (!this.pdfExamImportService) {
+      throw new BadRequestException('Dịch vụ import PDF chưa được khởi tạo.');
+    }
+
+    const parsedGrade = grade && !Number.isNaN(Number(grade)) ? Number(grade) : undefined;
+    const data = await this.pdfExamImportService.importQuestionsFromPdf(
+      file.buffer,
+      file.originalname || 'de-thi.pdf',
+      {
+        subject: subject && subject !== 'AUTO' ? subject : undefined,
+        grade: parsedGrade && [10, 11, 12].includes(parsedGrade) ? parsedGrade : undefined,
+        autoSolveMissingAnswers: autoSolveMissingAnswers !== 'false',
+        excludeImageQuestions: excludeImageQuestions === 'true',
+      },
+    );
+
+    return {
+      success: true,
+      message: `Đã bóc tách ${data.questions.length} câu hỏi chuẩn LaTeX từ đề "${data.report.fileName}" (${data.report.totalPages} trang).`,
+      data,
     };
   }
 

@@ -4,6 +4,7 @@ import { AgentController } from './agent.controller';
 import { SemanticCacheService } from './services/semantic-cache.service';
 import { AntigravityIpcBridgeService } from './services/antigravity-ipc-bridge.service';
 import { DocxExamGeneratorService } from './services/docx-exam-generator.service';
+import { PdfExamImportService } from './services/pdf-exam-import.service';
 import { ChatMemoryService } from './services/chat-memory.service';
 
 @Module({
@@ -13,12 +14,14 @@ import { ChatMemoryService } from './services/chat-memory.service';
     SemanticCacheService,
     AntigravityIpcBridgeService,
     DocxExamGeneratorService,
+    PdfExamImportService,
     ChatMemoryService,
   ],
   exports: [
     SemanticCacheService,
     AntigravityIpcBridgeService,
     DocxExamGeneratorService,
+    PdfExamImportService,
     ChatMemoryService,
   ],
 })

@@ -141,4 +141,42 @@ describe('question-duplicate-guard', () => {
     expect(profile.fingerprint).toBe('NONE');
     expect(profile.hasCorrectAnswer).toBe(false);
   });
+
+  it('detects NEAR_DUPLICATE against DB when wording/LaTeX differs slightly (>=85%)', () => {
+    const dbQuestions = [
+      {
+        id: 'db-q-near',
+        title: 'Câu 10',
+        question: 'Tìm tất cả các giá trị thực của tham số $m$ để hàm số $y = x^{3} - 3x^{2} + mx + 1$ đồng biến trên khoảng $(0; +\\infty)$.',
+        subject: 'toan-hoc',
+        grade: 12,
+        question_format: 'SINGLE_CHOICE',
+        answers: [
+          { sub_label: 'A', content: '$m \\ge 3$', is_answer: true },
+          { sub_label: 'B', content: '$m > 3$', is_answer: false },
+        ],
+      },
+    ];
+
+    const incoming = [
+      {
+        id: 'pdf_q_1',
+        originalIndex: 1,
+        type: 'SINGLE_CHOICE',
+        content: 'Tìm tất cả giá trị thực của tham số $m$ để hàm số $y = x^3 - 3x^2 + mx + 1$ đồng biến trên khoảng $(0; +\\infty)$?',
+        answers: [
+          { label: 'A', content: '$m \\ge 3$', is_answer: true },
+          { label: 'B', content: '$m > 3$', is_answer: false },
+        ],
+      },
+    ];
+
+    const report = evaluateQuestionDuplicates(incoming, dbQuestions);
+    expect(report.nearDuplicateCount).toBe(1);
+    expect(report.results[0].status).toBe('NEAR_DUPLICATE');
+    expect(report.results[0].source).toBe('DB');
+    expect(report.results[0].similarityScore).toBeGreaterThanOrEqual(85);
+    expect(report.results[0].existingMatch?.id).toBe('db-q-near');
+    expect(report.results[0].existingMatch?.existingContent).toContain('tham số');
+  });
 });
