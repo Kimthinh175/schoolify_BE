@@ -3080,7 +3080,7 @@ export class ExamsService implements OnModuleInit {
     search?: string;
   }) {
     const page = Math.max(1, query.page || 1);
-    const limit = Math.min(1000, Math.max(1, query.limit || 20));
+    const limit = Math.min(5000, Math.max(1, query.limit || 20));
     const skip = (page - 1) * limit;
 
     const where: any = {};
