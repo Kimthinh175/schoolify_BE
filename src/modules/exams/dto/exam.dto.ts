@@ -255,6 +255,10 @@ export class SubmitExamDto {
   @IsNumber()
   scoreOverride?: number;
 
+  @ApiPropertyOptional({ example: false, description: 'Đánh dấu phiên thi thử thách nhảy chương (bắt buộc đạt > 5.0đ mới mở khóa chương)' })
+  @IsOptional()
+  isChapterJump?: boolean;
+
   @ApiPropertyOptional({ example: false, description: 'Có trừ luôn phí vào phòng thi khi nộp bài hay không (nếu chưa trừ lúc bắt đầu)' })
   @IsOptional()
   deductEntryCost?: boolean;

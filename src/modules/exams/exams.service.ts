@@ -2618,6 +2618,7 @@ export class ExamsService implements OnModuleInit {
         chapterId: resolvedChapterIdNum,
         levelCode: resolvedLevelCode,
         score,
+        isChapterJump: Boolean(dto.isChapterJump),
       });
     }
 
@@ -5523,6 +5524,7 @@ export class ExamsService implements OnModuleInit {
     chapterId: number;
     levelCode: string;
     score: number;
+    isChapterJump?: boolean;
   }) {
     const {
       studentProfileId,
@@ -5531,6 +5533,7 @@ export class ExamsService implements OnModuleInit {
       chapterId,
       levelCode: rawLevelCode,
       score,
+      isChapterJump: explicitJumpFlag,
     } = params;
 
     const levelCode: 'BASIC' | 'MEDIUM' | 'ADVANCED' =
@@ -5544,7 +5547,8 @@ export class ExamsService implements OnModuleInit {
 
     const normalizedSubject = (subjectSlug || 'toan-hoc').trim().toLowerCase();
     const safeGrade = grade === 10 || grade === 11 || grade === 12 ? grade : 12;
-    const passed = Number(score) >= 5.0;
+    const isGuestJump = Boolean(explicitJumpFlag);
+    const guestPassed = isGuestJump ? Number(score) > 5.0 : Number(score) >= 5.0;
 
     const chapters = getCurriculumChapters(normalizedSubject, safeGrade);
     const chapterDef = chapters.find((c) => c.id === Number(chapterId));
@@ -5558,9 +5562,9 @@ export class ExamsService implements OnModuleInit {
 
     // Chế độ khách dùng thử (Guest Trial): tính toán trên RAM, không ghi DB giả
     if (!studentProfileId) {
-      const basicCompleted = passed && levelCode === 'BASIC';
-      const mediumCompleted = passed && levelCode === 'MEDIUM';
-      const advancedCompleted = passed && levelCode === 'ADVANCED';
+      const basicCompleted = guestPassed && levelCode === 'BASIC';
+      const mediumCompleted = guestPassed && levelCode === 'MEDIUM';
+      const advancedCompleted = guestPassed && levelCode === 'ADVANCED';
       const crownsEarned =
         (basicCompleted ? 1 : 0) +
         (mediumCompleted ? 1 : 0) +
@@ -5577,13 +5581,15 @@ export class ExamsService implements OnModuleInit {
         trackLabel: chapterDef?.trackLabel || '',
         levelCompleted: levelCode,
         score: Number(score),
-        passed,
+        passed: guestPassed,
+        isChapterJump: isGuestJump,
+        jumpUnlocked: isGuestJump && guestPassed && levelCode !== 'ADVANCED',
         crownsEarned,
         basicCompleted,
         mediumCompleted,
         advancedCompleted,
         unlockedNextLevel:
-          passed && isEntryChapter
+          guestPassed && isEntryChapter
             ? levelCode === 'BASIC'
               ? 'MEDIUM'
               : levelCode === 'MEDIUM'
@@ -5635,12 +5641,106 @@ export class ExamsService implements OnModuleInit {
         })
       : null;
 
+    // Xác định trạng thái mở khóa trước khi nộp bài để phân biệt luyện bình thường vs thi nhảy chương
+    const semesterInfo = getCurrentRealTimeSemester();
+    const firstTrackChapter = trackChaptersInOrder[0];
+    const firstHk2Chapter = trackChaptersInOrder.find((c) => c.semester === 2);
+    const isCurrentSemesterEntry =
+      semesterInfo.semester === 2 && firstHk2Chapter?.id === Number(chapterId);
+
+    const trackProgressRows =
+      typeof this.prisma.studentChapterProgress.findMany === 'function'
+        ? await this.prisma.studentChapterProgress.findMany({
+            where: {
+              student_id: studentProfileId,
+              subject: normalizedSubject,
+              grade: safeGrade,
+            },
+          })
+        : [];
+    const progressMap = new Map<number, any>();
+    for (const r of trackProgressRows || []) progressMap.set(r.chapter_id, r);
+    if (existing) progressMap.set(Number(chapterId), existing);
+    if (prevTrackChapter && prevTrackRow) progressMap.set(prevTrackChapter.id, prevTrackRow);
+
+    const firstRow = firstTrackChapter ? progressMap.get(firstTrackChapter.id) : null;
+    const firstHk2Row = firstHk2Chapter ? progressMap.get(firstHk2Chapter.id) : null;
+
+    const wasBasicUnlocked =
+      currentIdxInTrack <= 0 ||
+      isCurrentSemesterEntry ||
+      Boolean(existing?.basic_unlocked_manually) ||
+      Boolean(existing?.basic_completed) ||
+      Boolean(prevTrackRow?.basic_completed);
+
+    const wasMediumUnlocked = this.isMediumUnlockedForChapter({
+      idx: Math.max(0, currentIdxInTrack),
+      row: existing,
+      prevRow: prevTrackRow,
+      firstRow,
+      firstHk2Row,
+      isCurrentSemesterEntry,
+    });
+
+    const wasAdvancedUnlocked =
+      Boolean(existing?.advanced_unlocked_manually) ||
+      Boolean(existing?.advanced_completed) ||
+      (currentIdxInTrack <= 0 && Boolean(firstRow?.medium_completed)) ||
+      (isCurrentSemesterEntry && Boolean(firstHk2Row?.medium_completed)) ||
+      (currentIdxInTrack > 0 && Boolean(prevTrackRow?.advanced_completed));
+
+    const wasAlreadyUnlocked =
+      levelCode === 'BASIC'
+        ? wasBasicUnlocked
+        : levelCode === 'MEDIUM'
+          ? wasMediumUnlocked
+          : wasAdvancedUnlocked;
+
+    const isJumpAttempt = Boolean(explicitJumpFlag) || !wasAlreadyUnlocked;
+
+    let canJumpUnlock = false;
+    if (isJumpAttempt) {
+      if (levelCode === 'BASIC') {
+        canJumpUnlock = true;
+      } else if (levelCode === 'MEDIUM') {
+        canJumpUnlock = trackChaptersInOrder.some((ch, idx) => {
+          const r = progressMap.get(ch.id);
+          const pCh = idx > 0 ? trackChaptersInOrder[idx - 1] : null;
+          const pRow = pCh ? progressMap.get(pCh.id) : null;
+          const isHk2Entry =
+            semesterInfo.semester === 2 && firstHk2Chapter?.id === ch.id;
+          return this.isMediumUnlockedForChapter({
+            idx,
+            row: r,
+            prevRow: pRow,
+            firstRow,
+            firstHk2Row,
+            isCurrentSemesterEntry: isHk2Entry,
+          });
+        });
+      }
+      // ADVANCED không bao giờ cho phép nhảy chương
+    }
+
+    // Nhảy chương bắt buộc đạt > 5.0đ (nghiêm ngặt); luyện chương đã mở giữ mốc >= 5.0đ
+    const passed = isJumpAttempt
+      ? canJumpUnlock && Number(score) > 5.0
+      : Number(score) >= 5.0;
+    const jumpUnlocked = isJumpAttempt && passed;
+
     const nextBasicCompleted =
       Boolean(existing?.basic_completed) || (passed && levelCode === 'BASIC');
     const nextMediumCompleted =
       Boolean(existing?.medium_completed) || (passed && levelCode === 'MEDIUM');
     const nextAdvancedCompleted =
       Boolean(existing?.advanced_completed) || (passed && levelCode === 'ADVANCED');
+
+    const nextBasicManual =
+      Boolean(existing?.basic_unlocked_manually) ||
+      (jumpUnlocked && levelCode === 'BASIC');
+    const nextMediumManual =
+      Boolean(existing?.medium_unlocked_manually) ||
+      (jumpUnlocked && levelCode === 'MEDIUM');
 
     const nextBestBasic =
       levelCode === 'BASIC'
@@ -5678,6 +5778,8 @@ export class ExamsService implements OnModuleInit {
         basic_completed: nextBasicCompleted,
         medium_completed: nextMediumCompleted,
         advanced_completed: nextAdvancedCompleted,
+        basic_unlocked_manually: nextBasicManual,
+        medium_unlocked_manually: nextMediumManual,
         basic_best_score: nextBestBasic,
         medium_best_score: nextBestMedium,
         advanced_best_score: nextBestAdvanced,
@@ -5690,6 +5792,8 @@ export class ExamsService implements OnModuleInit {
         basic_completed: nextBasicCompleted,
         medium_completed: nextMediumCompleted,
         advanced_completed: nextAdvancedCompleted,
+        basic_unlocked_manually: nextBasicManual,
+        medium_unlocked_manually: nextMediumManual,
         basic_best_score: nextBestBasic,
         medium_best_score: nextBestMedium,
         advanced_best_score: nextBestAdvanced,
@@ -5720,6 +5824,8 @@ export class ExamsService implements OnModuleInit {
       levelCompleted: levelCode,
       score: Number(score),
       passed,
+      isChapterJump: isJumpAttempt,
+      jumpUnlocked,
       crownsEarned: updated.crowns_earned,
       basicCompleted: updated.basic_completed,
       mediumCompleted: updated.medium_completed,
@@ -6114,20 +6220,21 @@ export class ExamsService implements OnModuleInit {
       );
     }
 
+    const progressRows = await this.prisma.studentChapterProgress.findMany({
+      where: {
+        student_id: profile.id,
+        subject: normalizedSubject,
+        grade: safeGrade,
+      },
+    });
+    const progressMap = new Map<number, (typeof progressRows)[number]>();
+    for (const r of progressRows) progressMap.set(r.chapter_id, r);
+
     if (targetLevel === 'MEDIUM') {
       const semesterInfo = getCurrentRealTimeSemester();
       const trackChapters = allChapters
         .filter((c) => c.track === chapterDef.track)
         .sort((a, b) => a.trackOrder - b.trackOrder);
-      const progressRows = await this.prisma.studentChapterProgress.findMany({
-        where: {
-          student_id: profile.id,
-          subject: normalizedSubject,
-          grade: safeGrade,
-        },
-      });
-      const progressMap = new Map<number, (typeof progressRows)[number]>();
-      for (const r of progressRows) progressMap.set(r.chapter_id, r);
 
       const firstChapter = trackChapters[0];
       const firstRow = firstChapter ? progressMap.get(firstChapter.id) : null;
@@ -6157,6 +6264,19 @@ export class ExamsService implements OnModuleInit {
           'Bạn mới mở mức Cơ bản ở nhánh này — cần hoàn thành mức Cơ bản để mở khóa mức Trung bình trước khi nhảy chương.',
         );
       }
+    }
+
+    // Bắt buộc học sinh phải làm bài thi ở chính chương đó và đạt > 5.0 điểm mới cho mở khóa nhảy chương
+    const targetRow = progressMap.get(Number(dto.chapterId));
+    const bestScoreAtTarget =
+      targetLevel === 'MEDIUM'
+        ? Number(targetRow?.medium_best_score ?? 0)
+        : Number(targetRow?.basic_best_score ?? 0);
+
+    if (!(bestScoreAtTarget > 5.0)) {
+      throw new ForbiddenException(
+        'Để nhảy tới chương này, bạn cần làm bài thi kiểm tra của chương này và đạt trên 5.0 điểm (> 5.0đ).',
+      );
     }
 
     const levelManualPatch =

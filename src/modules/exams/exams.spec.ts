@@ -378,7 +378,7 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       expect(prisma.studentChapterProgress.upsert).not.toHaveBeenCalled();
     });
 
-    it('allows jumping to MEDIUM chapter on same track when MEDIUM is unlocked, and blocks other track', async () => {
+    it('allows jumping to MEDIUM chapter on same track only after scoring > 5.0 on that chapter, and blocks <= 5.0 or other track', async () => {
       prisma.studentProfile.findUnique.mockResolvedValue({
         id: 'sp-jump',
         user_id: 'u-jump',
@@ -391,12 +391,40 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
             basic_completed: true,
             medium_completed: false,
             medium_unlocked_manually: false,
+            basic_best_score: 8.0,
+            medium_best_score: 0,
+          },
+          {
+            chapter_id: 3, // TOAN_SO Chương 3 đạt 6.5đ (> 5.0)
+            basic_completed: false,
+            medium_completed: false,
+            medium_unlocked_manually: false,
+            basic_best_score: 0,
+            medium_best_score: 6.5,
+          },
+          {
+            chapter_id: 2, // TOAN_SO Chương 2 chỉ đạt đúng 5.0đ (không > 5.0) -> phải chặn!
+            basic_completed: false,
+            medium_completed: false,
+            medium_unlocked_manually: false,
+            basic_best_score: 0,
+            medium_best_score: 5.0,
           },
         ]),
         upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
       };
 
-      // Same track (TOAN_SO ch3): allowed
+      // Score = 5.0 (not > 5.0): blocked
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 2,
+          level: 'MEDIUM',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      // Same track (TOAN_SO ch3) with score 6.5 (> 5.0): allowed
       const res = await service.unlockChapterJump('u-jump', {
         subject: 'toan-hoc',
         grade: 12,
@@ -423,16 +451,38 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
-    it('allows jumping at BASIC level within the curriculum', async () => {
+    it('requires strictly > 5.0 score on the target chapter before allowing BASIC jump unlock', async () => {
       prisma.studentProfile.findUnique.mockResolvedValue({
         id: 'sp-jump',
         user_id: 'u-jump',
         grade_level: '12',
       });
       prisma.studentChapterProgress = {
-        findMany: jest.fn().mockResolvedValue([]),
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([]) // chưa thi chương 3 -> chặn
+          .mockResolvedValueOnce([{ chapter_id: 3, basic_best_score: 5.0 }]) // đúng 5.0 -> chặn
+          .mockResolvedValueOnce([{ chapter_id: 3, basic_best_score: 6.0 }]), // > 5.0 -> cho mở
         upsert: jest.fn().mockResolvedValue({ chapter_id: 3 }),
       };
+
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 3,
+          level: 'BASIC',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      await expect(
+        service.unlockChapterJump('u-jump', {
+          subject: 'toan-hoc',
+          grade: 12,
+          chapterId: 3,
+          level: 'BASIC',
+        }),
+      ).rejects.toThrow(ForbiddenException);
 
       const res = await service.unlockChapterJump('u-jump', {
         subject: 'toan-hoc',
@@ -443,6 +493,50 @@ describe('ExamsModule Security & Grading (Unit Tests)', () => {
       expect(res.unlocked).toBe(true);
       expect(res.level).toBe('BASIC');
       expect(prisma.studentChapterProgress.upsert).toHaveBeenCalled();
+    });
+
+    it('unlocks jumped chapter on exam submission only when score > 5.0 (blocks 5.0 and below)', async () => {
+      prisma.studentChapterProgress = {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        upsert: jest.fn().mockImplementation(async ({ create }: any) => create),
+      };
+
+      // Score = 5.0 on locked chapter 3 -> NOT unlocked
+      const failRes = await (service as any).upsertChapterProgressAfterExam({
+        studentProfileId: 'sp-jump',
+        subjectSlug: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        levelCode: 'BASIC',
+        score: 5.0,
+        isChapterJump: true,
+      });
+      expect(failRes.passed).toBe(false);
+      expect(failRes.jumpUnlocked).toBe(false);
+      expect(failRes.basicCompleted).toBe(false);
+
+      // Score = 6.0 (> 5.0) on locked chapter 3 -> unlocked + completed
+      const passRes = await (service as any).upsertChapterProgressAfterExam({
+        studentProfileId: 'sp-jump',
+        subjectSlug: 'toan-hoc',
+        grade: 12,
+        chapterId: 3,
+        levelCode: 'BASIC',
+        score: 6.0,
+        isChapterJump: true,
+      });
+      expect(passRes.passed).toBe(true);
+      expect(passRes.jumpUnlocked).toBe(true);
+      expect(passRes.basicCompleted).toBe(true);
+      expect(prisma.studentChapterProgress.upsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            basic_unlocked_manually: true,
+            basic_completed: true,
+          }),
+        }),
+      );
     });
   });
 
